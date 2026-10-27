@@ -1,13 +1,13 @@
 # Project Guide: LangGraph VPN Support Agent
 
 **Repository:** `/Users/pvks/PycharmProjects/langgraph-demo`  
-**Documented commit:** `65667311` (`Initial commit`, branch `main`) plus the current uncommitted working tree  
+**Documented commit:** `11f7b7e0` (`docs`, branch `docs`, tracking `origin/docs`); parent `91ffc9e1` (`commit`), grandparent `65667311` (`Initial commit`). The guide describes this commit plus the current uncommitted corrections to this document.  
 **Inspection date:** 2026-10-28  
 **Runtime used for verification:** Python 3.12.15 in `.venv`  
 **Primary entry point:** `tech_support_agent.py`  
-**Document status:** Verified against the working tree. No application logic, dependency pins, database schema, or generated artifacts were changed while producing this guide. The only file created is this document.
+**Document status:** Verified against the working tree at `11f7b7e0` plus the current corrections to this guide. No application logic, dependency pins, database schema, or tracked source/artifact content was intentionally changed while producing this guide. The guide itself is tracked at `11f7b7e0`; this revision contains the verification corrections.
 
-> **Secret-handling note:** This guide intentionally contains **no API key values**. It references environment-variable names and file paths only. The repository currently tracks `.env` in Git; see [Security](#16-security) before sharing or pushing this repository.
+> **Secret-handling note:** This guide intentionally contains **no API key values**. It references environment-variable names and file paths only. The repository tracks `.env` in Git and has a configured `origin`; treat both keys as potentially exposed. See [Security](#16-security) before any further sharing or pushing.
 
 ---
 
@@ -115,8 +115,8 @@ A local, synchronous command-line IT-support agent for Acme Corp VPN issues. It 
 | Conversation persistence | In-memory only | `tech_support_agent.py:270-277`; no checkpointer |
 | Default LangGraph recursion limit | 10,007 in installed `langgraph==1.2.9` | `.venv/lib/python3.12/site-packages/langgraph/_internal/_config.py:32` |
 | Python | 3.12.15 | `.venv` |
-| Tracked files | 16,460 total; 16,441 under `.venv/` | `git ls-files` |
-| Git remote | None configured | `git remote -v` |
+| Tracked files | 16,462 total; 16,441 under `.venv/` | `git ls-files` |
+| Git remote | `origin` configured; branch `docs` tracks `origin/docs` at `11f7b7e0` | `git remote -v`, `git status -sb` |
 
 ### 2.4 Provider and cost model
 
@@ -137,27 +137,27 @@ Free-tier quotas, model availability, and data-use policies are provider-side co
 
 | Path | Lines / size | Role | Git status | Notes |
 |---|---:|---|---|---|
-| `tech_support_agent.py` | 278 lines | Main application: LLM, RAG, tools, graph, CLI | Tracked; modified in working tree | CRLF line endings |
+| `tech_support_agent.py` | 278 lines | Main application: LLM, RAG, tools, graph, CLI | Tracked; clean at `11f7b7e0` | CRLF line endings |
 | `build_knowledge_base.py` | 37 lines | One-off PDF → chunk → embed → FAISS index builder | Tracked | Run before first agent start |
 | `init_db.py` | 51 lines | One-off SQLite schema and seed bootstrap | Tracked | Does **not** reset existing data despite docstring |
 | `main.py` | 0 bytes | Empty placeholder | Tracked | Not an entry point |
-| `requirements.txt` | 9 lines | Exact dependency pins | Tracked; modified in working tree | Actual install source |
+| `requirements.txt` | 9 lines | Exact dependency pins | Tracked; clean at `11f7b7e0` | Actual install source |
 | `pyproject.toml` | 5 lines | Project metadata only | Tracked | `dependencies = []`; not used for install |
 | `.env` | 2 variables | Secret configuration | **Tracked** | Contains `GEMINI_API_KEY` and `OPENAI_API_KEY`; values not reproduced here |
 | `.gitattributes` | 2 lines | LF normalization | Tracked | `* text=auto` |
 | `vpn_user_guide.pdf` | 395 KB | RAG corpus | Tracked | Forcepoint VPN Client 6.8+ for Windows, Revision B |
 | `faiss_index/index.faiss` | 708 KB | FAISS vector data | Tracked | 59 vectors × 3072 dimensions |
 | `faiss_index/index.pkl` | 54 KB | FAISS docstore / index metadata | Tracked | Pickle; loaded with dangerous-deserialization flag |
-| `support_demo.db` | 20 KB | SQLite database | Tracked; modified in working tree | Contains verification test data |
+| `support_demo.db` | 20 KB | SQLite database | Tracked; clean at `11f7b7e0` | Contains verification test data |
 
 ### 3.2 IDE and generated files
 
 | Path | Status | Notes |
 |---|---|---|
 | `.idea/` | 5 tracked files | PyCharm project metadata; `workspace.xml` is ignored by `.idea/.gitignore` |
-| `__pycache__/` | 2 tracked `.pyc` files | Python bytecode; one modified in working tree |
+| `__pycache__/` | 3 tracked `.pyc` files | Python bytecode; clean at `11f7b7e0` |
 | `.venv/` | 16,441 tracked files | Virtual environment committed to Git — ⚠️ repository hygiene issue |
-| `docs/` | Did not exist before this guide | Created for this document |
+| `docs/` | 1 tracked file | `docs/PROJECT_GUIDE.md`; created for this document; current corrections uncommitted |
 
 ### 3.3 Absent project infrastructure
 
@@ -174,19 +174,19 @@ Verified absent:
 
 | Item | Value |
 |---|---|
-| Branch | `main` |
-| HEAD | `65667311 Initial commit` |
-| Remotes | None |
-| Tracked files | 16,460 |
-| Non-`.venv` tracked files | 19 |
+| Branch | `docs` |
+| HEAD | `11f7b7e0 docs` (parent `91ffc9e1 commit`; grandparent `65667311 Initial commit`) |
+| Remotes | `origin`; `docs` tracks `origin/docs` at `11f7b7e0`; `main` tracks `origin/main` at `91ffc9e1` |
+| Tracked files | 16,462 |
+| Non-`.venv` tracked files | 21 |
 | `.venv` tracked files | 16,441 |
-| `.env` tracked | Yes, in HEAD |
+| `.env` tracked | Yes, in HEAD and all prior commits |
 | `support_demo.db` tracked | Yes |
 | `faiss_index/*` tracked | Yes |
 | Root `.gitignore` | None |
-| Working tree modifications | `tech_support_agent.py`, `requirements.txt`, `support_demo.db`, `__pycache__/tech_support_agent.cpython-312.pyc` |
+| Working tree modifications | Modified `docs/PROJECT_GUIDE.md` |
 
-⚠️ **Critical repository-state finding:** `.env` is tracked in the initial commit, and that commit contains both `GEMINI_API_KEY` and `OPENAI_API_KEY` entries. No remote is configured in this clone, so the keys have not necessarily left this machine through Git, but they are in local history. See [Section 16](#16-security) for remediation. Do not add a remote or push before cleaning history and rotating keys.
+⚠️ **Critical repository-state finding:** `.env` is tracked in `65667311`, `91ffc9e1`, and `11f7b7e0`, and it contains entries for `GEMINI_API_KEY` and `OPENAI_API_KEY`. A remote `origin` is configured; both `docs` and `main` track remote branches at commits containing the tracked `.env`. Treat both keys as potentially exposed and rotate/revoke them; see [Section 16](#16-security). Do not push further until the tracked secret is removed and history is cleaned.
 
 ### 3.5 Packaging inconsistency
 
@@ -1939,16 +1939,16 @@ Recommended extension points are listed in [Section 19](#19-extension-points-and
 
 Verified state:
 
-- `.env` is tracked in the initial commit.
+- `.env` is tracked in the initial commit and remains tracked at `11f7b7e0`.
 - The committed `.env` contains entries for `GEMINI_API_KEY` and `OPENAI_API_KEY`.
-- No Git remote is configured in this clone.
+- A Git remote `origin` is configured; branch `docs` tracks `origin/docs` at `11f7b7e0`, and `main` tracks `origin/main` at `91ffc9e1`.
 - There is no root `.gitignore`.
 - `.env` permissions are `644` (readable by other local users).
 
 Risk:
 
 - Anyone with access to the repository or its history can read the keys.
-- If a remote is added and the history is pushed, the keys leave the machine.
+- The remote-tracking branch points at the same commit, so the tracked `.env` should be treated as potentially exposed beyond this machine.
 - Rotating the keys does not remove them from history; history rewriting or key revocation is required.
 
 Recommended remediation (not performed, because this task was documentation-only):
@@ -1961,7 +1961,7 @@ Recommended remediation (not performed, because this task was documentation-only
    git rm --cached .env
    ```
 
-4. If the repository has been shared, purge `.env` from history (for example with `git filter-repo`) before pushing.
+4. Purge `.env` from history (for example with `git filter-repo`) before any further push; the configured `origin` means the repository has already been shared with a remote.
 5. Consider using a secret manager or OS keychain for production.
 
 ### 16.2 Dangerous deserialization
@@ -2209,11 +2209,11 @@ Prioritized for a developer taking ownership.
    - Add `.gitignore` with `.env`, `.venv/`, `__pycache__/`, `*.pyc`, `support_demo.db`, `faiss_index/`.
    - `git rm --cached .env`.
    - Rotate `GEMINI_API_KEY` and `OPENAI_API_KEY`.
-   - Purge history if the repo was shared.
+   - Purge history; the configured `origin` means the repository has been shared with a remote.
 
 2. **Stop tracking `.venv` and bytecode.**
    - `git rm -r --cached .venv __pycache__`.
-   - This reduces the tracked file count from 16,460 to roughly 19.
+   - This reduces the tracked file count from 16,462 to roughly 21 non-`.venv` files (fewer if tracked bytecode is also removed).
 
 3. **Restrict file permissions.**
    - `chmod 600 .env support_demo.db`.
@@ -2453,7 +2453,7 @@ sqlite3 support_demo.db "SELECT employee_name, status FROM vpn_user_access;"
 2. **Free-tier variability.** Quotas, model aliases, and data-use policies are provider-side and may change.
 3. **No automated tests.** Verification was manual/scripted; no coverage metrics exist.
 4. **Untested edge cases.** Ticket ID collision, concurrent writers, provider outages, and exhaustive off-topic refusal were not exercised.
-5. **Working tree vs. commit.** The repository has uncommitted changes; this guide describes the working tree, not only `HEAD`.
+5. **Working tree vs. commit.** The guide describes `11f7b7e0` plus the current uncommitted corrections to `docs/PROJECT_GUIDE.md`; it is not a description of the initial commit `65667311`.
 6. **No secret inspection.** `.env` values were intentionally not printed; only variable names and Git tracking status are documented.
 7. **Third-party internals.** Library behavior is described only where it affects this project; not every dependency line was audited.
 8. **Mermaid rendering.** All 10 diagrams rendered successfully with Mermaid CLI 12.0.0 outside the repository; no renderer is installed in the repo. Rendering verifies syntax, not semantic accuracy.
