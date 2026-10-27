@@ -6,3 +6,4 @@ langchain-text-splitters==1.1.2
 pypdf==5.9.0
 faiss-cpu==1.14.3
 python-dotenv==1.2.2
+langchain-google-genai==4.4.2

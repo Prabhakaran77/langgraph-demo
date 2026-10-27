@@ -12,13 +12,14 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 # 1. Create an LLM
-from langchain_openai import ChatOpenAI
+# Native Google integration is required: Gemini 3 sends "thought signatures"
+# on tool calls, which the OpenAI-compatible layer drops.
+from langchain_google_genai import ChatGoogleGenerativeAI
 
-llm = ChatOpenAI(
-    model="gemini-3.8-flash",
-    temperature=0,
-    base_url=GEMINI_BASE_URL,
+llm = ChatGoogleGenerativeAI(
+    model="gemini-3.6-flash",
     api_key=GEMINI_API_KEY,
+    thinking_level="minimal",
 )
 
 # 2. Load the knowledge base and create a retriever tool
@@ -274,4 +275,4 @@ if __name__ == "__main__":
         conversation.append({"role": "user", "content": user_input})
         result = agent.invoke({"messages": conversation})
         conversation = result["messages"]
-        print("Agent:", conversation[-1].content, "\n")
+        print("Agent:", conversation[-1].text, "\n")
