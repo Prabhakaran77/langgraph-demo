@@ -2,7 +2,7 @@
 
 **Purpose:** A practical runbook for a 10–15 minute demo, with 15–30 minutes of preparation.
 
-**Verified against:** the source at HEAD `11f7b7e0` on 2026-10-28. Code line numbers, dependency versions, the FAISS index, the PDF, and the live database were checked separately. Re-check the database state before presenting; it is not guaranteed to stay in its seed state.
+**Verified against:** the source at commit `439eb0dd` on 2026-10-28 (the application code is unchanged from `11f7b7e0`). Code line numbers, dependency versions, the FAISS index, the PDF, and the live database were checked separately. Re-check the database state before presenting; it is not guaranteed to stay in its seed state.
 
 **Verification basis:** the end-to-end tool flow was previously exercised with Bob Smith and ticket `T-587103` (created, reactivated, closed). This guide does not claim an exact transcript: Gemini wording, ticket IDs, and the current database state can vary.
 
@@ -74,7 +74,7 @@ This project demonstrates that full loop in one small LangGraph application.
 | Implemented | Not implemented |
 |---|---|
 | RAG over the VPN PDF | HTTP/REST API |
-| Five tools with real side effects | Authentication or authorization |
+| Five tools (four write to SQLite) | Authentication or authorization |
 | Single-agent ReAct loop | Multi-user sessions |
 | Local SQLite persistence | LangGraph checkpointer / durable chat |
 | CLI conversation history | Streaming responses |
@@ -86,7 +86,7 @@ This project demonstrates that full loop in one small LangGraph application.
 
 1. **“It retrieves before it acts.”** The model is instructed to search the VPN guide first.
 2. **“The model chooses tools; LangGraph routes and executes them.”** The graph is the control plane.
-3. **“It is a single-agent demo, not a production system.”** No auth, no durable chat, no tests, and workflow rules live in the prompt.
+3. **“It is a single-agent demo, not a production system.”** No auth, no durable chat, no project tests, and workflow rules live in the prompt.
 
 ---
 
@@ -130,6 +130,8 @@ sequenceDiagram
     CLI-->>U: print final .text
 ```
 
+The retriever first embeds the query with Gemini (`gemini-embedding-2`) and then searches FAISS. The diagram groups that embedding call under the FAISS step to keep the picture simple.
+
 ### Step by step, with exact code locations
 
 1. **Read input.** `input("You: ")` at `tech_support_agent.py:272`.
@@ -139,7 +141,7 @@ sequenceDiagram
 5. **Normalize state.** `MessagesState` uses `add_messages`, which converts the dict into a `HumanMessage`, assigns IDs, and merges by message ID.
 6. **Call the model.** The `chatbot` node at lines 250–253 prepends the system prompt and calls `llm_with_tools.invoke(messages)`.
 7. **Route.** `tools_condition` at line 264 checks the last AI message. If it has `tool_calls`, the graph goes to `tools`; otherwise it ends.
-8. **Execute tools.** `ToolNode(tools=tools)` at line 262 runs every tool call and returns one `ToolMessage` per call.
+8. **Execute tools.** `ToolNode(tools=tools)` at line 262 runs every tool call and returns one `ToolMessage` per call. For the knowledge-base tool, the retriever first embeds the query with Gemini, then searches FAISS.
 9. **Loop back.** The `tools → chatbot` edge at line 265 sends the tool result back to the model. The model can call another tool or produce the final answer.
 10. **Return to CLI.** The CLI replaces `conversation` with `result["messages"]` at line 277 and prints `conversation[-1].text` at line 278.
 
@@ -248,7 +250,7 @@ Why it exists:
 - `FAISS.load_local` loads the prebuilt index from `faiss_index/`. The path is **relative to the current working directory**, so run the demo from the project root.
 - `allow_dangerous_deserialization=True` is required because `index.pkl` is a pickle. Only load a trusted index.
 - `k=4` returns the top 4 chunks. There is no relevance threshold or reranker.
-- `create_retriever_tool` exposes the retriever as the model-facing tool `search_vpn_knowledge_base`.
+- `create_retriever_tool` exposes the retriever as the model-facing tool `search_vpn_knowledge_base`. At query time, the retriever embeds the query with the same Gemini embeddings client, then searches FAISS.
 
 Honest detail: the PDF is a **Forcepoint VPN Client 6.8+ for Windows User Guide**, while the tool description and prompt call it “Acme Corp’s internal VPN user guide.” That is a branding mismatch, not a retrieval bug. In production, replace the PDF or update the prompt.
 
@@ -402,7 +404,7 @@ The prompt is the workflow policy. Key rules:
 
 | Lines | Rule |
 |---:|---|
-| 203–204 | Always search the VPN knowledge base first for setup/troubleshooting questions. |
+| 203–204 | Always search the VPN knowledge base first for setup, troubleshooting, or configuration questions. |
 | 205–210 | Collect employee name, issue type, and description before creating a ticket; never invent a name. |
 | 211–212 | After creating a ticket, ask whether the user wants a VPN status check. |
 | 213–221 | If they agree, call `check_vpn_user` and respond based on active / reactivated / not found. |
@@ -528,6 +530,8 @@ Expected startup:
 Agent ready. Type 'quit' to exit.
 ```
 
+You may also see a `DeprecationWarning` from `langchain-community` before that line. It is harmless; the agent still starts.
+
 ### Demo at a glance
 
 | Time | Action | What it proves |
@@ -544,7 +548,7 @@ Agent ready. Type 'quit' to exit.
 
 #### 0. Intro — say this first
 
-> “This is a small LangGraph agent for VPN support. It has two jobs: answer questions from a VPN guide using RAG, and take actions through tools — create a ticket, check VPN access, and update the ticket. The point of the demo is the full loop: user message, model decision, tool call, local data, and final answer.”
+> “This is a small LangGraph agent for VPN support. It has two jobs: answer questions from a VPN guide using RAG, and take actions through tools — create a ticket, check or reactivate VPN access, update the ticket, and provision a new account if needed. The point of the demo is the full loop: user message, model decision, tool call, local data, and final answer.”
 
 Show the architecture diagram from section 2 if you have it on a slide.
 
@@ -560,7 +564,7 @@ My VPN client won't connect. How do I troubleshoot it?
 
 **Say:**
 
-> “The model chose the retrieval tool. LangGraph routed the call to `ToolNode`, FAISS searched 59 chunks and returned the top four, and Gemini wrote the answer from those chunks. That is retrieval-augmented generation: the model is grounding the answer in the PDF rather than relying only on its parameters.”
+> “The model chose the retrieval tool. LangGraph routed the call to `ToolNode`; the retriever embedded the query, FAISS searched 59 vectors and returned the top four chunks; and Gemini wrote the answer from those chunks. That is retrieval-augmented generation: the model is grounding the answer in the PDF rather than relying only on its parameters.”
 
 **Open:** `tech_support_agent.py:30-49`.
 
@@ -606,7 +610,7 @@ Yes, please check my VPN account status.
 
 **Say:**
 
-> “This tool is a read that can become a write. If the user is inactive, lines 107–114 update them to active. Alice is already active, so no write happens here. That auto-reactivation is a deliberate workflow shortcut, but in production I would split check and reactivate and require an explicit approval.”
+> “This tool is a read that can become a write. If the user is inactive, lines 107–114 update them to active. At verification time Alice is already active, so no write happens here; if she were inactive, this same call would reactivate her. That auto-reactivation is a deliberate workflow shortcut, but in production I would split check and reactivate and require an explicit approval.”
 
 **Open:** `tech_support_agent.py:84-120`.
 
@@ -630,7 +634,7 @@ It's working now, thanks!
 
 **Say:**
 
-> “That is the complete flow. It is a single-agent ReAct graph: the model reasons, LangGraph routes, tools act, and the result goes back to the model. It is a demo, not a production system: no authentication, no durable conversation state, no automated tests, and the workflow rules are enforced by the prompt rather than by code.”
+> “That is the complete flow. It is a single-agent ReAct graph: the model reasons, LangGraph routes, tools act, and the result goes back to the model. It is a demo, not a production system: no authentication, no durable conversation state, no project tests, and the workflow rules are enforced by the prompt rather than by code.”
 
 ### Optional: show the reactivation branch safely
 
@@ -647,15 +651,24 @@ cp support_demo.db "$SAFE_DIR/"
 sqlite3 "$SAFE_DIR/support_demo.db" \
   "UPDATE vpn_user_access SET status='inactive' WHERE employee_name='Bob Smith';"
 
-cd "$SAFE_DIR"
-set -a
-source /Users/pvks/PycharmProjects/langgraph-demo/.env
-set +a
-
-/Users/pvks/PycharmProjects/langgraph-demo/.venv/bin/python tech_support_agent.py
+(
+  cd "$SAFE_DIR"
+  set -a
+  source /Users/pvks/PycharmProjects/langgraph-demo/.env
+  set +a
+  /Users/pvks/PycharmProjects/langgraph-demo/.venv/bin/python tech_support_agent.py
+)
 ```
 
-Then use Bob Smith instead of Alice. Expected: `check_vpn_user` returns `was_reactivated=True`, and the agent says the account was inactive and has been reactivated. Close the ticket the same way.
+Then use Bob Smith instead of Alice:
+
+```text
+I'm Bob Smith. My VPN client won't connect. Please create a support ticket for the VPN connection failure.
+Yes, please check my VPN account status.
+It's working now, thanks!
+```
+
+Expected: the ticket is created, `check_vpn_user` returns `was_reactivated=True`, the agent says the account was inactive and has been reactivated, and the final turn closes the ticket.
 
 This is a copy outside the repository. The original `support_demo.db` is untouched. The copied script resolves its own `DB_PATH` from the temporary directory and loads `faiss_index` from the current working directory, which is why the command changes into `$SAFE_DIR`. After the demo, remove only that temporary directory; it contains a copy of the demo database.
 
@@ -769,7 +782,7 @@ In this project, those advanced features are **not** configured. The graph is de
 | **Gemini 3.6 Flash** | Free tier, no credit card, fast enough with `thinking_level="minimal"` | Provider rate limits; model aliases can change; provider-specific integration |
 | **Native `ChatGoogleGenerativeAI`** | Preserves Gemini 3 thought signatures across tool calls | Less portable than the OpenAI-compatible interface; message handling uses `.text` |
 | **Gemini embeddings via `OpenAIEmbeddings`** | Reuses LangChain’s OpenAI-compatible client; no separate embedding abstraction | Class name is misleading; endpoint-specific settings are required |
-| **FAISS** | Local, fast, zero infrastructure; easy to ship a demo | Static index; no metadata filtering; pickle deserialization risk; rebuild after PDF changes |
+| **FAISS** | Local, fast, no vector-database server; easy to ship a demo | Static index; no metadata filtering; pickle deserialization risk; rebuild after PDF changes |
 | **SQLite** | Local, transactional, easy to inspect with DB Browser | Single-machine; limited concurrency; no migrations; plaintext data |
 | **LangGraph** | Explicit state, routing, and tool execution; natural ReAct loop | Extra abstraction for a small demo; no checkpointer here |
 | **Prompt-driven workflow** | Fast to iterate; easy to change the support policy | Not code-enforced; the model can deviate or be prompt-injected |
@@ -777,7 +790,7 @@ In this project, those advanced features are **not** configured. The graph is de
 
 ### Why not OpenAI?
 
-The current code uses Gemini’s free tier to avoid paid API usage. An unused `OPENAI_API_KEY` remains in `.env` from an earlier setup, but the current code does not read it.
+The current code uses Gemini’s free tier to avoid paid API usage. An unused `OPENAI_API_KEY` remains in `.env` from an earlier setup, but the current code does not use it.
 
 ### Why not a hosted vector database?
 
@@ -805,7 +818,7 @@ Free tier, no credit card, and a native LangChain integration. The native integr
 
 ### 4. Why FAISS and SQLite instead of hosted services?
 
-The corpus is tiny — 59 vectors — and the data is local demo state. FAISS queries need no account or network call, and SQLite is built into Python and easy to inspect. Hosted services would add infrastructure, credentials, and latency without improving this demo. The trade-off is that both are local, static, and not production-grade.
+The corpus is tiny — 59 vectors — and the data is local demo state. FAISS stores and searches vectors locally, and SQLite is built into Python and easy to inspect. The query embedding still calls Gemini, but there is no hosted vector database or separate account. Hosted services would add infrastructure, credentials, and latency without improving this demo. The trade-off is that both are local, static, and not production-grade.
 
 ### 5. Why LangGraph? What does it add over a simple loop?
 
@@ -928,6 +941,7 @@ Re-check before presenting. If Bob is active, use Alice for the active-path demo
 | `429` or quota error | Free-tier rate limit | Wait and retry once. If it persists, switch to the code walkthrough. |
 | `404` model not found | Model alias unavailable to the account | Do not debug live. Rehearse with a currently available model before the demo. |
 | `sqlite3.OperationalError: database is locked` | DB Browser or another process is writing | Close the other process and retry. |
+| `DeprecationWarning` from `langchain-community` | The package is sunsetting; this is an import warning | Ignore it. The agent still starts. |
 | `EOFError` | Ctrl-D at the prompt | Restart the agent. |
 | `quit` is treated as chat | Leading/trailing spaces | Type exactly `quit` or `exit`. |
 | Model asks for a name or issue type | It needs the required tool arguments | Answer with the fallback lines in section 4. |
@@ -945,7 +959,7 @@ Re-check before presenting. If Bob is active, use Alice for the active-path demo
   sqlite3 support_demo.db ".backup '$BACKUP'"
   ```
 
-  This creates a backup in the project root without changing the live database. Restore only after the demo, not during it.
+  This creates a backup in the project root without changing the live database. To restore after the demo, stop the agent and copy the backup back: `cp "$BACKUP" support_demo.db`. That overwrites any changes made during the demo, so do it only after the presentation.
 - **If the shared DB is in an unexpected state**, switch to the read-only knowledge-base question and the code walkthrough. Do not run destructive SQL.
 - **If the model is slow or rate-limited**, show the graph code and explain the tool flow from the source.
 
@@ -1029,7 +1043,7 @@ Bonus: `search_vpn_knowledge_base` at lines 42–49 is the RAG tool created by `
 2. **Tool calling:** the model chooses actions; LangGraph routes and executes them.
 3. **Visible side effects:** tickets and VPN status are rows in SQLite, easy to inspect.
 4. **Single-agent ReAct:** one reasoning node, one tool executor, no multi-agent complexity.
-5. **Demo, not production:** no auth, no durable chat, no tests, prompt-only workflow.
+5. **Demo, not production:** no auth, no durable chat, no project tests, prompt-only workflow.
 
 ### The honest limitations to mention
 
