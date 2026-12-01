@@ -1,0 +1,1208 @@
+"""Autonomous planner/executor/evaluator/correction graph."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Sequence
+
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.tools import BaseTool
+from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel, Field
+
+from .prompts import (
+    BUSINESS_RULES,
+    EXECUTOR_SYSTEM_PROMPT,
+    JUDGE_SYSTEM_PROMPT,
+    PLANNER_SYSTEM_PROMPT,
+    PROMPT_VERSION,
+)
+from .state import AgentState
+from .tracing import annotate_run
+from .tools import SIDE_EFFECT_TOOL_NAMES
+
+LOGGER = logging.getLogger(__name__)
+
+DEFAULT_EVALUATION_THRESHOLD = 80
+DEFAULT_MAX_CORRECTION_ATTEMPTS = 2
+DEFAULT_MAX_TOOL_ITERATIONS = 6
+
+PLACEHOLDER_NAMES = {
+    "employee",
+    "user",
+    "customer",
+    "name",
+    "unknown",
+    "n/a",
+    "na",
+    "none",
+    "test",
+    "test user",
+    "someone",
+    "the employee",
+    "me",
+    "myself",
+    "you",
+    "agent",
+    "support",
+}
+
+AFFIRMATIVE_PATTERNS = (
+    r"\byes\b",
+    r"\byeah\b",
+    r"\byep\b",
+    r"\bsure\b",
+    r"\bok\b",
+    r"\bokay\b",
+    r"\bplease\b",
+    r"\bgo ahead\b",
+    r"\bdo it\b",
+    r"\bthat's fine\b",
+    r"\bsounds good\b",
+)
+
+DECLINE_PATTERN = re.compile(
+    r"^\s*(no|nope|not now|later|don't|do not|cancel|decline)\b", re.IGNORECASE
+)
+
+EXPLICIT_DECLINE_ANYWHERE = re.compile(
+    r"\b(don't|do not)\s+(want|need|check|create|provision|reactivate|do|go ahead)\b"
+    r"|\b(not now|cancel|decline)\b",
+    re.IGNORECASE,
+)
+
+PLAN_ISSUE_KEYWORDS = (
+    "plan",
+    "planning",
+    "tool selection",
+    "wrong tool",
+    "missing step",
+    "missing tool",
+    "replan",
+)
+
+
+class PlanTask(BaseModel):
+    """One task in an execution plan."""
+
+    step: int = Field(default=1, description="1-based order of the task")
+    description: str = Field(description="Concrete action for the executor")
+    tool_hint: Optional[str] = Field(
+        default=None, description="Optional tool expected for this step"
+    )
+
+
+class ExecutionPlan(BaseModel):
+    """Structured planner output."""
+
+    goal: str = Field(description="The user's concrete goal for this turn")
+    tasks: List[PlanTask] = Field(default_factory=list)
+    requires_tools: bool = True
+    notes: str = ""
+
+
+class EvaluationResult(BaseModel):
+    """Structured LLM-as-a-judge output."""
+
+    score: int = Field(default=0, ge=0, le=100)
+    passed: bool = False
+    issues: List[str] = Field(default_factory=list)
+    evaluation_reason: str = ""
+    correction_suggestions: List[str] = Field(default_factory=list)
+    factual_correctness: int = Field(default=0, ge=0, le=100)
+    relevance: int = Field(default=0, ge=0, le=100)
+    rag_grounding: int = Field(default=0, ge=0, le=100)
+    tool_selection: int = Field(default=0, ge=0, le=100)
+    instruction_compliance: int = Field(default=0, ge=0, le=100)
+    response_completeness: int = Field(default=0, ge=0, le=100)
+    needs_replan: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Generic helpers
+# ---------------------------------------------------------------------------
+
+
+def _message_text(message: Any) -> str:
+    content = getattr(message, "content", message)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: List[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text") or item.get("content")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(part for part in parts if part)
+    return str(content or "")
+
+
+def _human_turn_id(messages: Sequence[AnyMessage]) -> int:
+    return sum(1 for message in messages if isinstance(message, HumanMessage))
+
+
+def _last_human_text(messages: Sequence[AnyMessage]) -> str:
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return _message_text(message)
+    return ""
+
+
+def _human_texts(messages: Sequence[AnyMessage]) -> List[str]:
+    return [
+        _message_text(message)
+        for message in messages
+        if isinstance(message, HumanMessage)
+    ]
+
+
+def _last_ai_message(messages: Sequence[AnyMessage]) -> Optional[AIMessage]:
+    for message in reversed(messages):
+        if isinstance(message, AIMessage):
+            return message
+    return None
+
+
+def _last_ai_text(messages: Sequence[AnyMessage]) -> str:
+    message = _last_ai_message(messages)
+    if message is None or getattr(message, "tool_calls", None):
+        return ""
+    return _message_text(message)
+
+
+def _extract_json(text: str) -> str:
+    stripped = (text or "").strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*", "", stripped)
+        stripped = re.sub(r"\s*```$", "", stripped)
+    start = stripped.find("{")
+    end = stripped.rfind("}")
+    if start >= 0 and end > start:
+        return stripped[start : end + 1]
+    return stripped
+
+
+def _structured_invoke(chain: Any, schema: type, messages: Sequence[AnyMessage]) -> Any:
+    result = chain.invoke(list(messages))
+    if isinstance(result, schema):
+        return result
+    if isinstance(result, dict):
+        return schema(**result)
+    return schema.model_validate_json(_extract_json(_message_text(result)))
+
+
+def _clamp_score(value: Any) -> int:
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _normalize_identity(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
+
+
+def _has_affirmative_consent(text: str) -> bool:
+    if not text or _is_decline(text):
+        return False
+    return any(
+        re.search(pattern, text, flags=re.IGNORECASE)
+        for pattern in AFFIRMATIVE_PATTERNS
+    )
+
+
+def _is_decline(text: str) -> bool:
+    if not text:
+        return False
+    return bool(
+        DECLINE_PATTERN.search(text) or EXPLICIT_DECLINE_ANYWHERE.search(text)
+    )
+
+
+def _name_was_provided(employee_name: str, messages: Sequence[AnyMessage]) -> bool:
+    normalized = _normalize_identity(employee_name)
+    if not normalized:
+        return False
+    for text in _human_texts(messages):
+        if normalized in re.sub(r"\s+", " ", text.casefold()):
+            return True
+    return False
+
+
+def _format_conversation(messages: Sequence[AnyMessage], limit: int = 24) -> str:
+    lines: List[str] = []
+    for message in list(messages)[-limit:]:
+        role = getattr(message, "type", message.__class__.__name__)
+        text = _message_text(message)
+        if isinstance(message, ToolMessage):
+            role = f"tool:{message.name or 'unknown'}"
+        tool_calls = getattr(message, "tool_calls", None)
+        if tool_calls:
+            calls = ", ".join(
+                f"{call.get('name')}({json.dumps(call.get('args', {}), default=str)})"
+                for call in tool_calls
+            )
+            text = f"{text}\n[tool calls: {calls}]".strip()
+        if len(text) > 1800:
+            text = text[:1800] + "..."
+        lines.append(f"{role}: {text}")
+    return "\n".join(lines)
+
+
+def _plan_as_text(plan: Sequence[dict]) -> str:
+    if not plan:
+        return "(no plan tasks)"
+    lines = []
+    for task in plan:
+        hint = task.get("tool_hint")
+        suffix = f" [tool: {hint}]" if hint else ""
+        lines.append(
+            f"{task.get('step', '?')}. {task.get('description', '')}{suffix}"
+        )
+    return "\n".join(lines)
+
+
+def _completed_operations_for_turn(state: dict, turn_id: int) -> Dict[str, dict]:
+    return {
+        key: value
+        for key, value in (state.get("completed_operations") or {}).items()
+        if value.get("turn_id") == turn_id
+    }
+
+
+def _operations_as_text(operations: Dict[str, dict]) -> str:
+    if not operations:
+        return "(none)"
+    lines = []
+    for operation in operations.values():
+        lines.append(
+            f"- {operation.get('tool')}({json.dumps(operation.get('args', {}), default=str)}) "
+            f"-> {operation.get('result')}"
+        )
+    return "\n".join(lines)
+
+
+def _records_for_turn(records: Sequence[dict], turn_id: int) -> List[dict]:
+    return [record for record in records if record.get("turn_id") == turn_id]
+
+
+def _record_tool_event_safe(
+    tool_name: str,
+    success: bool,
+    error: str,
+    turn_id: int,
+) -> None:
+    try:
+        from .improvement import record_tool_event
+
+        record_tool_event(tool_name, success=success, error=error, turn_id=turn_id)
+    except Exception as exc:  # pragma: no cover - analytics must not break support
+        LOGGER.warning("Could not record tool event: %s", exc)
+
+
+def _record_evaluation_safe(state: dict, evaluation: dict) -> None:
+    try:
+        from .improvement import record_evaluation
+
+        record_evaluation(state, evaluation)
+    except Exception as exc:  # pragma: no cover - analytics must not break support
+        LOGGER.warning("Could not record evaluation: %s", exc)
+
+
+# ---------------------------------------------------------------------------
+# Side-effect policy and deduplication
+# ---------------------------------------------------------------------------
+
+
+def _operation_key(tool_name: str, args: dict, turn_id: int) -> str:
+    if tool_name == "create_support_ticket":
+        identity = _normalize_identity(args.get("employee_name"))
+    elif tool_name in {"check_vpn_user", "provision_vpn_user"}:
+        identity = _normalize_identity(args.get("employee_name"))
+    elif tool_name == "update_ticket":
+        identity = _normalize_identity(args.get("ticket_id"))
+    else:
+        identity = json.dumps(args, sort_keys=True, default=str)
+    return f"{turn_id}:{tool_name}:{identity}"
+
+
+def _ticket_exists_for_employee(state: dict, employee_name: str) -> bool:
+    employee_key = _normalize_identity(employee_name)
+    if employee_key in (state.get("active_tickets") or {}):
+        return True
+    for operation in (state.get("completed_operations") or {}).values():
+        if operation.get("tool") == "create_support_ticket" and _normalize_identity(
+            operation.get("args", {}).get("employee_name")
+        ) == employee_key:
+            return True
+    for result in state.get("tool_results") or []:
+        if result.get("tool") == "create_support_ticket" and result.get(
+            "success"
+        ) and _normalize_identity(result.get("args", {}).get("employee_name")) == employee_key:
+            return True
+    return False
+
+
+def _check_found_missing_account(state: dict, employee_name: str) -> bool:
+    employee_key = _normalize_identity(employee_name)
+    for result in reversed(state.get("tool_results") or []):
+        if result.get("tool") != "check_vpn_user" or not result.get("success"):
+            continue
+        if _normalize_identity(result.get("args", {}).get("employee_name")) != employee_key:
+            continue
+        return "vpn_access=False" in str(result.get("result", ""))
+    return False
+
+
+def _tool_called_this_turn(state: dict, turn_id: int, names: set) -> bool:
+    for result in state.get("tool_results") or []:
+        if result.get("turn_id") == turn_id and result.get("tool") in names:
+            return True
+    for operation in _completed_operations_for_turn(state, turn_id).values():
+        if operation.get("tool") in names:
+            return True
+    return False
+
+
+def _guard_tool_call(
+    tool_name: str,
+    args: dict,
+    state: dict,
+    turn_id: int,
+    attempted_tools_this_turn: Optional[set] = None,
+) -> Optional[str]:
+    """Return a block reason when a business/consent rule is violated."""
+
+    messages = state.get("messages") or []
+    latest_user_text = _last_human_text(messages)
+
+    if tool_name == "create_support_ticket":
+        employee_name = str(args.get("employee_name") or "").strip()
+        if not employee_name:
+            return "Employee name is required before creating a ticket."
+        if _normalize_identity(employee_name) in PLACEHOLDER_NAMES:
+            return "A placeholder employee name cannot be used to create a ticket."
+        if not _name_was_provided(employee_name, messages):
+            return (
+                "The employee name must be supplied by the user in the conversation "
+                "before creating a ticket."
+            )
+        if not str(args.get("issue_type") or "").strip():
+            return "Issue type is required before creating a ticket."
+        if not str(args.get("description") or "").strip():
+            return "Issue description is required before creating a ticket."
+
+    if tool_name == "check_vpn_user":
+        employee_name = str(args.get("employee_name") or "").strip()
+        if not _ticket_exists_for_employee(state, employee_name):
+            return "A support ticket must be created before checking VPN status."
+        if state.get("pending_consent_action") != "check_vpn_user":
+            return (
+                "The employee must first be asked whether they want a VPN status "
+                "check. Consent has not been recorded."
+            )
+        if turn_id <= int(state.get("pending_consent_turn") or 0):
+            return "Ask for status-check consent in a previous turn before running it."
+        if not _has_affirmative_consent(latest_user_text):
+            return "The employee has not given explicit consent for a VPN status check."
+
+    if tool_name == "provision_vpn_user":
+        employee_name = str(args.get("employee_name") or "").strip()
+        if not _ticket_exists_for_employee(state, employee_name):
+            return "A support ticket must exist before provisioning a VPN account."
+        if state.get("pending_consent_action") != "provision_vpn_user":
+            return (
+                "The employee must first be asked whether they want a VPN account "
+                "created. Consent has not been recorded."
+            )
+        if turn_id <= int(state.get("pending_consent_turn") or 0):
+            return "Ask for account-creation consent in a previous turn before provisioning."
+        if not _check_found_missing_account(state, employee_name):
+            return "The VPN account must be checked and found missing before provisioning."
+        if not _has_affirmative_consent(latest_user_text):
+            return "The employee has not given explicit consent for account creation."
+
+    if tool_name == "update_ticket":
+        ticket_id = str(args.get("ticket_id") or "").strip()
+        if not ticket_id:
+            return "A ticket ID is required to update a ticket."
+        blocked_batch_tools = attempted_tools_this_turn or set()
+        same_turn_blockers = {"check_vpn_user", "provision_vpn_user"}
+        if (
+            bool(blocked_batch_tools & same_turn_blockers)
+            or _tool_called_this_turn(state, turn_id, same_turn_blockers)
+        ):
+            return (
+                "update_ticket cannot run in the same turn as a status check or "
+                "account provisioning."
+            )
+
+    return None
+
+
+def _transition_consent_after_tool(
+    tool_name: str,
+    args: dict,
+    result: str,
+    turn_id: int,
+    pending_consent_action: str,
+    pending_consent_turn: int,
+    active_tickets: Dict[str, str],
+) -> tuple:
+    """Update consent/ticket bookkeeping after a successful side effect."""
+
+    if tool_name == "create_support_ticket":
+        match = re.search(r"T-\d+", result)
+        if match:
+            active_tickets[_normalize_identity(args.get("employee_name"))] = match.group(0)
+        pending_consent_action = "check_vpn_user"
+        pending_consent_turn = turn_id
+    elif tool_name == "check_vpn_user":
+        if "vpn_access=False" in result:
+            pending_consent_action = "provision_vpn_user"
+            pending_consent_turn = turn_id
+        else:
+            pending_consent_action = ""
+            pending_consent_turn = 0
+    elif tool_name in {"provision_vpn_user", "update_ticket"}:
+        pending_consent_action = ""
+        pending_consent_turn = 0
+
+    return pending_consent_action, pending_consent_turn, active_tickets
+
+
+# ---------------------------------------------------------------------------
+# Graph node factories
+# ---------------------------------------------------------------------------
+
+
+def build_agent(
+    executor_llm: Any,
+    planner_llm: Any = None,
+    judge_llm: Any = None,
+    tools: Optional[Sequence[BaseTool]] = None,
+    *,
+    evaluation_threshold: int = DEFAULT_EVALUATION_THRESHOLD,
+    max_correction_attempts: int = DEFAULT_MAX_CORRECTION_ATTEMPTS,
+    max_tool_iterations: int = DEFAULT_MAX_TOOL_ITERATIONS,
+    persist_evaluations: bool = True,
+):
+    """Compile the autonomous support agent.
+
+    All LLM dependencies are injectable so tests can use scripted models and no
+    real API calls. The returned graph is a standard LangGraph runnable.
+    """
+
+    tool_list = list(tools or [])
+    tool_registry = {tool.name: tool for tool in tool_list}
+    planner_llm = planner_llm or executor_llm
+    judge_llm = judge_llm or executor_llm
+
+    try:
+        planner_chain = planner_llm.with_structured_output(ExecutionPlan)
+    except Exception:  # pragma: no cover - provider fallback
+        planner_chain = planner_llm
+    try:
+        judge_chain = judge_llm.with_structured_output(EvaluationResult)
+    except Exception:  # pragma: no cover - provider fallback
+        judge_chain = judge_llm
+
+    try:
+        executor_chain = executor_llm.bind_tools(tool_list) if tool_list else executor_llm
+    except Exception:  # pragma: no cover - provider fallback
+        executor_chain = executor_llm
+
+    # ------------------------------------------------------------------
+    # Planner
+    # ------------------------------------------------------------------
+    def planner_node(state: AgentState) -> dict:
+        messages = state.get("messages") or []
+        turn_id = _human_turn_id(messages)
+        previous_turn = state.get("current_turn")
+        is_new_turn = previous_turn != turn_id
+        updates: Dict[str, Any] = {}
+
+        if is_new_turn:
+            updates.update(
+                {
+                    "current_turn": turn_id,
+                    "evaluation": {},
+                    "evaluation_score": 0,
+                    "evaluation_feedback": [],
+                    "best_response": "",
+                    "best_score": -1,
+                    "correction_attempts": 0,
+                    "correction_instructions": "",
+                    "correction_target": "",
+                    "replan_count": 0,
+                    "executor_iterations": 0,
+                    "current_step": 0,
+                    "draft_response": "",
+                    "final_response": "",
+                    "execution_status": "planning",
+                }
+            )
+            if state.get("pending_consent_action") and _is_decline(
+                _last_human_text(messages)
+            ):
+                updates["pending_consent_action"] = ""
+                updates["pending_consent_turn"] = 0
+        else:
+            updates["replan_count"] = int(state.get("replan_count") or 0) + 1
+            updates["execution_status"] = "replanning"
+
+        pending_for_context = state.get("pending_consent_action") or ""
+        if is_new_turn and pending_for_context and _is_decline(
+            _last_human_text(messages)
+        ):
+            pending_for_context = ""
+
+        context = {
+            "latest_user_message": _last_human_text(messages),
+            "conversation": _format_conversation(messages),
+            "available_tools": sorted(tool_registry),
+            "current_plan": [] if is_new_turn else state.get("execution_plan") or [],
+            "correction_instructions": (
+                "" if is_new_turn else state.get("correction_instructions") or ""
+            ),
+            "evaluator_feedback": (
+                [] if is_new_turn else state.get("evaluation_feedback") or []
+            ),
+            "completed_operations_this_turn": list(
+                _completed_operations_for_turn(state, turn_id).values()
+            ),
+            "pending_consent_action": pending_for_context,
+            "active_tickets": state.get("active_tickets") or {},
+            "instructions": (
+                "Plan only for the latest user message. Use exact tool names from "
+                "available_tools. Reuse completed operations and never repeat side "
+                "effects. Respect consent and turn ordering."
+            ),
+        }
+
+        try:
+            plan = _structured_invoke(
+                planner_chain,
+                ExecutionPlan,
+                [
+                    SystemMessage(content=PLANNER_SYSTEM_PROMPT),
+                    HumanMessage(
+                        content=json.dumps(context, indent=2, default=str)
+                    ),
+                ],
+            )
+        except Exception as exc:
+            LOGGER.warning("Planner structured output failed; using fallback: %s", exc)
+            plan = ExecutionPlan(
+                goal=_last_human_text(messages) or "Respond to the employee",
+                tasks=[
+                    PlanTask(
+                        step=1,
+                        description=(
+                            "Answer the latest employee message, using tools if needed "
+                            "and respecting all consent rules."
+                        ),
+                    )
+                ],
+                requires_tools=True,
+                notes=f"Planner fallback: {exc}",
+            )
+
+        tasks = [task.model_dump() for task in plan.tasks] or [
+            {
+                "step": 1,
+                "description": "Respond to the employee's latest message.",
+                "tool_hint": None,
+            }
+        ]
+        updates.update(
+            {
+                "user_goal": plan.goal,
+                "execution_plan": tasks,
+                "plan_summary": _plan_as_text(tasks),
+                "plan_requires_tools": plan.requires_tools,
+                "current_step": 0,
+                "execution_status": "executing",
+            }
+        )
+        annotate_run(
+            component="planner",
+            prompt_version=PROMPT_VERSION,
+            user_goal=plan.goal,
+            plan_tasks=len(tasks),
+            requires_tools=plan.requires_tools,
+            replan=not is_new_turn,
+        )
+        return updates
+
+    # ------------------------------------------------------------------
+    # Executor
+    # ------------------------------------------------------------------
+    def executor_node(state: AgentState) -> dict:
+        messages = state.get("messages") or []
+        turn_id = state.get("current_turn") or _human_turn_id(messages)
+        iterations = int(state.get("executor_iterations") or 0) + 1
+
+        if iterations > max_tool_iterations:
+            text = (
+                "I'm sorry, I wasn't able to finish this automatically after several "
+                "attempts. I'm escalating the remaining details to the IT team."
+            )
+            return {
+                "messages": [AIMessage(content=text)],
+                "executor_iterations": iterations,
+                "execution_status": "evaluating",
+                "draft_response": text,
+                "error": "Maximum tool iterations reached.",
+            }
+
+        plan_text = _plan_as_text(state.get("execution_plan") or [])
+        completed = _completed_operations_for_turn(state, turn_id)
+        system_prompt = EXECUTOR_SYSTEM_PROMPT.format(
+            business_rules=BUSINESS_RULES,
+            user_goal=state.get("user_goal") or _last_human_text(messages),
+            execution_plan=plan_text,
+            current_step=state.get("current_step") or 1,
+            correction_attempts=state.get("correction_attempts") or 0,
+            pending_consent_action=state.get("pending_consent_action") or "(none)",
+            active_tickets=json.dumps(
+                state.get("active_tickets") or {}, default=str
+            ),
+            completed_operations=_operations_as_text(completed),
+            correction_instructions=state.get("correction_instructions")
+            or "(none)",
+        )
+
+        try:
+            response = executor_chain.invoke(
+                [SystemMessage(content=system_prompt), *messages]
+            )
+        except Exception as exc:
+            LOGGER.warning("Executor invocation failed: %s", exc)
+            text = (
+                "I'm sorry, I hit an internal problem while handling your VPN request. "
+                "I'm escalating the details to the IT team."
+            )
+            return {
+                "messages": [AIMessage(content=text)],
+                "executor_iterations": iterations,
+                "execution_status": "evaluating",
+                "draft_response": text,
+                "error": str(exc),
+            }
+
+        if isinstance(response, str):
+            response = AIMessage(content=response)
+        elif isinstance(response, dict):
+            response = AIMessage(**response)
+        elif not isinstance(response, AIMessage):
+            response = AIMessage(content=_message_text(response))
+
+        has_tool_calls = bool(getattr(response, "tool_calls", None))
+        text = "" if has_tool_calls else _message_text(response)
+        plan_length = max(1, len(state.get("execution_plan") or []))
+        current_step = min(iterations, plan_length)
+
+        annotate_run(
+            component="executor",
+            iteration=iterations,
+            tool_calls=[
+                call.get("name") for call in (getattr(response, "tool_calls", None) or [])
+            ],
+            correction_attempt=state.get("correction_attempts") or 0,
+        )
+        return {
+            "messages": [response],
+            "executor_iterations": iterations,
+            "current_step": current_step,
+            "draft_response": text,
+            "execution_status": "executing" if has_tool_calls else "evaluating",
+        }
+
+    # ------------------------------------------------------------------
+    # Tool execution with policy enforcement and idempotency
+    # ------------------------------------------------------------------
+    def tools_node(state: AgentState) -> dict:
+        messages = state.get("messages") or []
+        last_message = _last_ai_message(messages)
+        if last_message is None or not getattr(last_message, "tool_calls", None):
+            return {"execution_status": "evaluating"}
+
+        turn_id = state.get("current_turn") or _human_turn_id(messages)
+        ledger = dict(state.get("completed_operations") or {})
+        active_tickets = dict(state.get("active_tickets") or {})
+        pending_action = state.get("pending_consent_action") or ""
+        pending_turn = int(state.get("pending_consent_turn") or 0)
+        new_operations: Dict[str, dict] = {}
+        tool_messages: List[ToolMessage] = []
+        result_records: List[dict] = []
+        failure_records: List[dict] = []
+        retrieved_records: List[dict] = []
+        tools_used: List[str] = []
+        attempted_tools_this_turn: set = set()
+
+        for index, call in enumerate(last_message.tool_calls or []):
+            tool_name = call.get("name") or ""
+            args = call.get("args") or {}
+            if not isinstance(args, dict):
+                args = {"input": args}
+            call_id = call.get("id") or f"call_{turn_id}_{index}"
+            tools_used.append(tool_name)
+            attempted_tools_this_turn.add(tool_name)
+            tool = tool_registry.get(tool_name)
+            success = False
+            blocked = False
+            duplicate = False
+            error = ""
+            result = ""
+
+            key = _operation_key(tool_name, args, turn_id)
+            cached = ledger.get(key) if tool_name in SIDE_EFFECT_TOOL_NAMES else None
+
+            if tool is None:
+                blocked = True
+                error = f"Unknown tool '{tool_name}'."
+            elif cached is not None:
+                duplicate = True
+                success = True
+                result = str(cached.get("result", ""))
+            else:
+                policy_error = _guard_tool_call(
+                    tool_name,
+                    args,
+                    state,
+                    turn_id,
+                    attempted_tools_this_turn=attempted_tools_this_turn,
+                )
+                if policy_error:
+                    blocked = True
+                    error = policy_error
+                else:
+                    try:
+                        result = str(tool.invoke(args))
+                        success = True
+                    except Exception as exc:
+                        error = f"{type(exc).__name__}: {exc}"
+                        LOGGER.warning("Tool %s failed: %s", tool_name, exc)
+
+            if blocked or (not success and error):
+                result = f"BLOCKED: {error}" if blocked else f"ERROR: {error}"
+
+            record = {
+                "turn_id": turn_id,
+                "tool": tool_name,
+                "args": args,
+                "result": result,
+                "success": success,
+                "blocked": blocked,
+                "skipped_duplicate": duplicate,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            result_records.append(record)
+
+            if success and not blocked and tool_name in SIDE_EFFECT_TOOL_NAMES:
+                operation_record = {
+                    "turn_id": turn_id,
+                    "tool": tool_name,
+                    "args": args,
+                    "result": result,
+                    "timestamp": record["timestamp"],
+                }
+                new_operations[key] = operation_record
+                ledger[key] = operation_record
+                (
+                    pending_action,
+                    pending_turn,
+                    active_tickets,
+                ) = _transition_consent_after_tool(
+                    tool_name,
+                    args,
+                    result,
+                    turn_id,
+                    pending_action,
+                    pending_turn,
+                    active_tickets,
+                )
+
+            if tool_name == "search_vpn_knowledge_base" and success:
+                retrieved_records.append(
+                    {
+                        "turn_id": turn_id,
+                        "tool": tool_name,
+                        "query": args.get("query") or args.get("input") or "",
+                        "content": result,
+                    }
+                )
+
+            if blocked or (not success and error):
+                failure = {
+                    "turn_id": turn_id,
+                    "tool": tool_name,
+                    "error": error,
+                    "blocked": blocked,
+                    "timestamp": record["timestamp"],
+                }
+                failure_records.append(failure)
+                _record_tool_event_safe(tool_name, False, error, turn_id)
+            else:
+                _record_tool_event_safe(tool_name, True, "", turn_id)
+
+            tool_messages.append(
+                ToolMessage(
+                    content=result,
+                    tool_call_id=call_id,
+                    name=tool_name,
+                    status="error" if (blocked or not success) else "success",
+                )
+            )
+
+        annotate_run(
+            component="tools",
+            tools_used=tools_used,
+            blocked_calls=[f["tool"] for f in failure_records if f.get("blocked")],
+            failed_calls=[f["tool"] for f in failure_records if not f.get("blocked")],
+            duplicate_operations=[
+                record["tool"] for record in result_records if record.get("skipped_duplicate")
+            ],
+            side_effect_operations=[
+                operation["tool"] for operation in new_operations.values()
+            ],
+        )
+        return {
+            "messages": tool_messages,
+            "tool_results": result_records,
+            "tool_failures": failure_records,
+            "retrieved_context": retrieved_records,
+            "completed_operations": new_operations,
+            "pending_consent_action": pending_action,
+            "pending_consent_turn": pending_turn,
+            "active_tickets": active_tickets,
+            "execution_status": "executing",
+        }
+
+    # ------------------------------------------------------------------
+    # Evaluator
+    # ------------------------------------------------------------------
+    def evaluator_node(state: AgentState) -> dict:
+        messages = state.get("messages") or []
+        turn_id = state.get("current_turn") or _human_turn_id(messages)
+        draft = _last_ai_text(messages) or state.get("draft_response") or ""
+        tool_results = _records_for_turn(state.get("tool_results") or [], turn_id)
+        retrieved = _records_for_turn(state.get("retrieved_context") or [], turn_id)
+        failures = _records_for_turn(state.get("tool_failures") or [], turn_id)
+        completed = _completed_operations_for_turn(state, turn_id)
+
+        context = {
+            "threshold": evaluation_threshold,
+            "prompt_version": PROMPT_VERSION,
+            "user_goal": state.get("user_goal") or _last_human_text(messages),
+            "execution_plan": state.get("execution_plan") or [],
+            "conversation": _format_conversation(messages),
+            "current_turn_tool_results": tool_results,
+            "retrieved_context": retrieved,
+            "current_turn_tool_failures": failures,
+            "completed_operations_this_turn": list(completed.values()),
+            "pending_consent_action": state.get("pending_consent_action") or "",
+            "correction_attempt": state.get("correction_attempts") or 0,
+            "draft_response": draft,
+        }
+
+        fallback_used = False
+        try:
+            parsed = _structured_invoke(
+                judge_chain,
+                EvaluationResult,
+                [
+                    SystemMessage(content=JUDGE_SYSTEM_PROMPT),
+                    HumanMessage(content=json.dumps(context, indent=2, default=str)),
+                ],
+            )
+            evaluation = parsed.model_dump()
+            evaluation["score"] = _clamp_score(evaluation.get("score"))
+            evaluation["passed"] = bool(evaluation.get("passed")) and (
+                evaluation["score"] >= evaluation_threshold
+            )
+        except Exception as exc:
+            LOGGER.warning("LLM judge failed; using heuristic fallback: %s", exc)
+            fallback_used = True
+            evaluation = _heuristic_evaluation(
+                state, draft, tool_results, failures, evaluation_threshold
+            )
+            evaluation["evaluation_reason"] = (
+                f"{evaluation.get('evaluation_reason', '')} "
+                f"(LLM judge unavailable: {type(exc).__name__})"
+            ).strip()
+
+        evaluation["threshold"] = evaluation_threshold
+        evaluation["judge_fallback"] = fallback_used
+        evaluation["prompt_version"] = PROMPT_VERSION
+
+        score = _clamp_score(evaluation.get("score"))
+        best_score = int(state.get("best_score", -1))
+        best_response = state.get("best_response") or ""
+        if draft and score > best_score:
+            best_score = score
+            best_response = draft
+
+        evaluation["passed"] = bool(evaluation.get("passed")) and (
+            score >= evaluation_threshold
+        )
+        feedback = [
+            str(item)
+            for item in (
+                list(evaluation.get("issues") or [])
+                + list(evaluation.get("correction_suggestions") or [])
+            )
+            if str(item).strip()
+        ]
+
+        _record_evaluation_safe(
+            {**state, "draft_response": draft, "current_turn": turn_id},
+            evaluation,
+        )
+        annotate_run(
+            component="evaluator",
+            evaluation_score=score,
+            evaluation_passed=evaluation["passed"],
+            issues=evaluation.get("issues") or [],
+            correction_attempt=state.get("correction_attempts") or 0,
+            judge_fallback=fallback_used,
+        )
+        return {
+            "evaluation": evaluation,
+            "evaluation_score": score,
+            "evaluation_feedback": feedback,
+            "best_response": best_response,
+            "best_score": best_score,
+            "execution_status": (
+                "evaluated_pass" if evaluation["passed"] else "evaluated_fail"
+            ),
+        }
+
+    # ------------------------------------------------------------------
+    # Correction
+    # ------------------------------------------------------------------
+    def correction_node(state: AgentState) -> dict:
+        attempts = int(state.get("correction_attempts") or 0) + 1
+        evaluation = state.get("evaluation") or {}
+        issues = [str(item) for item in evaluation.get("issues") or []]
+        suggestions = [
+            str(item) for item in evaluation.get("correction_suggestions") or []
+        ]
+        issues_text = " ".join(issues).casefold()
+        needs_replan = bool(evaluation.get("needs_replan")) or any(
+            re.search(rf"\b{re.escape(keyword)}\b", issues_text)
+            for keyword in PLAN_ISSUE_KEYWORDS
+        )
+        target = "planner" if needs_replan else "executor"
+
+        instructions = (
+            f"Correction attempt {attempts}/{max_correction_attempts}. "
+            f"Previous evaluation score: {evaluation.get('score', 0)}/100. "
+            f"Reason: {evaluation.get('evaluation_reason', 'Not provided')}. "
+            f"Issues: {'; '.join(issues) or 'None listed'}. "
+            f"Required fixes: {'; '.join(suggestions) or 'Correct the listed issues'}. "
+            "Do not repeat side-effect operations already completed this turn."
+        )
+
+        messages = state.get("messages") or []
+        remove_bad_draft: List[Any] = []
+        last_message = _last_ai_message(messages)
+        if (
+            last_message is not None
+            and not getattr(last_message, "tool_calls", None)
+            and getattr(last_message, "id", None)
+        ):
+            remove_bad_draft.append(RemoveMessage(id=last_message.id))
+
+        annotate_run(
+            component="correction",
+            correction_attempt=attempts,
+            correction_target=target,
+            evaluation_issues=issues,
+        )
+        return {
+            "messages": remove_bad_draft,
+            "correction_attempts": attempts,
+            "correction_instructions": instructions,
+            "correction_target": target,
+            "evaluation_feedback": issues + suggestions,
+            "executor_iterations": 0,
+            "draft_response": "",
+            "execution_status": "replanning" if target == "planner" else "correcting",
+        }
+
+    # ------------------------------------------------------------------
+    # Finalisation
+    # ------------------------------------------------------------------
+    def finalize_node(state: AgentState) -> dict:
+        messages = state.get("messages") or []
+        evaluation = state.get("evaluation") or {}
+        passed = bool(evaluation.get("passed"))
+        last_text = _last_ai_text(messages)
+        best_response = state.get("best_response") or ""
+        fallback = (
+            "I'm sorry, I couldn't complete your VPN request automatically. "
+            "I'm escalating the remaining details to the IT team."
+        )
+
+        if passed:
+            final_text = last_text or best_response or fallback
+            status = "completed"
+        else:
+            final_text = best_response or last_text or fallback
+            status = "escalated"
+            note = (
+                "I wasn't able to fully verify this answer, so I'm escalating the "
+                "remaining details to the IT team."
+            )
+            if note not in final_text:
+                final_text = f"{final_text}\n\n{note}"
+
+        updates: Dict[str, Any] = {
+            "final_response": final_text,
+            "execution_status": status,
+        }
+        if final_text != last_text:
+            last_message = _last_ai_message(messages)
+            message_updates: List[Any] = []
+            if (
+                last_message is not None
+                and getattr(last_message, "id", None)
+                and not getattr(last_message, "tool_calls", None)
+            ):
+                message_updates.append(RemoveMessage(id=last_message.id))
+            message_updates.append(AIMessage(content=final_text))
+            updates["messages"] = message_updates
+
+        annotate_run(
+            component="finalize",
+            final_status=status,
+            evaluation_score=evaluation.get("score", 0),
+            correction_attempts=state.get("correction_attempts") or 0,
+        )
+        return updates
+
+    # ------------------------------------------------------------------
+    # Wiring
+    # ------------------------------------------------------------------
+    builder = StateGraph(AgentState)
+    builder.add_node("planner", planner_node)
+    builder.add_node("executor", executor_node)
+    builder.add_node("tools", tools_node)
+    builder.add_node("evaluator", evaluator_node)
+    builder.add_node("correction", correction_node)
+    builder.add_node("finalize", finalize_node)
+
+    builder.add_edge(START, "planner")
+    builder.add_edge("planner", "executor")
+    builder.add_conditional_edges(
+        "executor",
+        lambda state: route_after_executor(state, max_tool_iterations),
+        {"tools": "tools", "evaluator": "evaluator"},
+    )
+    builder.add_edge("tools", "executor")
+    builder.add_conditional_edges(
+        "evaluator",
+        lambda state: route_after_evaluation(state, max_correction_attempts),
+        {"correction": "correction", "finalize": "finalize"},
+    )
+    builder.add_conditional_edges(
+        "correction",
+        route_after_correction,
+        {"planner": "planner", "executor": "executor"},
+    )
+    builder.add_edge("finalize", END)
+
+    return builder.compile()
+
+
+# ---------------------------------------------------------------------------
+# Conditional routing (public for tests)
+# ---------------------------------------------------------------------------
+
+
+def route_after_executor(state: AgentState, max_tool_iterations: int = DEFAULT_MAX_TOOL_ITERATIONS) -> str:
+    last_message = _last_ai_message(state.get("messages") or [])
+    has_tool_calls = bool(getattr(last_message, "tool_calls", None))
+    iterations = int(state.get("executor_iterations") or 0)
+    if has_tool_calls and iterations <= max_tool_iterations:
+        return "tools"
+    return "evaluator"
+
+
+def route_after_evaluation(
+    state: AgentState,
+    max_correction_attempts: int = DEFAULT_MAX_CORRECTION_ATTEMPTS,
+) -> str:
+    evaluation = state.get("evaluation") or {}
+    if evaluation.get("passed"):
+        return "finalize"
+    if int(state.get("correction_attempts") or 0) >= max_correction_attempts:
+        return "finalize"
+    return "correction"
+
+
+def route_after_correction(state: AgentState) -> str:
+    return "planner" if state.get("correction_target") == "planner" else "executor"
+
+
+def _heuristic_evaluation(
+    state: dict,
+    draft: str,
+    tool_results: Sequence[dict],
+    failures: Sequence[dict],
+    threshold: int,
+) -> dict:
+    """Safe fallback when the judge cannot be reached."""
+
+    if not draft.strip():
+        score = 10
+        issues = ["The agent produced no user-facing response."]
+    elif failures:
+        score = 55
+        issues = [
+            "One or more tool calls were blocked or failed during this turn.",
+            "The response could not be verified by the LLM judge.",
+        ]
+    elif state.get("plan_requires_tools") and not any(
+        result.get("success") for result in tool_results
+    ):
+        score = 65
+        issues = [
+            "The plan required tool use but no successful tool result was available.",
+        ]
+    else:
+        score = threshold
+        issues = ["The LLM judge was unavailable; a conservative heuristic was used."]
+
+    passed = score >= threshold
+    return {
+        "score": score,
+        "passed": passed,
+        "issues": issues,
+        "evaluation_reason": "Heuristic fallback evaluation because the LLM judge was unavailable.",
+        "correction_suggestions": (
+            [] if passed else ["Retry with a clear, policy-compliant answer."]
+        ),
+        "factual_correctness": score,
+        "relevance": score,
+        "rag_grounding": score,
+        "tool_selection": score,
+        "instruction_compliance": score,
+        "response_completeness": score,
+        "needs_replan": bool(issues and "plan" in " ".join(issues).casefold()),
+    }
