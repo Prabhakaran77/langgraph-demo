@@ -1,15 +1,14 @@
 # Autonomous VPN Support Agent
 
 An autonomous, self-evaluating IT support agent for Acme Corp VPN issues. It
-keeps the original LangGraph/LangChain/Gemini/FAISS/SQLite demo functionality
+keeps the original LangGraph/LangChain/Gemini/FAISS/SQLite demo capabilities
 (knowledge-base retrieval, ticket creation, VPN status checks/reactivation,
-account provisioning, ticket updates) and adds planning, dynamic tool
-execution, LLM-as-a-Judge evaluation, bounded self-correction, optional
-LangSmith tracing, and a human-reviewed continuous-improvement pipeline.
+account provisioning, ticket updates) and adds structured planning, dynamic
+tool execution, LLM-as-a-Judge evaluation, bounded self-correction and
+replanning, optional LangSmith tracing, and a human-reviewed continuous
+improvement pipeline.
 
-## What changed
-
-The original single `chatbot ⇄ tools` loop is now an autonomous graph:
+## Architecture
 
 ```text
 START
@@ -39,98 +38,126 @@ Planner ──────────────► Executor ◄────�
                       END
 ```
 
-- **Planner** turns the latest user message into a small goal-oriented plan.
-- **Executor** is a ReAct-style loop that dynamically chooses tools and can
-  continue for several tool rounds.
-- **Evaluator** is a Gemini LLM-as-a-Judge with structured output.
-- **Correction** consumes the judge's issues/suggestions, decides whether to
-  re-execute or replan, and never repeats a completed side effect.
-- **Finalize** returns the passing response, the best available response, or an
-  escalation message when all attempts fail.
-
-Limits are explicit and configurable in `build_agent()`:
-
-| Limit | Default |
+| Node | Responsibility |
 | --- | --- |
-| Passing score | `80 / 100` |
-| Correction attempts | `2` |
-| Executor tool rounds | `6` |
-| CLI/run-config recursion limit | `60` |
+| **Planner** | Turns the latest user message into a structured `ExecutionPlan` (goal, ordered tasks, tool hints, whether tools are required). Falls back to a safe single-task plan if structured output fails. |
+| **Executor** | ReAct-style loop that chooses tools dynamically, can run multiple tool rounds, and produces the user-facing draft when done. |
+| **Tools** | Validates business rules, runs tools, records results/failures, enforces consent and side-effect idempotency. |
+| **Evaluator** | Gemini LLM-as-a-Judge with structured output. Scores correctness, relevance, RAG grounding, tool selection, instruction compliance, and completeness. |
+| **Correction** | Consumes judge issues/suggestions, removes the rejected draft, and routes to the executor or back to the planner. |
+| **Finalize** | Returns the verified passing answer, the best available answer with an escalation note, or an explicit unverified escalation. |
+
+The compiled graph is a standard LangGraph runnable built by
+`support_agent.graph.build_agent()`. All LLM dependencies are injectable so the
+test suite uses scripted models and never calls an API.
+
+## Execution flow
+
+1. The CLI appends a `HumanMessage` to the carried conversation state.
+2. The planner resets per-turn evaluation fields and produces a plan. A replan
+   keeps the same turn and increments `replan_count`.
+3. The executor either calls tools or writes a draft answer.
+4. Tool calls are policy-checked before execution and recorded with turn-scoped
+   idempotency keys. Completed side effects are replayed from the ledger rather
+   than re-run.
+5. The evaluator judges the draft against the plan, conversation, tool results,
+   retrieved knowledge-base context, failures, consent state, and completed
+   operations.
+6. On failure, the correction node either re-executes or replans, up to the
+   configured limit.
+7. Finalize returns the response and sets `execution_status`.
+
+### Limits
+
+| Limit | Default | Configured in |
+| --- | --- | --- |
+| Passing score | `80 / 100` | `build_agent(evaluation_threshold=...)` |
+| Correction attempts | `2` | `build_agent(max_correction_attempts=...)` |
+| Executor tool rounds | `6` | `build_agent(max_tool_iterations=...)` |
+| LangGraph recursion limit | `60` | `support_agent.tracing.run_config()` |
 
 ## Project layout
 
 ```text
 support_agent/
   graph.py         Planner/executor/tools/evaluator/correction/finalize graph
-  state.py         Extended typed LangGraph state + multi-turn carry helper
+  state.py         Typed LangGraph state + carry_state() multi-turn helper
   prompts.py       Versioned planner/executor/judge prompts and business rules
-  tools.py         Original SQLite tools and knowledge-base retriever tool
+  tools.py         SQLite tools and knowledge-base retriever tool
   db.py            SQLite connection/schema helpers
-  improvement.py   Evaluation history, recurring-failure analysis, suggestions
+  improvement.py   Evaluation history, failure analysis, suggestions
   regression.py    Fixed-dataset regression harness
   tracing.py       Optional LangSmith configuration/metadata
-tech_support_agent.py   Real LLM/FAISS wiring, public compatibility exports, CLI
-init_db.py              Additive database schema setup (preserves existing data)
-eval_dataset.json       Fixed evaluation/regression scenarios
-tests/                  Mocked-LLM automated tests
+tech_support_agent.py   Real LLM/FAISS wiring, compatibility exports, CLI
+main.py                 Convenience entry point (`python main.py`)
+init_db.py              Additive SQLite schema setup
+build_knowledge_base.py Rebuilds the FAISS index from vpn_user_guide.pdf
+eval_dataset.json       Fixed regression scenarios
+tests/                  Deterministic tests + opt-in live integration tests
 ```
 
-## Setup
+## Requirements
 
-Requirements: Python 3.9+ (the demo is tested on Python 3.12), a Gemini API
-key, and the existing `faiss_index/` directory.
+- Python **3.10+** (the project is validated on Python 3.12).
+- A Gemini API key.
+- The committed `faiss_index/` directory, or the ability to rebuild it from
+  `vpn_user_guide.pdf`.
+
+## Setup
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 pip install -r requirements-dev.txt
-python init_db.py
-python tech_support_agent.py
+cp .env.example .env          # then fill in GEMINI_API_KEY
+python init_db.py             # creates/upgrades support_demo.db
+python tech_support_agent.py  # or: python main.py
 ```
 
-`build_knowledge_base.py` is only needed when rebuilding the FAISS index from
-`vpn_user_guide.pdf`:
+`support_demo.db` is generated and intentionally **not** tracked. Running
+`python init_db.py` creates it and seeds the demo users:
+
+- Alice Johnson — active
+- Bob Smith — inactive (exercised by the reactivation path)
+- Any other name — not found (exercised by the provisioning path)
+
+`init_db.py` is additive: it uses `CREATE TABLE IF NOT EXISTS` and
+`INSERT OR IGNORE`, so existing tickets and VPN users are preserved.
+
+`faiss_index/` **is** intentionally committed because it lets the demo run
+without rebuilding embeddings. Rebuild it only when the source PDF changes:
 
 ```bash
 python build_knowledge_base.py
 ```
 
-Create `.env` in the project root:
+## Environment configuration
+
+Copy `.env.example` to `.env`. Never commit `.env`.
 
 ```dotenv
-GEMINI_API_KEY=your-gemini-key
-# Optional: override the default Gemini chat model.
-# GEMINI_MODEL=gemini-3.6-flash
+GEMINI_API_KEY=your-gemini-api-key
+
+# Optional
+# GEMINI_MODEL=gemini-3.1-flash-lite
+# GEMINI_THINKING_LEVEL=minimal
+# SUPPORT_DB_PATH=./support_demo.db
+# LOG_LEVEL=INFO
 ```
 
-`init_db.py` is additive. It creates missing tables and seeds demo users with
-`INSERT OR IGNORE`; it does not delete existing tickets or VPN users. On a fresh
-database the demo users are Alice Johnson (active) and Bob Smith (inactive
-initially); any other name follows the "not found" provisioning path. If you
-need a clean demo, back up and remove `support_demo.db`, then run
-`python init_db.py` again.
+The default chat model is `gemini-3.1-flash-lite`; it was verified end-to-end
+during implementation with tool calling, FAISS retrieval, and structured judge
+output. Model availability changes over time. Some newer Gemini models reject
+`thinking_level="minimal"`; set `GEMINI_THINKING_LEVEL=` (empty) or choose a
+compatible model via `GEMINI_MODEL`.
 
-## Optional LangSmith tracing
-
-Tracing is disabled by default and the application runs normally without it.
-
-```dotenv
-LANGCHAIN_TRACING_V2=true
-LANGCHAIN_API_KEY=your-langsmith-key
-LANGCHAIN_PROJECT=vpn-support-agent
-```
-
-When enabled, LangSmith captures graph/node execution, tool invocations and
-failures, judge scores/pass flags, correction attempts, side-effect operations,
-and final status. `support_agent/tracing.py` also adds evaluation metadata to
-the active run. The CLI prints whether tracing is enabled. If the key is
-missing, LangChain skips tracing and the agent continues to work.
-
-## Using the agent
+## Running the agent
 
 ```bash
 python tech_support_agent.py
+# or
+python main.py
 ```
 
 Example conversation:
@@ -145,35 +172,39 @@ You: It works now.
 Agent: ...updates the ticket to resolved.
 ```
 
+## Tools and capabilities
+
+| Tool | Purpose | Safety rule |
+| --- | --- | --- |
+| `search_vpn_knowledge_base` | RAG search over the VPN user guide. | Read-only. |
+| `create_support_ticket` | Create a ticket. | Requires the employee's real name supplied by the user; placeholder names are blocked. |
+| `check_vpn_user` | Check status and reactivate inactive users. | Requires an existing ticket and explicit consent recorded in a later turn. |
+| `provision_vpn_user` | Create a VPN account for a missing employee. | Requires a prior check that found no account plus explicit consent in a later turn. |
+| `update_ticket` | Change ticket status and append a note. | Cannot run in the same turn as check/provision. |
+
+## Consent, safety, and duplicate prevention
+
 Consent and business rules are enforced in code, not only in prompts:
 
 1. A ticket requires a real employee name supplied by the user. Placeholder
-   names (`employee`, `user`, `customer`, etc.) are blocked before SQL insert.
-2. `check_vpn_user` requires an existing ticket **and** explicit affirmative
-   consent recorded after the agent asked, in a later user turn.
-3. `provision_vpn_user` requires a prior check that found no account, plus
-   explicit consent recorded in a later turn.
+   names (`employee`, `user`, `customer`, etc.) are rejected before SQL insert.
+2. `check_vpn_user` requires an existing ticket **and** affirmative consent
+   recorded after the agent asked, in a later user turn.
+3. `provision_vpn_user` requires a prior check that found no account **and**
+   explicit affirmative consent in a later turn.
 4. `update_ticket` is blocked in the same turn as a status check or
    provisioning.
 5. Side-effect operations are tracked with turn-scoped idempotency keys. If a
    correction retry repeats a ticket creation, reactivation, provisioning, or
    ticket update, the cached result is returned and SQLite is not mutated
    again.
-6. Tool-reported IDs, statuses, and names are preserved by the prompt rules and
+6. A decline clears the pending consent action.
+7. Tool-reported IDs, statuses, and names are preserved by prompt rules and
    checked by the judge.
 
-### State
+## Evaluation and correction behaviour
 
-`AgentState` carries conversation messages, user goal, plan/tasks, current step,
-tool results, retrieved context, draft/final response, evaluation JSON and
-feedback, correction attempts, best response, execution status, consent state,
-active tickets, completed operations, and tool failures. `carry_state()` keeps
-only conversation/audit/consent fields between CLI turns; the planner resets
-ephemeral evaluation fields for each new user turn.
-
-### Evaluation contract
-
-The judge returns structured JSON like:
+The judge returns structured output:
 
 ```json
 {
@@ -192,31 +223,92 @@ The judge returns structured JSON like:
 }
 ```
 
-`passed` is still forced to `false` in code when `score < 80`, even if the model
-sets it to `true`. If the judge is unreachable, a conservative heuristic
-fallback keeps the application usable.
+Behaviour:
 
-### Retry and termination behaviour
-
-- Fail at score `< 80` → correction if fewer than 2 corrections have run.
-- Each correction increments the counter, removes the failed draft, and routes
-  to executor or planner.
-- After 2 corrections, the graph finalizes with the highest-scoring response
+- `passed` is forced to `false` when the score is below the threshold, even if
+  the model says `true`.
+- `passed` is also forced to `false` when the draft is empty or the executor
+  reported an internal error.
+- A failure triggers correction if attempts remain. Correction removes the
+  rejected draft and routes to the executor or planner.
+- Planning/tool-selection problems (or `needs_replan`) route back to the planner.
+- After the correction limit, finalize returns the highest-scoring response
   seen and appends an escalation note.
-- Executor tool loops stop after 6 rounds.
-- If the judge or planner structured call fails, a safe fallback is used rather
-  than crashing the conversation.
+
+### Judge unavailable: explicit UNVERIFIED state
+
+An LLM judge outage is **not** a pass. When the judge call fails (timeout,
+quota, malformed structured output, etc.):
+
+- `evaluation.verification_status` becomes `"unavailable"`;
+- `evaluation.passed` is `false`;
+- the score is `0` because the answer is unverified, not merely weak;
+- routing goes straight to finalize instead of wasting correction attempts;
+- `execution_status` becomes `"unverified"`;
+- the final answer carries an explicit escalation note.
+
+Only a real judge decision can produce `verification_status: "verified"` and
+`execution_status: "completed"`.
+
+## State management and persistence limitations
+
+`AgentState` carries conversation messages, goal, plan/tasks, current step,
+tool results, retrieved context, draft/final response, evaluation and feedback,
+correction attempts, best response, execution status, consent state, active
+tickets, completed operations, tool failures, and executor errors.
+
+`carry_state()` keeps only the fields needed between CLI turns: messages, audit
+collections, consent state, active tickets, completed operations, and the turn
+counter. Ephemeral evaluation/plan fields are reset by the planner on a new
+user turn.
+
+**Important limitation:** there is no checkpointer or durable conversation
+store. Conversation state survives only:
+
+- within one process, and
+- only when the caller explicitly passes the previous state (the CLI and
+  regression harness use `carry_state()` for this).
+
+If a new process starts, the conversation, pending consent, and completed
+operation ledger are gone. SQLite persists tickets, VPN users, evaluation
+history, and regression results, but **not** graph state. A restart therefore
+cannot prevent a repeated side effect across processes. Add a LangGraph
+checkpointer (for example the SQLite checkpointer) if durable sessions are
+required.
+
+## Observability
+
+Tracing is disabled by default and the agent works without it.
+
+```dotenv
+LANGCHAIN_TRACING_V2=true
+LANGCHAIN_API_KEY=your-langsmith-api-key
+LANGCHAIN_PROJECT=vpn-support-agent
+```
+
+When enabled, LangSmith captures graph/node execution, tool calls and failures,
+judge decisions, correction attempts, side-effect operations, and final status.
+`support_agent/tracing.py` attaches metadata to the active run.
+
+Application logs are emitted for planner decisions, executor iterations, tool
+success/failure/duplication, evaluator decisions, corrections, and final
+status. Set `LOG_LEVEL=DEBUG` for more detail. Logs intentionally avoid user
+message text, tool arguments/results, API keys, and tokens; exceptions are
+redacted before logging.
+
+LangSmith itself records prompts/messages when tracing is enabled, so review
+your data-retention policy before enabling it on real employee conversations.
 
 ## Self-improvement pipeline
 
-Every judge result and every tool call is written to SQLite (best effort; an
-analytics failure never breaks a support conversation):
+Every judge result and tool call is written to SQLite on a best-effort basis; an
+analytics failure never breaks a support conversation:
 
-- `evaluation_history` — score, pass flag, issues, suggestions, dimensions,
-  tool calls/failures, retrieval usage, prompt version, plan, response.
+- `evaluation_history` — score, pass flag, issues, suggestions, dimensions, tool
+  calls/failures, retrieval usage, prompt version, plan, response.
 - `tool_events` — per-call success/failure and error.
 - `improvement_suggestions` — human-reviewable proposed changes.
-- `prompt_versions` — version/config metadata for prompt/config changes.
+- `prompt_versions` — prompt/config metadata.
 - `regression_runs` — fixed-dataset results for candidate configurations.
 
 Generate a report:
@@ -227,9 +319,7 @@ python -m support_agent.improvement --json
 python -m support_agent.improvement --limit 500
 ```
 
-The report identifies recurring issues, weak retrieval examples, tool failure
-rates, score averages, and proposed improvements. Suggestions start in
-`proposed` status:
+Suggestions start in `proposed` status:
 
 ```bash
 python -m support_agent.improvement --approve 3
@@ -242,8 +332,6 @@ approved.
 
 ### Regression testing a candidate prompt/configuration
 
-The harness supports a fixed dataset of scripted turns and expectations:
-
 ```bash
 python -m support_agent.regression
 python -m support_agent.regression --dataset eval_dataset.json
@@ -251,91 +339,102 @@ python -m support_agent.regression --config-version candidate-v2
 ```
 
 Each case can assert required tools, forbidden tools, final response content,
-final status, and evaluation pass/fail. Results are stored in
-`regression_runs`. The live run requires a Gemini key and makes real model
-calls; unit tests use mocked models.
+final status, and evaluation pass/fail. Results are stored in `regression_runs`.
+The live run requires a Gemini key and makes real model calls; unit tests use
+mocked models.
 
 ### Versioning and rollback
 
 - `PROMPT_VERSION` in `support_agent/prompts.py` identifies the active prompt
-  configuration and is stored with every evaluation/regression result.
-- `register_prompt_version()` records the model/threshold/retry configuration.
+  configuration and is stored with evaluation/regression results.
+- `register_prompt_version()` records model/threshold/retry configuration.
 - Keep candidate prompts behind review; compare their `regression_runs` pass
   rate against the current version before approval.
-- To roll back, revert the prompt/config commit (Git) and re-run
-  `python -m support_agent.regression`; historical `evaluation_history`,
-  `prompt_versions`, and `regression_runs` remain available for comparison.
+- To roll back, revert the prompt/config commit and re-run
+  `python -m support_agent.regression`; historical results remain available.
 
-## Tests
+## Testing
 
 ```bash
 source .venv/bin/activate
 pytest -q
 ```
 
-The suite uses scripted/mocked LLMs and temporary SQLite databases. It covers:
+The deterministic suite uses scripted/mocked LLMs and temporary SQLite
+databases. It covers:
 
-- Planner → executor → RAG tool → evaluator flow
-- Evaluation pass/fail and threshold enforcement
-- Judge fallback when the LLM judge is unavailable
-- Executor correction and planner replan routing
-- Retry limit, best-response selection, and escalation
-- Conditional routing helpers
-- Existing tool behaviour (ticket, reactivation, provisioning, update)
-- Placeholder-name rejection and consent enforcement across turns
-- Duplicate ticket creation/update prevention during correction retries
-- Evaluation history, improvement suggestions, and regression harness
-- Optional LangSmith configuration/no-op behaviour
+- Planner → executor → RAG tool → evaluator flow.
+- Multi-round tool execution and planner-guided tool selection.
+- Planner structured-output failure fallback.
+- Tool success, tool exceptions, and blocked calls.
+- Missing/incomplete tool-result correction.
+- Evaluation pass/fail and threshold enforcement.
+- Judge/API unavailability and malformed judge output → **unverified**, never a
+  false pass.
+- Executor API error/timeout retries and escalation.
+- Correction followed by a successful re-evaluation.
+- Replanning after planning/tool-execution failures.
+- Retry-limit exhaustion, best-response selection, and escalation.
+- Consent enforcement, consent decline, and placeholder-name rejection.
+- Duplicate side-effect prevention during correction retries.
+- Conversation state propagation, `carry_state()`, and the no-checkpointer
+  persistence limitation.
+- Empty/invalid requests and graceful API error handling.
+- Improvement history, suggestions, regression harness, and tracing no-ops.
 
-## Demo scenarios
+### Live Gemini/FAISS checks
 
-1. **Knowledge-base question**
-   - "How do I install the VPN client on Windows?"
-   - Expected: RAG search, grounded installation answer, no ticket.
-2. **Inactive user reactivation**
-   - "My VPN stopped working. My name is Bob Smith."
-   - Then: "Yes, please check my status."
-   - Expected: ticket created, status check only after consent, account
-     reactivated, user asked to retry.
-3. **New account provisioning**
-   - Use a name not in `vpn_user_access` (e.g. Charlie Brown).
-   - Give the name, consent to the status check, then consent to account
-     creation.
-   - Expected: ticket, missing-account check, consent-gated provisioning.
-4. **Consent refusal**
-   - Decline the status check or account creation.
-   - Expected: no check/provision mutation; ticket remains open for IT.
-5. **Self-correction**
-   - Ask a broad VPN question; the judge may flag missing grounding or
-     completeness. The correction node retries and returns the best response or
-     escalates after two corrections.
-
-If Gemini returns a transient `503` for the default model, set a currently
-available Gemini model in `.env`:
-
-```dotenv
-GEMINI_MODEL=gemini-3-flash-preview
-```
-
-## Exact commands
+These make real API calls and are skipped by default:
 
 ```bash
-# Install
-pip install -r requirements.txt
-pip install -r requirements-dev.txt
-
-# Database / index
-python init_db.py
-python build_knowledge_base.py   # only when rebuilding FAISS
-
-# Run the agent
-python tech_support_agent.py
-
-# Evaluation/improvement and regression
-python -m support_agent.improvement
-python -m support_agent.improvement --json
-python -m support_agent.regression
-
-# Tests
-pytest -q
+RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py
 ```
+
+They validate:
+
+- Gemini chat completion;
+- FAISS similarity retrieval through the configured Gemini embeddings;
+- a full one-turn graph run with real planning, retrieval, execution, and
+  judge verification.
+
+During implementation `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py`
+reported **2 passed**. The live one-turn knowledge-base scenario completed with
+`gemini-3.1-flash-lite` (verified evaluation, score 100, RAG tool used). If the
+model is overloaded or unavailable, the test reports the API error; it is not
+counted as a pass.
+
+## Repository hygiene and security
+
+- `.env`, `.venv/`, `__pycache__/`, `*.pyc`, `.idea/`, and `*.db` are ignored and
+  are no longer tracked. Local copies are preserved.
+- `.env.example` is the safe template.
+- `faiss_index/` and `vpn_user_guide.pdf` are intentionally tracked assets.
+- `support_demo.db` is generated by `init_db.py`.
+- The pinned dependencies in `requirements.txt` are mirrored in
+  `pyproject.toml`; keep the two in sync.
+
+**Security action required by the repository owner:** an `.env` file containing
+non-empty API-key assignments was previously committed. Removing it from the
+working tree/index does not remove it from Git history. Revoke and rotate the
+exposed Gemini/OpenAI (and any other) keys in the provider consoles. History
+rewriting/force-pushing has **not** been performed and requires explicit
+approval.
+
+## Known limitations and pending work
+
+- No durable conversation checkpointer; see the persistence section above.
+- Consent and idempotency ledgers are in-memory and reset on process restart.
+- `support_demo.db` is a demo database with seeded users, not a production
+  identity source.
+- Gemini model availability/latency varies; `gemini-3.1-flash-lite` is the
+  validated default, but accounts may differ.
+- The judge is another LLM call and can itself be wrong; the current design
+  reduces risk with deterministic policy guards and conservative failure
+  handling, but does not eliminate judge error.
+- The regression dataset is small (three scenarios) and should grow before
+  using it for production prompt approval.
+- LangSmith tracing sends conversation data to the configured project when
+  enabled; configure retention/redaction appropriately.
+- `langchain-community` is being sunset; the FAISS import currently emits a
+  `DeprecationWarning`. Migrating to a standalone FAISS integration package is
+  pending upstream guidance.

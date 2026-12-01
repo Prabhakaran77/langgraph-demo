@@ -29,6 +29,7 @@ class AgentState(TypedDict, total=False):
     execution_plan: List[dict]
     plan_summary: str
     plan_requires_tools: bool
+    plan_status: str  # "planned" or "fallback"
     current_step: int
     current_turn: int
 

@@ -9,6 +9,7 @@ Set ``LANGCHAIN_TRACING_V2=true``, ``LANGCHAIN_API_KEY`` and
 ``LANGCHAIN_PROJECT`` to enable optional LangSmith tracing.
 """
 
+import logging
 import os
 from pathlib import Path
 
@@ -31,6 +32,21 @@ from support_agent.tools import (
 )
 from support_agent.tracing import configure_langsmith, langsmith_status, run_config
 
+# Re-exported for backwards compatibility with the original single-loop demo.
+__all__ = [
+    "DEFAULT_SUPPORT_TOOLS",
+    "SYSTEM_PROMPT",
+    "agent",
+    "build_kb_tool",
+    "check_vpn_user",
+    "create_support_ticket",
+    "llm",
+    "llm_with_tools",
+    "main",
+    "provision_vpn_user",
+    "update_ticket",
+]
+
 configure_langsmith()
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -41,17 +57,24 @@ DB_PATH = get_db_path()
 # on tool calls.
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+# Verified working with tool calling + structured output during implementation.
+# Override with GEMINI_MODEL if your account prefers another available model.
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip()
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 
-llm = ChatGoogleGenerativeAI(
-    model=GEMINI_MODEL,
-    api_key=GEMINI_API_KEY,
-    thinking_level="minimal",
-    timeout=60,
-    max_retries=2,
-)
+_llm_kwargs = {
+    "model": GEMINI_MODEL,
+    "api_key": GEMINI_API_KEY,
+    "timeout": 60,
+    "max_retries": 2,
+}
+# Some newer Gemini models reject "minimal"; set GEMINI_THINKING_LEVEL="" to omit.
+if GEMINI_THINKING_LEVEL:
+    _llm_kwargs["thinking_level"] = GEMINI_THINKING_LEVEL
+
+llm = ChatGoogleGenerativeAI(**_llm_kwargs)
 
 from langchain_community.vectorstores import FAISS
 from langchain_openai import OpenAIEmbeddings
@@ -100,9 +123,20 @@ except Exception:
     pass
 
 
+def _configure_logging() -> None:
+    level_name = os.getenv("LOG_LEVEL", "INFO").upper()
+    level = getattr(logging, level_name, logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+
 def main() -> None:
+    _configure_logging()
     tracing = langsmith_status()
     print("Autonomous VPN support agent ready. Type 'quit' to exit.")
+    print(f"Gemini model: {GEMINI_MODEL}")
     if tracing["enabled"]:
         print(f"LangSmith tracing enabled (project: {tracing['project']}).")
     else:

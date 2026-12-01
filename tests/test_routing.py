@@ -51,6 +51,17 @@ def test_route_after_evaluation_pass_and_failure_paths():
     )
 
 
+def test_route_after_evaluation_unverified_goes_straight_to_finalize():
+    state = {
+        "evaluation": {
+            "passed": False,
+            "verification_status": "unavailable",
+        },
+        "correction_attempts": 0,
+    }
+    assert route_after_evaluation(state) == "finalize"
+
+
 def test_route_after_correction_targets_replan_or_reexecute():
     assert route_after_correction({"correction_target": "planner"}) == "planner"
     assert route_after_correction({"correction_target": "executor"}) == "executor"

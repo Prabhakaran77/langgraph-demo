@@ -102,7 +102,7 @@ def test_threshold_overrides_judge_pass_flag_and_escalates(
     assert judge.calls == 1
 
 
-def test_judge_failure_uses_safe_heuristic_fallback(temp_db, support_tools):
+def test_judge_failure_never_passes_unverified_response(temp_db, support_tools):
     planner = ScriptedStructuredLLM(
         [plan_response(requires_tools=False, tasks=[{"step": 1, "description": "Answer."}])]
     )
@@ -115,7 +115,14 @@ def test_judge_failure_uses_safe_heuristic_fallback(temp_db, support_tools):
         config=run_config(run_name="test-judge-fallback"),
     )
 
-    assert result["evaluation"]["judge_fallback"] is True
-    assert result["evaluation"]["score"] == 80
-    assert result["evaluation"]["passed"] is True
-    assert result["execution_status"] == "completed"
+    evaluation = result["evaluation"]
+    assert evaluation["judge_fallback"] is True
+    assert evaluation["verification_status"] == "unavailable"
+    assert evaluation["score"] == 0
+    assert evaluation["passed"] is False
+    assert result["execution_status"] == "unverified"
+    assert "couldn't verify" in result["final_response"].lower()
+    # The judge outage must not trigger pointless correction retries.
+    assert result["correction_attempts"] == 0
+    assert executor.calls == 1
+    assert judge.calls == 1

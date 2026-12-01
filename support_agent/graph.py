@@ -28,14 +28,31 @@ from .prompts import (
     PROMPT_VERSION,
 )
 from .state import AgentState
-from .tracing import annotate_run
 from .tools import SIDE_EFFECT_TOOL_NAMES
+from .tracing import annotate_run
 
 LOGGER = logging.getLogger(__name__)
 
 DEFAULT_EVALUATION_THRESHOLD = 80
 DEFAULT_MAX_CORRECTION_ATTEMPTS = 2
 DEFAULT_MAX_TOOL_ITERATIONS = 6
+
+# Verification states exposed in ``state["evaluation"]``. A response is only
+# ever marked ``verified`` when the LLM judge actually returned a decision.
+VERIFICATION_VERIFIED = "verified"
+VERIFICATION_UNAVAILABLE = "unavailable"
+
+_SECRET_PATTERN = re.compile(
+    r"(?i)\b(api[_-]?key|token|secret|authorization)\b(\s*[:=]\s*)([^\s,;\"']+)"
+)
+
+
+def _safe_error(exc: Any) -> str:
+    """Return a short, secret-redacted description of an exception."""
+
+    text = f"{type(exc).__name__}: {exc}"
+    text = _SECRET_PATTERN.sub(r"\1\2<redacted>", text)
+    return text[:400]
 
 PLACEHOLDER_NAMES = {
     "employee",
@@ -553,6 +570,7 @@ def build_agent(
                     "draft_response": "",
                     "final_response": "",
                     "execution_status": "planning",
+                    "error": "",
                 }
             )
             if state.get("pending_consent_action") and _is_decline(
@@ -593,6 +611,7 @@ def build_agent(
             ),
         }
 
+        plan_status = "planned"
         try:
             plan = _structured_invoke(
                 planner_chain,
@@ -605,7 +624,11 @@ def build_agent(
                 ],
             )
         except Exception as exc:
-            LOGGER.warning("Planner structured output failed; using fallback: %s", exc)
+            plan_status = "fallback"
+            LOGGER.warning(
+                "Planner structured output failed; using fallback: %s",
+                _safe_error(exc),
+            )
             plan = ExecutionPlan(
                 goal=_last_human_text(messages) or "Respond to the employee",
                 tasks=[
@@ -618,7 +641,7 @@ def build_agent(
                     )
                 ],
                 requires_tools=True,
-                notes=f"Planner fallback: {exc}",
+                notes=f"Planner fallback: {_safe_error(exc)}",
             )
 
         tasks = [task.model_dump() for task in plan.tasks] or [
@@ -634,15 +657,26 @@ def build_agent(
                 "execution_plan": tasks,
                 "plan_summary": _plan_as_text(tasks),
                 "plan_requires_tools": plan.requires_tools,
+                "plan_status": plan_status,
                 "current_step": 0,
+                "error": "",
                 "execution_status": "executing",
             }
+        )
+        LOGGER.info(
+            "Planner produced %d task(s) (requires_tools=%s, fallback=%s, replan=%s)",
+            len(tasks),
+            plan.requires_tools,
+            plan_status == "fallback",
+            not is_new_turn,
         )
         annotate_run(
             component="planner",
             prompt_version=PROMPT_VERSION,
             user_goal=plan.goal,
             plan_tasks=len(tasks),
+            plan_status=plan_status,
+            plan_tools=[task.get("tool_hint") for task in tasks if task.get("tool_hint")],
             requires_tools=plan.requires_tools,
             replan=not is_new_turn,
         )
@@ -691,7 +725,7 @@ def build_agent(
                 [SystemMessage(content=system_prompt), *messages]
             )
         except Exception as exc:
-            LOGGER.warning("Executor invocation failed: %s", exc)
+            LOGGER.warning("Executor invocation failed: %s", _safe_error(exc))
             text = (
                 "I'm sorry, I hit an internal problem while handling your VPN request. "
                 "I'm escalating the details to the IT team."
@@ -701,7 +735,7 @@ def build_agent(
                 "executor_iterations": iterations,
                 "execution_status": "evaluating",
                 "draft_response": text,
-                "error": str(exc),
+                "error": _safe_error(exc),
             }
 
         if isinstance(response, str):
@@ -716,12 +750,18 @@ def build_agent(
         plan_length = max(1, len(state.get("execution_plan") or []))
         current_step = min(iterations, plan_length)
 
+        tool_names = [
+            call.get("name") for call in (getattr(response, "tool_calls", None) or [])
+        ]
+        LOGGER.info(
+            "Executor iteration %d produced %d tool call(s)",
+            iterations,
+            len(tool_names),
+        )
         annotate_run(
             component="executor",
             iteration=iterations,
-            tool_calls=[
-                call.get("name") for call in (getattr(response, "tool_calls", None) or [])
-            ],
+            tool_calls=tool_names,
             correction_attempt=state.get("correction_attempts") or 0,
         )
         return {
@@ -729,6 +769,7 @@ def build_agent(
             "executor_iterations": iterations,
             "current_step": current_step,
             "draft_response": text,
+            "error": "",
             "execution_status": "executing" if has_tool_calls else "evaluating",
         }
 
@@ -795,8 +836,8 @@ def build_agent(
                         result = str(tool.invoke(args))
                         success = True
                     except Exception as exc:
-                        error = f"{type(exc).__name__}: {exc}"
-                        LOGGER.warning("Tool %s failed: %s", tool_name, exc)
+                        error = _safe_error(exc)
+                        LOGGER.warning("Tool %s failed: %s", tool_name, error)
 
             if blocked or (not success and error):
                 result = f"BLOCKED: {error}" if blocked else f"ERROR: {error}"
@@ -869,6 +910,12 @@ def build_agent(
                 )
             )
 
+        LOGGER.info(
+            "Tools executed: %d call(s), %d failure(s), %d duplicate(s)",
+            len(result_records),
+            len(failure_records),
+            sum(1 for record in result_records if record.get("skipped_duplicate")),
+        )
         annotate_run(
             component="tools",
             tools_used=tools_used,
@@ -914,6 +961,7 @@ def build_agent(
             "current_turn_tool_results": tool_results,
             "retrieved_context": retrieved,
             "current_turn_tool_failures": failures,
+            "executor_error": state.get("error") or "",
             "completed_operations_this_turn": list(completed.values()),
             "pending_consent_action": state.get("pending_consent_action") or "",
             "correction_attempt": state.get("correction_attempts") or 0,
@@ -932,15 +980,17 @@ def build_agent(
             )
             evaluation = parsed.model_dump()
             evaluation["score"] = _clamp_score(evaluation.get("score"))
-            evaluation["passed"] = bool(evaluation.get("passed")) and (
-                evaluation["score"] >= evaluation_threshold
-            )
+            evaluation["verification_status"] = VERIFICATION_VERIFIED
         except Exception as exc:
-            LOGGER.warning("LLM judge failed; using heuristic fallback: %s", exc)
+            LOGGER.warning(
+                "LLM judge failed; response will be marked unverified: %s",
+                _safe_error(exc),
+            )
             fallback_used = True
             evaluation = _heuristic_evaluation(
                 state, draft, tool_results, failures, evaluation_threshold
             )
+            evaluation["verification_status"] = VERIFICATION_UNAVAILABLE
             evaluation["evaluation_reason"] = (
                 f"{evaluation.get('evaluation_reason', '')} "
                 f"(LLM judge unavailable: {type(exc).__name__})"
@@ -950,6 +1000,18 @@ def build_agent(
         evaluation["judge_fallback"] = fallback_used
         evaluation["prompt_version"] = PROMPT_VERSION
 
+        # A pass is only possible when the judge actually verified the answer,
+        # the score meets the threshold, the draft is non-empty, and the executor
+        # did not report an internal/iteration failure.
+        issues = [str(item) for item in evaluation.get("issues") or [] if str(item).strip()]
+        if not draft.strip() and "The agent produced no user-facing response." not in issues:
+            issues.append("The agent produced no user-facing response.")
+        if state.get("error"):
+            issues.append("The executor reported an error for this attempt.")
+        evaluation["issues"] = issues
+        if not draft.strip() or state.get("error"):
+            evaluation["passed"] = False
+
         score = _clamp_score(evaluation.get("score"))
         best_score = int(state.get("best_score", -1))
         best_response = state.get("best_response") or ""
@@ -957,8 +1019,10 @@ def build_agent(
             best_score = score
             best_response = draft
 
-        evaluation["passed"] = bool(evaluation.get("passed")) and (
-            score >= evaluation_threshold
+        evaluation["passed"] = (
+            bool(evaluation.get("passed"))
+            and evaluation.get("verification_status") == VERIFICATION_VERIFIED
+            and score >= evaluation_threshold
         )
         feedback = [
             str(item)
@@ -973,23 +1037,35 @@ def build_agent(
             {**state, "draft_response": draft, "current_turn": turn_id},
             evaluation,
         )
+        LOGGER.info(
+            "Evaluator score=%d passed=%s verified=%s fallback=%s",
+            score,
+            evaluation["passed"],
+            evaluation.get("verification_status"),
+            fallback_used,
+        )
         annotate_run(
             component="evaluator",
             evaluation_score=score,
             evaluation_passed=evaluation["passed"],
+            verification_status=evaluation.get("verification_status"),
             issues=evaluation.get("issues") or [],
             correction_attempt=state.get("correction_attempts") or 0,
             judge_fallback=fallback_used,
         )
+        if evaluation.get("verification_status") == VERIFICATION_UNAVAILABLE:
+            status = "evaluation_unavailable"
+        elif evaluation["passed"]:
+            status = "evaluated_pass"
+        else:
+            status = "evaluated_fail"
         return {
             "evaluation": evaluation,
             "evaluation_score": score,
             "evaluation_feedback": feedback,
             "best_response": best_response,
             "best_score": best_score,
-            "execution_status": (
-                "evaluated_pass" if evaluation["passed"] else "evaluated_fail"
-            ),
+            "execution_status": status,
         }
 
     # ------------------------------------------------------------------
@@ -1028,6 +1104,12 @@ def build_agent(
         ):
             remove_bad_draft.append(RemoveMessage(id=last_message.id))
 
+        LOGGER.info(
+            "Correction attempt %d/%d routed to %s",
+            attempts,
+            max_correction_attempts,
+            target,
+        )
         annotate_run(
             component="correction",
             correction_attempt=attempts,
@@ -1042,6 +1124,7 @@ def build_agent(
             "evaluation_feedback": issues + suggestions,
             "executor_iterations": 0,
             "draft_response": "",
+            "error": "",
             "execution_status": "replanning" if target == "planner" else "correcting",
         }
 
@@ -1063,12 +1146,20 @@ def build_agent(
             final_text = last_text or best_response or fallback
             status = "completed"
         else:
-            final_text = best_response or last_text or fallback
-            status = "escalated"
-            note = (
-                "I wasn't able to fully verify this answer, so I'm escalating the "
-                "remaining details to the IT team."
-            )
+            if evaluation.get("verification_status") == VERIFICATION_UNAVAILABLE:
+                status = "unverified"
+                final_text = last_text or best_response or fallback
+                note = (
+                    "I couldn't verify this answer automatically, so I'm escalating "
+                    "the remaining details to the IT team."
+                )
+            else:
+                status = "escalated"
+                final_text = best_response or last_text or fallback
+                note = (
+                    "I wasn't able to fully verify this answer, so I'm escalating the "
+                    "remaining details to the IT team."
+                )
             if note not in final_text:
                 final_text = f"{final_text}\n\n{note}"
 
@@ -1088,6 +1179,12 @@ def build_agent(
             message_updates.append(AIMessage(content=final_text))
             updates["messages"] = message_updates
 
+        LOGGER.info(
+            "Finalized with status=%s score=%s corrections=%s",
+            status,
+            evaluation.get("score", 0),
+            state.get("correction_attempts") or 0,
+        )
         annotate_run(
             component="finalize",
             final_status=status,
@@ -1149,6 +1246,10 @@ def route_after_evaluation(
     max_correction_attempts: int = DEFAULT_MAX_CORRECTION_ATTEMPTS,
 ) -> str:
     evaluation = state.get("evaluation") or {}
+    if evaluation.get("verification_status") == VERIFICATION_UNAVAILABLE:
+        # A judge outage is not a pass. Finalize through the safe unverified
+        # escalation path instead of retrying an answer that cannot be verified.
+        return "finalize"
     if evaluation.get("passed"):
         return "finalize"
     if int(state.get("correction_attempts") or 0) >= max_correction_attempts:
@@ -1167,42 +1268,49 @@ def _heuristic_evaluation(
     failures: Sequence[dict],
     threshold: int,
 ) -> dict:
-    """Safe fallback when the judge cannot be reached."""
+    """Safe fallback when the judge cannot be reached.
 
+    The fallback is deliberately conservative: it never returns a pass, even
+    when a non-empty response exists. The response is marked ``unverified`` so
+    the finalisation path can escalate instead of presenting an unverified
+    answer as successfully evaluated.
+    """
+
+    issues: List[str] = [
+        "The LLM judge was unavailable, so the response could not be verified."
+    ]
     if not draft.strip():
-        score = 10
-        issues = ["The agent produced no user-facing response."]
+        issues.insert(0, "The agent produced no user-facing response.")
     elif failures:
-        score = 55
-        issues = [
-            "One or more tool calls were blocked or failed during this turn.",
-            "The response could not be verified by the LLM judge.",
-        ]
+        issues.insert(
+            0, "One or more tool calls were blocked or failed during this turn."
+        )
+    elif state.get("error"):
+        issues.insert(0, "The executor reported an internal error for this attempt.")
     elif state.get("plan_requires_tools") and not any(
         result.get("success") for result in tool_results
     ):
-        score = 65
-        issues = [
+        issues.insert(
+            0,
             "The plan required tool use but no successful tool result was available.",
-        ]
-    else:
-        score = threshold
-        issues = ["The LLM judge was unavailable; a conservative heuristic was used."]
+        )
 
-    passed = score >= threshold
+    # Score 0 is intentional: the answer is unverified, not merely weak.
     return {
-        "score": score,
-        "passed": passed,
+        "score": 0,
+        "passed": False,
+        "verification_status": VERIFICATION_UNAVAILABLE,
         "issues": issues,
-        "evaluation_reason": "Heuristic fallback evaluation because the LLM judge was unavailable.",
-        "correction_suggestions": (
-            [] if passed else ["Retry with a clear, policy-compliant answer."]
+        "evaluation_reason": (
+            f"Heuristic fallback evaluation because the LLM judge was unavailable "
+            f"(threshold={threshold})."
         ),
-        "factual_correctness": score,
-        "relevance": score,
-        "rag_grounding": score,
-        "tool_selection": score,
-        "instruction_compliance": score,
-        "response_completeness": score,
-        "needs_replan": bool(issues and "plan" in " ".join(issues).casefold()),
+        "correction_suggestions": [],
+        "factual_correctness": 0,
+        "relevance": 0,
+        "rag_grounding": 0,
+        "tool_selection": 0,
+        "instruction_compliance": 0,
+        "response_completeness": 0,
+        "needs_replan": False,
     }

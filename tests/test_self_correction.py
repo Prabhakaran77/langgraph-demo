@@ -103,6 +103,34 @@ def test_planning_issue_routes_correction_through_planner(
     assert result["evaluation"]["passed"] is True
 
 
+def test_judge_outage_after_correction_finalizes_unverified(
+    temp_db, support_tools
+):
+    planner = ScriptedStructuredLLM([plan_response(requires_tools=False)])
+    executor = ScriptedChatLLM(
+        [
+            "Short answer.",
+            "Better answer that the judge could not check.",
+        ]
+    )
+    judge = ScriptedStructuredLLM(
+        [
+            evaluation_response(50, issues=["Incomplete."]),
+            RuntimeError("judge unavailable"),
+        ]
+    )
+
+    graph = build_agent(executor, planner, judge, support_tools)
+    result = _invoke(graph)
+
+    assert result["correction_attempts"] == 1
+    assert result["evaluation"]["judge_fallback"] is True
+    assert result["evaluation"]["verification_status"] == "unavailable"
+    assert result["execution_status"] == "unverified"
+    assert "Better answer that the judge could not check" in result["final_response"]
+    assert "couldn't verify" in result["final_response"].lower()
+
+
 def test_retry_limit_returns_best_response_and_escalates(
     temp_db, support_tools
 ):

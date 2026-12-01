@@ -1,5 +1,7 @@
 import os
+
 from dotenv import load_dotenv
+
 load_dotenv(override=True)
 
 # Free-tier Gemini via its OpenAI-compatible endpoint.
@@ -20,8 +22,8 @@ splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
 chunks = splitter.split_documents(documents)
 
 # 3. Create embeddings and build the FAISS vector store
-from langchain_openai import OpenAIEmbeddings
 from langchain_community.vectorstores import FAISS
+from langchain_openai import OpenAIEmbeddings
 
 embeddings = OpenAIEmbeddings(
     model="gemini-embedding-2",

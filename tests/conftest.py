@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import Any, List, Optional, Sequence
+from typing import Any, Optional, Sequence
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from pydantic import BaseModel
 
 from support_agent.db import ensure_base_schema, get_db_path
 from support_agent.improvement import ensure_improvement_schema
+from support_agent.state import carry_state
 from support_agent.tools import (
     check_vpn_user,
     create_support_ticket,
     provision_vpn_user,
     update_ticket,
 )
+from support_agent.tracing import run_config
 
 
 @tool
@@ -180,10 +182,6 @@ def support_tools():
 
 def run_turn(graph, state: dict, text: str):
     """Invoke one user turn and return result plus carried state."""
-
-    from langchain_core.messages import HumanMessage
-    from support_agent.state import carry_state
-    from support_agent.tracing import run_config
 
     state = dict(state or {})
     state["messages"] = list(state.get("messages") or []) + [HumanMessage(content=text)]
