@@ -8,6 +8,21 @@ tool execution, LLM-as-a-Judge evaluation, bounded self-correction and
 replanning, optional LangSmith tracing, and a human-reviewed continuous
 improvement pipeline.
 
+## Documentation
+
+Detailed, code-level documentation lives in [`docs/`](docs/):
+
+- [Project Overview](docs/PROJECT_OVERVIEW.md) — purpose, capabilities, architecture, limitations.
+- [Codebase Structure](docs/CODEBASE_STRUCTURE.md) — every important file, module, symbol, and dependency.
+- [Architecture](docs/ARCHITECTURE.md) — LLM, orchestration, RAG, tools, persistence, and observability layers.
+- [Execution Flow](docs/EXECUTION_FLOW.md) — startup through planning, tools, evaluation, correction, and the next turn.
+- [Business Logic](docs/BUSINESS_LOGIC.md) — ticket, VPN, consent, update, and duplicate-prevention rules.
+- [State and Data Flow](docs/STATE_AND_DATA_FLOW.md) — `AgentState`, reducers, `carry_state()`, and persistence boundaries.
+- [Components and Integrations](docs/COMPONENTS_AND_INTEGRATIONS.md) — external dependencies and internal module contracts.
+- [Prompts and Evaluation](docs/PROMPTS_AND_EVALUATION.md) — prompts, judge dimensions, thresholds, correction, and escalation.
+- [Testing and Regression](docs/TESTING_AND_REGRESSION.md) — fixtures, test inventory, live tests, regression harness, gaps.
+- [Setup and Operations](docs/SETUP_AND_OPERATIONS.md) — fresh-clone setup, configuration, troubleshooting, and limitations.
+
 ## Architecture
 
 ```text
@@ -227,8 +242,11 @@ Behaviour:
 
 - `passed` is forced to `false` when the score is below the threshold, even if
   the model says `true`.
-- `passed` is also forced to `false` when the draft is empty or the executor
-  reported an internal error.
+- Empty drafts and executor errors are added as issues. **Implementation gap:**
+  the evaluator sets `passed=False` for them, but the later pass recomputation
+  only re-checks the judge's flag, verification status, and threshold, so a
+  high-scoring judge response could still pass. See
+  [Prompts and Evaluation](docs/PROMPTS_AND_EVALUATION.md).
 - A failure triggers correction if attempts remain. Correction removes the
   rejected draft and routes to the executor or planner.
 - Planning/tool-selection problems (or `needs_replan`) route back to the planner.
