@@ -57,7 +57,9 @@ class AgentState(TypedDict, total=False):
     completed_operations: Annotated[Dict[str, dict], merge_dicts]
     pending_consent_action: str
     pending_consent_turn: int
+    pending_ticket_request: dict
     active_tickets: Annotated[Dict[str, str], merge_dicts]
+    correction_ticket_attempt_count: int
 
     # Diagnostics
     error: str
@@ -70,6 +72,7 @@ PERSISTENT_TURN_KEYS = (
     "completed_operations",
     "pending_consent_action",
     "pending_consent_turn",
+    "pending_ticket_request",
     "active_tickets",
     "current_turn",
     "tool_failures",

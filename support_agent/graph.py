@@ -108,6 +108,18 @@ PLAN_ISSUE_KEYWORDS = (
     "replan",
 )
 
+TICKET_CLAIM_PATTERNS = (
+    r"\bi(?:'ve| have)?\s+(?:created|opened|logged|submitted)\s+"
+    r"(?:a\s+|your\s+|the\s+)?(?:support\s+)?ticket\b",
+    r"\b(?:your|the|a)\s+(?:support\s+)?ticket\s+"
+    r"(?:has been|was|is now)\s+(?:created|opened|logged|submitted)\b",
+    r"\b(?:support\s+)?ticket\s+"
+    r"(?:has been|was|is now)\s+(?:created|opened|logged|submitted)\b",
+    r"\bcreated\s+(?:your|the|a)\s+(?:support\s+)?ticket\b",
+    r"\bticket\s+T-\d+\s+(?:created|opened|logged|submitted)\b",
+)
+TICKET_CLAIM_PATTERN = re.compile("|".join(TICKET_CLAIM_PATTERNS), re.IGNORECASE)
+
 
 class PlanTask(BaseModel):
     """One task in an execution plan."""
@@ -259,6 +271,92 @@ def _name_was_provided(employee_name: str, messages: Sequence[AnyMessage]) -> bo
     return False
 
 
+def _is_placeholder_identity(value: Any) -> bool:
+    normalized = _normalize_identity(value)
+    if normalized in PLACEHOLDER_NAMES:
+        return True
+    # Catch punctuation/spacing variants such as "test-user" and "test_user".
+    compact = re.sub(r"[^a-z0-9]", "", normalized)
+    return compact in {
+        "anonymous",
+        "guest",
+        "testemployee",
+        "testuser",
+        "unknownuser",
+    }
+
+
+def _ticket_missing_fields(
+    args: dict, messages: Sequence[AnyMessage]
+) -> List[str]:
+    """Return only the ticket inputs that are genuinely missing or invalid."""
+
+    missing: List[str] = []
+    employee_name = str(args.get("employee_name") or "").strip()
+    if not employee_name:
+        missing.append("employee_name (the employee's real full name)")
+    elif _is_placeholder_identity(employee_name):
+        missing.append(
+            "employee_name (the employee's real full name; placeholder values "
+            "such as 'Test User' are not accepted)"
+        )
+    elif not _name_was_provided(employee_name, messages):
+        missing.append(
+            "employee_name (the employee must provide their real full name in "
+            "the conversation)"
+        )
+
+    if not str(args.get("issue_type") or "").strip():
+        missing.append("issue_type")
+    if not str(args.get("description") or "").strip():
+        missing.append("description")
+    return missing
+
+
+def _ticket_ids_from_text(text: Any) -> set:
+    return {
+        match.upper()
+        for match in re.findall(r"\bT-\d+\b", str(text or ""), flags=re.IGNORECASE)
+    }
+
+
+def _known_ticket_ids(state: dict) -> set:
+    ticket_ids: set = set()
+    for value in (state.get("active_tickets") or {}).values():
+        ticket_ids.update(_ticket_ids_from_text(value))
+    for result in state.get("tool_results") or []:
+        if result.get("tool") == "create_support_ticket" and result.get("success"):
+            ticket_ids.update(_ticket_ids_from_text(result.get("result", "")))
+    return ticket_ids
+
+
+def _claims_ticket_created(text: str) -> bool:
+    return bool(TICKET_CLAIM_PATTERN.search(text or ""))
+
+
+def _draft_falsely_claims_ticket(state: dict, draft: str) -> bool:
+    """Return True when a draft claims a ticket without tool evidence."""
+
+    if not (draft or "").strip():
+        return False
+
+    known_ids = _known_ticket_ids(state)
+    claimed_ids = _ticket_ids_from_text(draft)
+    if claimed_ids - known_ids:
+        return True
+
+    pending_request = state.get("pending_ticket_request") or {}
+    if pending_request and _claims_ticket_created(draft):
+        return True
+    if _claims_ticket_created(draft) and not known_ids:
+        return True
+    return False
+
+
+def _format_missing_fields(fields: Sequence[str]) -> str:
+    return ", ".join(str(field) for field in fields if str(field).strip())
+
+
 def _format_conversation(messages: Sequence[AnyMessage], limit: int = 24) -> str:
     lines: List[str] = []
     for message in list(messages)[-limit:]:
@@ -407,20 +505,14 @@ def _guard_tool_call(
     latest_user_text = _last_human_text(messages)
 
     if tool_name == "create_support_ticket":
-        employee_name = str(args.get("employee_name") or "").strip()
-        if not employee_name:
-            return "Employee name is required before creating a ticket."
-        if _normalize_identity(employee_name) in PLACEHOLDER_NAMES:
-            return "A placeholder employee name cannot be used to create a ticket."
-        if not _name_was_provided(employee_name, messages):
+        missing = _ticket_missing_fields(args, messages)
+        if missing:
             return (
-                "The employee name must be supplied by the user in the conversation "
-                "before creating a ticket."
+                "Ticket creation requires: "
+                + "; ".join(missing)
+                + ". Ask the employee only for the missing information, and do "
+                "not claim a ticket was created."
             )
-        if not str(args.get("issue_type") or "").strip():
-            return "Issue type is required before creating a ticket."
-        if not str(args.get("description") or "").strip():
-            return "Issue description is required before creating a ticket."
 
     if tool_name == "check_vpn_user":
         employee_name = str(args.get("employee_name") or "").strip()
@@ -564,6 +656,7 @@ def build_agent(
                     "correction_attempts": 0,
                     "correction_instructions": "",
                     "correction_target": "",
+                    "correction_ticket_attempt_count": 0,
                     "replan_count": 0,
                     "executor_iterations": 0,
                     "current_step": 0,
@@ -573,11 +666,12 @@ def build_agent(
                     "error": "",
                 }
             )
-            if state.get("pending_consent_action") and _is_decline(
-                _last_human_text(messages)
-            ):
-                updates["pending_consent_action"] = ""
-                updates["pending_consent_turn"] = 0
+            if _is_decline(_last_human_text(messages)):
+                if state.get("pending_consent_action"):
+                    updates["pending_consent_action"] = ""
+                    updates["pending_consent_turn"] = 0
+                if state.get("pending_ticket_request"):
+                    updates["pending_ticket_request"] = {}
         else:
             updates["replan_count"] = int(state.get("replan_count") or 0) + 1
             updates["execution_status"] = "replanning"
@@ -587,6 +681,9 @@ def build_agent(
             _last_human_text(messages)
         ):
             pending_for_context = ""
+        pending_ticket_request = updates.get(
+            "pending_ticket_request", state.get("pending_ticket_request") or {}
+        )
 
         context = {
             "latest_user_message": _last_human_text(messages),
@@ -603,11 +700,15 @@ def build_agent(
                 _completed_operations_for_turn(state, turn_id).values()
             ),
             "pending_consent_action": pending_for_context,
+            "pending_ticket_request": pending_ticket_request,
             "active_tickets": state.get("active_tickets") or {},
             "instructions": (
                 "Plan only for the latest user message. Use exact tool names from "
                 "available_tools. Reuse completed operations and never repeat side "
-                "effects. Respect consent and turn ordering."
+                "effects. Respect consent and turn ordering. If "
+                "pending_ticket_request is present, keep the ticket-creation "
+                "intent and plan to call create_support_ticket once its missing "
+                "fields are available."
             ),
         }
 
@@ -643,6 +744,35 @@ def build_agent(
                 requires_tools=True,
                 notes=f"Planner fallback: {_safe_error(exc)}",
             )
+
+        if pending_ticket_request and not _is_decline(_last_human_text(messages)):
+            # A failed/blocked ticket request must not disappear when the model
+            # replans. Keep the tool requirement and make the pending intent
+            # explicit to the executor.
+            plan.requires_tools = True
+            if not any(
+                task.tool_hint == "create_support_ticket" for task in plan.tasks
+            ):
+                plan.tasks.append(
+                    PlanTask(
+                        step=len(plan.tasks) + 1,
+                        description=(
+                            "Create the pending support ticket using the collected "
+                            "employee name, issue type, and description."
+                        ),
+                        tool_hint="create_support_ticket",
+                    )
+                )
+            missing = _format_missing_fields(
+                pending_ticket_request.get("missing_fields") or []
+            )
+            note = (
+                "Pending ticket request retained"
+                + (f"; still missing: {missing}" if missing else "")
+                + "."
+            )
+            plan.notes = f"{plan.notes} {note}".strip()
+            LOGGER.info("Planner retained pending ticket request (%s)", note)
 
         tasks = [task.model_dump() for task in plan.tasks] or [
             {
@@ -712,6 +842,9 @@ def build_agent(
             current_step=state.get("current_step") or 1,
             correction_attempts=state.get("correction_attempts") or 0,
             pending_consent_action=state.get("pending_consent_action") or "(none)",
+            pending_ticket_request=json.dumps(
+                state.get("pending_ticket_request") or {}, default=str
+            ),
             active_tickets=json.dumps(
                 state.get("active_tickets") or {}, default=str
             ),
@@ -787,6 +920,7 @@ def build_agent(
         active_tickets = dict(state.get("active_tickets") or {})
         pending_action = state.get("pending_consent_action") or ""
         pending_turn = int(state.get("pending_consent_turn") or 0)
+        pending_ticket_request = dict(state.get("pending_ticket_request") or {})
         new_operations: Dict[str, dict] = {}
         tool_messages: List[ToolMessage] = []
         result_records: List[dict] = []
@@ -835,12 +969,27 @@ def build_agent(
                     try:
                         result = str(tool.invoke(args))
                         success = True
+                        if tool_name == "create_support_ticket" and not _ticket_ids_from_text(
+                            result
+                        ):
+                            success = False
+                            error = (
+                                "create_support_ticket returned no ticket ID; the "
+                                "ticket was not created."
+                            )
+                            LOGGER.error(
+                                "Tool %s returned no ticket ID; treating as failure",
+                                tool_name,
+                            )
                     except Exception as exc:
                         error = _safe_error(exc)
-                        LOGGER.warning("Tool %s failed: %s", tool_name, error)
 
             if blocked or (not success and error):
                 result = f"BLOCKED: {error}" if blocked else f"ERROR: {error}"
+                if blocked:
+                    LOGGER.warning("Tool %s blocked: %s", tool_name, error)
+                else:
+                    LOGGER.error("Tool %s failed: %s", tool_name, error)
 
             record = {
                 "turn_id": turn_id,
@@ -853,6 +1002,30 @@ def build_agent(
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
             result_records.append(record)
+
+            if tool_name == "create_support_ticket":
+                if success and not blocked:
+                    pending_ticket_request = {}
+                else:
+                    missing_fields = _ticket_missing_fields(args, messages)
+                    pending_ticket_request = {
+                        "turn_id": turn_id,
+                        "employee_name": str(args.get("employee_name") or "").strip(),
+                        "issue_type": str(args.get("issue_type") or "").strip(),
+                        "description": str(args.get("description") or "").strip(),
+                        "missing_fields": missing_fields,
+                        "last_error": error or result,
+                        "attempts": int(
+                            pending_ticket_request.get("attempts") or 0
+                        )
+                        + 1,
+                        "updated_at": record["timestamp"],
+                    }
+                    LOGGER.warning(
+                        "Pending ticket request preserved (missing=%s, error=%s)",
+                        missing_fields or "(none)",
+                        pending_ticket_request["last_error"],
+                    )
 
             if success and not blocked and tool_name in SIDE_EFFECT_TOOL_NAMES:
                 operation_record = {
@@ -892,7 +1065,9 @@ def build_agent(
                 failure = {
                     "turn_id": turn_id,
                     "tool": tool_name,
+                    "args": args,
                     "error": error,
+                    "failure_reason": error,
                     "blocked": blocked,
                     "timestamp": record["timestamp"],
                 }
@@ -936,6 +1111,7 @@ def build_agent(
             "completed_operations": new_operations,
             "pending_consent_action": pending_action,
             "pending_consent_turn": pending_turn,
+            "pending_ticket_request": pending_ticket_request,
             "active_tickets": active_tickets,
             "execution_status": "executing",
         }
@@ -964,6 +1140,7 @@ def build_agent(
             "executor_error": state.get("error") or "",
             "completed_operations_this_turn": list(completed.values()),
             "pending_consent_action": state.get("pending_consent_action") or "",
+            "pending_ticket_request": state.get("pending_ticket_request") or {},
             "correction_attempt": state.get("correction_attempts") or 0,
             "draft_response": draft,
         }
@@ -1000,17 +1177,104 @@ def build_agent(
         evaluation["judge_fallback"] = fallback_used
         evaluation["prompt_version"] = PROMPT_VERSION
 
-        # A pass is only possible when the judge actually verified the answer,
-        # the score meets the threshold, the draft is non-empty, and the executor
-        # did not report an internal/iteration failure.
-        issues = [str(item) for item in evaluation.get("issues") or [] if str(item).strip()]
-        if not draft.strip() and "The agent produced no user-facing response." not in issues:
-            issues.append("The agent produced no user-facing response.")
+        # A pass requires verified judge output, a score at/above the threshold,
+        # and no deterministic blocker (empty draft, executor error, false ticket
+        # claim, or an unresolved ticket request that was not attempted).
+        evaluation["judge_passed"] = bool(evaluation.get("passed"))
+        issues = [
+            str(item)
+            for item in evaluation.get("issues") or []
+            if str(item).strip()
+        ]
+        deterministic_failures: List[str] = []
+        escalation_reason = ""
+
+        def add_issue(message: str, *, blocking: bool = False) -> None:
+            if message not in issues:
+                issues.append(message)
+            if blocking and message not in deterministic_failures:
+                deterministic_failures.append(message)
+
+        if not draft.strip():
+            add_issue("The agent produced no user-facing response.", blocking=True)
         if state.get("error"):
-            issues.append("The executor reported an error for this attempt.")
+            add_issue(
+                "The executor reported an error for this attempt.", blocking=True
+            )
+            escalation_reason = str(state.get("error") or "")
+
+        pending_ticket_request = state.get("pending_ticket_request") or {}
+        ticket_results = [
+            result
+            for result in tool_results
+            if result.get("tool") == "create_support_ticket"
+        ]
+        ticket_failures = [
+            failure
+            for failure in failures
+            if failure.get("tool") == "create_support_ticket"
+        ]
+        false_ticket_claim = _draft_falsely_claims_ticket(state, draft)
+
+        if pending_ticket_request:
+            if false_ticket_claim:
+                message = (
+                    "The draft claims a ticket was created, but no successful "
+                    "create_support_ticket result with a ticket ID exists."
+                )
+                add_issue(message, blocking=True)
+                escalation_reason = escalation_reason or message
+
+            correction_attempt_count = int(
+                state.get("correction_ticket_attempt_count") or 0
+            )
+            if not ticket_results:
+                message = (
+                    "A pending ticket request remains unresolved, but the executor "
+                    "made no create_support_ticket call this turn."
+                )
+                add_issue(message, blocking=True)
+                evaluation["needs_replan"] = True
+                escalation_reason = escalation_reason or message
+                if int(state.get("correction_attempts") or 0) >= 1:
+                    evaluation["escalate"] = True
+            elif (
+                correction_attempt_count
+                and len(ticket_results) <= correction_attempt_count
+            ):
+                message = (
+                    "The correction attempt made no new create_support_ticket call, "
+                    "so the pending ticket request is still unresolved."
+                )
+                add_issue(message, blocking=True)
+                evaluation["escalate"] = True
+                escalation_reason = escalation_reason or message
+
+            if ticket_failures:
+                last_failure = ticket_failures[-1]
+                last_error = str(
+                    last_failure.get("failure_reason")
+                    or last_failure.get("error")
+                    or "unknown error"
+                )
+                missing_fields = pending_ticket_request.get("missing_fields") or []
+                if not missing_fields:
+                    message = (
+                        "create_support_ticket failed: "
+                        f"{last_error}. The ticket was not created."
+                    )
+                    add_issue(message, blocking=True)
+                    escalation_reason = last_error
+                elif not false_ticket_claim:
+                    add_issue(
+                        "Ticket creation is waiting for the employee to provide: "
+                        + _format_missing_fields(missing_fields)
+                        + "."
+                    )
+
         evaluation["issues"] = issues
-        if not draft.strip() or state.get("error"):
-            evaluation["passed"] = False
+        evaluation["deterministic_failures"] = deterministic_failures
+        evaluation["escalation_reason"] = escalation_reason
 
         score = _clamp_score(evaluation.get("score"))
         best_score = int(state.get("best_score", -1))
@@ -1020,7 +1284,8 @@ def build_agent(
             best_response = draft
 
         evaluation["passed"] = (
-            bool(evaluation.get("passed"))
+            not deterministic_failures
+            and not evaluation.get("escalate")
             and evaluation.get("verification_status") == VERIFICATION_VERIFIED
             and score >= evaluation_threshold
         )
@@ -1038,9 +1303,10 @@ def build_agent(
             evaluation,
         )
         LOGGER.info(
-            "Evaluator score=%d passed=%s verified=%s fallback=%s",
+            "Evaluator score=%d passed=%s judge_passed=%s verified=%s fallback=%s",
             score,
             evaluation["passed"],
+            evaluation.get("judge_passed"),
             evaluation.get("verification_status"),
             fallback_used,
         )
@@ -1084,6 +1350,32 @@ def build_agent(
             for keyword in PLAN_ISSUE_KEYWORDS
         )
         target = "planner" if needs_replan else "executor"
+        messages = state.get("messages") or []
+        turn_id = state.get("current_turn") or _human_turn_id(messages)
+        ticket_attempt_count = sum(
+            1
+            for result in state.get("tool_results") or []
+            if result.get("turn_id") == turn_id
+            and result.get("tool") == "create_support_ticket"
+        )
+
+        pending_ticket = state.get("pending_ticket_request") or {}
+        pending_ticket_note = ""
+        if pending_ticket:
+            missing = _format_missing_fields(
+                pending_ticket.get("missing_fields") or []
+            )
+            pending_ticket_note = (
+                " Pending ticket request remains unresolved"
+                + (f"; missing fields: {missing}" if missing else "")
+                + (
+                    f"; last failure: {pending_ticket.get('last_error')}"
+                    if pending_ticket.get("last_error")
+                    else ""
+                )
+                + ". You must call create_support_ticket when all required "
+                "fields are available; do not answer as if the ticket exists."
+            )
 
         instructions = (
             f"Correction attempt {attempts}/{max_correction_attempts}. "
@@ -1092,9 +1384,9 @@ def build_agent(
             f"Issues: {'; '.join(issues) or 'None listed'}. "
             f"Required fixes: {'; '.join(suggestions) or 'Correct the listed issues'}. "
             "Do not repeat side-effect operations already completed this turn."
+            + pending_ticket_note
         )
 
-        messages = state.get("messages") or []
         remove_bad_draft: List[Any] = []
         last_message = _last_ai_message(messages)
         if (
@@ -1122,6 +1414,7 @@ def build_agent(
             "correction_instructions": instructions,
             "correction_target": target,
             "evaluation_feedback": issues + suggestions,
+            "correction_ticket_attempt_count": ticket_attempt_count,
             "executor_iterations": 0,
             "draft_response": "",
             "error": "",
@@ -1142,6 +1435,12 @@ def build_agent(
             "I'm escalating the remaining details to the IT team."
         )
 
+        pending_ticket = state.get("pending_ticket_request") or {}
+        missing_fields = pending_ticket.get("missing_fields") or []
+        escalation_reason = str(
+            evaluation.get("escalation_reason") or state.get("error") or ""
+        ).strip()
+
         if passed:
             final_text = last_text or best_response or fallback
             status = "completed"
@@ -1156,12 +1455,38 @@ def build_agent(
             else:
                 status = "escalated"
                 final_text = best_response or last_text or fallback
-                note = (
-                    "I wasn't able to fully verify this answer, so I'm escalating the "
-                    "remaining details to the IT team."
-                )
+                if escalation_reason:
+                    note = (
+                        f"Reason: {escalation_reason} I'm escalating the remaining "
+                        "details to the IT team."
+                    )
+                else:
+                    note = (
+                        "I wasn't able to fully verify this answer, so I'm escalating "
+                        "the remaining details to the IT team."
+                    )
             if note not in final_text:
                 final_text = f"{final_text}\n\n{note}"
+
+        if _draft_falsely_claims_ticket(state, final_text):
+            # Never let a fabricated ticket success reach the user.
+            passed = False
+            status = "escalated"
+            if missing_fields:
+                final_text = (
+                    "I couldn't create a support ticket yet. I still need: "
+                    + _format_missing_fields(missing_fields)
+                    + "."
+                )
+            else:
+                final_text = "I couldn't create the support ticket automatically."
+                note = (
+                    f"Reason: {escalation_reason} "
+                    if escalation_reason
+                    else "The ticket tool did not return a successful ticket ID. "
+                ) + "I'm escalating the remaining details to the IT team."
+                if note not in final_text:
+                    final_text = f"{final_text}\n\n{note}"
 
         updates: Dict[str, Any] = {
             "final_response": final_text,
@@ -1251,6 +1576,9 @@ def route_after_evaluation(
         # escalation path instead of retrying an answer that cannot be verified.
         return "finalize"
     if evaluation.get("passed"):
+        return "finalize"
+    if evaluation.get("escalate"):
+        # A retry already failed to make progress; do not loop forever.
         return "finalize"
     if int(state.get("correction_attempts") or 0) >= max_correction_attempts:
         return "finalize"
