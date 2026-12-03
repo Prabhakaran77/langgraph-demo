@@ -1,0 +1,319 @@
+# Setup and Operations
+
+This guide starts from a fresh clone and uses commands that match the repository. It contains no real credentials.
+
+## 1. Prerequisites
+
+- Git.
+- Python **3.10 or newer** (`requires-python = ">=3.10"`). The project was validated on Python **3.12.16**.
+- A Google Gemini API key with access to:
+  - a chat model (default `gemini-3.1-flash-lite`),
+  - the embedding model `gemini-embedding-2`.
+- Network access to `generativelanguage.googleapis.com`.
+- A shell with `python`/`python3`, `pip`, and `venv`.
+
+No Node.js, database server, or vector database server is required.
+
+## 2. Clone and enter the repository
+
+```bash
+git clone https://github.com/Prabhakaran77/langgraph-demo.git
+cd langgraph-demo
+git checkout enhancements
+```
+
+## 3. Create and activate a virtual environment
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate        # macOS/Linux
+# .venv\Scripts\activate         # Windows PowerShell
+```
+
+Confirm the interpreter:
+
+```bash
+python --version
+```
+
+`.venv/` is ignored by Git.
+
+## 4. Install dependencies
+
+Runtime only:
+
+```bash
+pip install -r requirements.txt
+```
+
+Runtime plus test/lint tooling:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+`requirements-dev.txt` includes `-r requirements.txt`, `pytest>=8.0`, and `ruff>=0.6`.
+
+Pinned runtime versions:
+
+```text
+langgraph==1.2.9
+langchain==1.3.14
+langchain-openai==1.4.1
+langchain-community==0.4.2
+langchain-text-splitters==1.1.2
+pypdf==5.9.0
+faiss-cpu==1.14.3
+python-dotenv==1.2.2
+langchain-google-genai==4.4.2
+langsmith==0.14.11
+```
+
+## 5. Configure `.env`
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` and set at least:
+
+```dotenv
+GEMINI_API_KEY=your-gemini-api-key
+```
+
+Do **not** commit `.env`. It is ignored by `.gitignore`.
+
+### Environment variables
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `GEMINI_API_KEY` | Yes for real use | — | Chat and embedding authentication. |
+| `GEMINI_MODEL` | No | `gemini-3.1-flash-lite` | Chat model for planner/executor/judge. |
+| `GEMINI_THINKING_LEVEL` | No | `minimal` | Passed as `thinking_level`; set empty to omit. |
+| `SUPPORT_DB_PATH` | No | `<repo>/support_demo.db` | SQLite path for operational and analytics tables. |
+| `LOG_LEVEL` | No | `INFO` | Python logging level (`DEBUG`, `INFO`, `WARNING`, ...). |
+| `LANGCHAIN_TRACING_V2` | No | disabled | Enable LangSmith tracing (`true`/`1`/`yes`/`on`). |
+| `LANGCHAIN_API_KEY` | Only for tracing | — | LangSmith API key. |
+| `LANGCHAIN_PROJECT` | No | `vpn-support-agent` | LangSmith project name. |
+| `RUN_LIVE_TESTS` | Only for live tests | — | Set `1` to run opt-in live tests. |
+
+The safe template (`.env.example`) contains placeholders only.
+
+## 6. API keys
+
+1. Create a Gemini key in Google AI Studio.
+2. Put it in `.env` as `GEMINI_API_KEY`.
+3. Never paste the key into source, docs, tickets, or chat.
+4. If a key was ever committed, revoke/rotate it in the provider console. Removing `.env` from the current tree does not remove it from Git history.
+
+Embeddings use the same key through the OpenAI-compatible endpoint:
+
+```text
+https://generativelanguage.googleapis.com/v1beta/openai/
+```
+
+## 7. FAISS index
+
+The repository intentionally tracks:
+
+```text
+faiss_index/index.faiss
+faiss_index/index.pkl
+```
+
+These were built from `vpn_user_guide.pdf` and let the demo run without rebuilding embeddings.
+
+Verify they exist:
+
+```bash
+ls -l faiss_index
+```
+
+Rebuild only when the PDF or embedding model changes:
+
+```bash
+python build_knowledge_base.py
+```
+
+This requires `GEMINI_API_KEY` and network access, and it overwrites the local index. The index must be built with the same embedding model used at runtime (`gemini-embedding-2`).
+
+## 8. Initialize the database
+
+```bash
+python init_db.py
+```
+
+This:
+
+- resolves the database path (`SUPPORT_DB_PATH` or `support_demo.db`);
+- creates `tickets` and `vpn_user_access`;
+- creates analytics tables;
+- seeds:
+  - `Alice Johnson` → active
+  - `Bob Smith` → inactive
+- preserves existing rows (`CREATE TABLE IF NOT EXISTS`, `INSERT OR IGNORE`).
+
+Use a custom database:
+
+```bash
+SUPPORT_DB_PATH=./tmp/demo.db python init_db.py
+SUPPORT_DB_PATH=./tmp/demo.db python tech_support_agent.py
+```
+
+`*.db` is ignored by Git.
+
+## 9. Run the application
+
+```bash
+python tech_support_agent.py
+```
+
+or:
+
+```bash
+python main.py
+```
+
+Both run the same CLI. Type `quit` or `exit` to stop.
+
+Startup requires:
+
+- `GEMINI_API_KEY`;
+- the `faiss_index/` files;
+- successful construction of the Gemini chat/embedding clients.
+
+Example session:
+
+```text
+You: My VPN stopped working. My name is Bob Smith.
+Agent: ...creates a ticket, repeats the ticket ID, asks to check status...
+
+You: Yes, please check it.
+Agent: ...checks, reactivates Bob if inactive, asks you to retry...
+
+You: It works now.
+Agent: ...updates the ticket to resolved...
+```
+
+## 10. Run the tests
+
+Deterministic suite:
+
+```bash
+pytest -q
+```
+
+or:
+
+```bash
+python -m pytest -o addopts='' -q
+```
+
+Expected:
+
+```text
+39 passed, 2 skipped
+```
+
+The two skips are opt-in live tests.
+
+Specific files:
+
+```bash
+pytest -q tests/test_routing.py
+pytest -q tests/test_planning_and_execution.py tests/test_self_correction.py
+pytest -q tests/test_tools_and_consent.py
+pytest -q tests/test_failures_state_and_edge_cases.py
+pytest -q tests/test_improvement.py tests/test_tracing.py
+```
+
+Live Gemini/FAISS tests:
+
+```bash
+RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py
+```
+
+They require `GEMINI_API_KEY` (from `.env` or the environment), network access, and a working FAISS index. They make real API calls.
+
+Lint:
+
+```bash
+ruff check . --exclude .venv
+```
+
+Expected: `All checks passed!`
+
+## 11. Enable LangSmith
+
+Optional. The agent works without it.
+
+```dotenv
+LANGCHAIN_TRACING_V2=true
+LANGCHAIN_API_KEY=your-langsmith-api-key
+LANGCHAIN_PROJECT=vpn-support-agent
+```
+
+Then run normally. Traces include graph/node execution, tool calls, judge decisions, correction attempts, side effects, and final status. `run_config()` adds the prompt version and custom metadata; `annotate_run()` adds node metadata.
+
+If tracing is enabled without a key, a warning is logged and LangSmith/LangChain skips tracing.
+
+Tracing sends conversation content to LangSmith. Review retention/privacy before using it on real employee data.
+
+## 12. Common errors and troubleshooting
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `GEMINI_API_KEY` missing/auth error | No key or invalid key | Set a valid key in `.env` or the environment. |
+| Model 404/not found | `GEMINI_MODEL` unavailable to the account | Set a model your account can use, or remove the override to use `gemini-3.1-flash-lite`. |
+| 400 about `thinking_level` | Model rejects `minimal` | Set `GEMINI_THINKING_LEVEL=` (empty) or change model. |
+| 429/503/504 or timeout | Quota/overload/network | Retry later; increase quota; try another model. Planner falls back, executor escalates, judge marks unverified. |
+| `FileNotFoundError: faiss_index` | Index missing | Restore `faiss_index/` or run `python build_knowledge_base.py`. |
+| FAISS load/embedding mismatch | Index built with a different embedding model | Rebuild with `gemini-embedding-2`. |
+| `DeprecationWarning` from `langchain_community.vectorstores.FAISS` | `langchain-community` is sunsetting | Warning only; migration pending upstream. |
+| `sqlite3.OperationalError: database is locked` | Concurrent writer | Retry or use a separate `SUPPORT_DB_PATH` per process. |
+| No tickets/USERS in a fresh checkout | Database not initialized | Run `python init_db.py`. |
+| Tests cannot import `tests.conftest` | Running from the wrong directory or a non-package install | Run pytest from the repository root with the venv active. |
+| `.env` values unexpectedly win in CI | `load_dotenv(override=True)` | Unset/avoid conflicting `.env` values or provide only process env in CI. |
+| CLI shows `LangSmith tracing disabled` | Tracing flag not set | Set `LANGCHAIN_TRACING_V2=true` and a key. |
+| Agent says it could not verify | Judge unavailable/outage | Check Gemini quota/model; this is the intended safe path, not a silent pass. |
+| Side effect repeats after restart | No durable checkpointer/ledger | Expected limitation; see below. |
+
+## 13. Safe handling of API keys
+
+- Keep secrets in `.env` or the process environment, never in tracked files.
+- `.env` is ignored; `.env.example` has placeholders.
+- Do not print keys in logs, tickets, screenshots, or documentation.
+- `_safe_error()` redacts values following `api_key`, `token`, `secret`, and `authorization`, but it is a logging safeguard, not a guarantee for arbitrary secret formats.
+- LangSmith traces and prompts may contain conversation data; configure retention appropriately.
+- **Repository-owner action:** if a previous commit contained `.env`, revoke/rotate those credentials. History rewriting has not been performed and would require explicit approval.
+
+## 14. Known operational limitations
+
+- **No durable conversation/session state.** There is no checkpointer. Restarting loses messages, consent, active ticket mapping, and the dedupe ledger.
+- **No cross-process dedupe.** A repeated side effect after restart is possible.
+- **SQLite demo data is not a production identity/ticketing system.** It is seeded with Alice and Bob.
+- **One shared model for all roles.** Planner, executor, and judge use the same Gemini model instance.
+- **Judge fallibility.** The judge is an LLM; deterministic guards reduce but do not eliminate errors.
+- **Prompt-guided plan adherence.** The executor can deviate from the plan; the judge catches it after the fact.
+- **Small regression dataset.** Three cases.
+- **Live LangSmith tracing was not validated** in this environment.
+- **Model availability changes.** A default model can be deprecated or overloaded; override with `GEMINI_MODEL`.
+- **FAISS index deserialization is trusted-input only.** `allow_dangerous_deserialization=True` should only be used with repository-controlled index files.
+- **No migration framework.** Schema changes rely on `CREATE TABLE IF NOT EXISTS`.
+- **Empty-draft/executor-error pass guard is incomplete.** See `docs/PROMPTS_AND_EVALUATION.md`.
+
+## 15. Operational checklist
+
+For a new environment:
+
+1. `python3 -m venv .venv`
+2. `source .venv/bin/activate`
+3. `pip install -r requirements-dev.txt`
+4. `cp .env.example .env` and set `GEMINI_API_KEY`
+5. confirm `faiss_index/` exists
+6. `python init_db.py`
+7. `pytest -q` → 39 passed, 2 skipped
+8. `ruff check . --exclude .venv`
+9. `python main.py` → ask a VPN question
+10. optionally `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py`
+11. optionally enable LangSmith

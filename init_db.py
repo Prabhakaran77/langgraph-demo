@@ -1,31 +1,23 @@
-"""Create the local SQLite database used by tech_support_agent.py.
+"""Create/upgrade the local SQLite database used by the support agent.
 
-Run this once (or any time you want to reset the demo data):
+Run this once (or any time you want to ensure the schema is current):
 
     python init_db.py
+
+Existing tickets and VPN users are preserved. The improvement analytics tables
+are additive.
 """
 
 import sqlite3
-from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parent / "support_demo.db"
+from dotenv import load_dotenv
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS tickets (
-    ticket_id      TEXT PRIMARY KEY,
-    employee_name  TEXT NOT NULL,
-    issue_type     TEXT NOT NULL,
-    description    TEXT NOT NULL,
-    reported_time  TEXT NOT NULL,
-    status         TEXT NOT NULL DEFAULT 'open',
-    updated_at     TEXT
-);
+load_dotenv(override=True)
 
-CREATE TABLE IF NOT EXISTS vpn_user_access (
-    employee_name  TEXT PRIMARY KEY,
-    status         TEXT NOT NULL DEFAULT 'inactive'
-);
-"""
+from support_agent.db import ensure_base_schema, get_db_path
+from support_agent.improvement import ensure_improvement_schema
+
+DB_PATH = get_db_path()
 
 # Demo users so you can exercise all three paths:
 #   Alice -> active, Bob -> inactive (gets reactivated), anyone else -> not found
@@ -37,13 +29,16 @@ SEED_USERS = [
 
 def main() -> None:
     conn = sqlite3.connect(DB_PATH)
-    conn.executescript(SCHEMA)
-    conn.executemany(
-        "INSERT OR IGNORE INTO vpn_user_access (employee_name, status) VALUES (?, ?)",
-        SEED_USERS,
-    )
-    conn.commit()
-    conn.close()
+    try:
+        ensure_base_schema(conn)
+        ensure_improvement_schema(conn)
+        conn.executemany(
+            "INSERT OR IGNORE INTO vpn_user_access (employee_name, status) VALUES (?, ?)",
+            SEED_USERS,
+        )
+        conn.commit()
+    finally:
+        conn.close()
     print(f"Database ready at {DB_PATH}")
 
 
