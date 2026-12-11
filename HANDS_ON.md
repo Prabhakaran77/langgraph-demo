@@ -43,7 +43,7 @@ pytest -o addopts='' -q
 Expected baseline:
 
 ```text
-66 passed, 2 skipped
+82 passed, 4 skipped
 ```
 
 ### Run the CLI
@@ -94,14 +94,40 @@ Do not skip step 1. Do not merge step 3 without step 4.
 
 **Goal:** prove the starting point is reproducible.
 
-1. Rotate the exposed keys.
+1. Rotate the exposed keys. **(Owner action outstanding; tracked by M0-01.)**
 2. Confirm `.env`, `.venv/`, caches, and `support_demo.db` are not tracked.
 3. Clone into a fresh directory; follow setup; run tests.
 4. Record baseline latency/tokens/cost for three representative turns.
 5. Run the three existing regression cases and store scores.
 6. Snapshot the current API/SSE events with `curl -N`.
 
-**Deliverable:** baseline section in `EXPERIMENTS.md` (E-00) and G0 approval.
+**Completed evidence (2026-12-11):**
+
+```bash
+# Deterministic suite
+.venv/bin/pytest -o addopts='' -q
+# -> 72 passed, 2 skipped
+
+# Live Gemini + FAISS checks (costs tokens)
+RUN_LIVE_TESTS=1 .venv/bin/pytest -o addopts='' -q tests/test_live_integrations.py
+# -> 2 passed
+
+# Fixed 3-case regression with latency/token output
+.venv/bin/python -m support_agent.regression \
+  --no-persist --json-out reports/baseline_eval_2026-12-11.json
+```
+
+**Deliverable:** baseline section in `EXPERIMENTS.md` (E-00), `docs/API_CONTRACT.md`, and G0 approval.
+
+**Review checkpoint — inspect before M1:**
+
+- `support_agent/observability.py` — does the turn log contain only safe metadata?
+- `support_agent/web.py::_stream_turn` — are IDs attached to both SSE and logs?
+- `docs/API_CONTRACT.md` — does it match what the browser receives?
+- `reports/baseline_eval_2026-12-11.json` — are provider failures recorded honestly?
+- `REQUIREMENTS_CHECKLIST.md` §8 M0 — is every item either `[x]` or explicitly blocked?
+
+**Experiment:** E-00.
 
 ### M1 — Fundamentals lab
 
@@ -109,6 +135,41 @@ Do not skip step 1. Do not merge step 3 without step 4.
 2. Run zero-shot, few-shot, and schema-constrained extraction on five cases.
 3. Map the existing graph to planning, ReAct, reflection, memory, and HITL.
 4. Write a one-page explanation of why the agent is not a chatbot.
+
+**Completed evidence (2026-12-11):**
+
+```bash
+# Offline wiring check (no network)
+.venv/bin/python labs/m1_fundamentals.py
+
+# Live prompting/embedding/token experiment (costs tokens)
+GEMINI_MODEL=gemini-3.5-flash-lite \
+  .venv/bin/python labs/m1_fundamentals.py --live \
+  --json-out reports/m1_fundamentals_2026-12-11.json
+
+.venv/bin/pytest -o addopts='' -q tests/test_m1_lab.py   # 5 passed
+```
+
+**Results:** zero-shot JSON 4/5, few-shot JSON 5/5, schema-constrained 5/5.
+Embedding ranking was correct for the Windows query vs an unrelated iPhone
+query. Full numbers and limitations are in `EXPERIMENTS.md` E-01.
+
+**Why this is an agent, not a chatbot:** the graph is
+`planner → executor → tools → evaluator → correction → finalize`, with typed
+state, allow-listed tools, a judge, bounded correction, and terminal
+verification statuses. A chatbot produces one reply; this system decides
+whether to retrieve, call a tool, revise, or escalate, and refuses to mark an
+unverified draft as verified. See `CONCEPTS.md` A5/A10 and
+`docs/EXECUTION_FLOW.md`.
+
+**Review checkpoint before G1:**
+
+- Can you explain tokens vs words vs context window without hand-waving?
+- Can you explain why schema-constrained output beat zero-shot JSON here, and
+  why five cases are not enough to generalize?
+- Can you trace one request from `planner` to `finalize` and name the stopping
+  conditions?
+- Can you state which decisions are deterministic vs model-decided and why?
 
 **Experiment:** E-01.
 
@@ -121,6 +182,36 @@ Do not skip step 1. Do not merge step 3 without step 4.
 5. Record setup time, LOC, failure modes, and missing capabilities.
 
 **Experiment:** E-02. **Output:** ADR.
+
+**Completed evidence (2026-12-11):**
+
+```bash
+# LangGraph only (production venv)
+.venv/bin/python experiments/frameworks/run_parity.py
+
+# Optional frameworks in isolated venvs
+.venv/bin/python experiments/frameworks/run_parity.py \
+  --external pydantic_ai=/tmp/nexus-frameworks/pydantic/bin/python \
+  --external llama_index=/tmp/nexus-frameworks/llama/bin/python \
+  --json-out reports/m2_framework_parity_2026-12-11.json
+
+.venv/bin/pytest -o addopts='' -q tests/test_framework_parity.py  # 5 passed, 2 skipped
+```
+
+**Results:** LangGraph, Pydantic AI, and LlamaIndex each passed all 3 contract
+cases. All seven frameworks installed and imported. LangGraph remains the
+baseline (weighted 4.85); ADR-010 records the decision and requires a new ADR
+before any switch. Full matrix, runtime, LOC, and footprints are in
+`experiments/frameworks/README.md` and E-02.
+
+**Review checkpoint before G2:**
+
+- Can you explain why the task contract is deterministic and what it therefore
+  cannot prove about framework or model quality?
+- Can you compare LangGraph's explicit graph with Pydantic AI's agent/graph and
+  LlamaIndex's event-step model?
+- Can you justify staying on LangGraph without using popularity as evidence?
+- Can you name the trigger that would reopen the framework decision?
 
 ### M3 — Harden the existing agent
 

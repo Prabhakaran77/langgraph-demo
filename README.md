@@ -15,6 +15,7 @@ Detailed, code-level documentation lives in [`docs/`](docs/):
 - [Project Overview](docs/PROJECT_OVERVIEW.md) — purpose, capabilities, architecture, limitations.
 - [Codebase Structure](docs/CODEBASE_STRUCTURE.md) — every important file, module, symbol, and dependency.
 - [Architecture](docs/ARCHITECTURE.md) — LLM, orchestration, RAG, tools, persistence, and observability layers.
+- [API and SSE Contract](docs/API_CONTRACT.md) — frozen HTTP/SSE compatibility baseline for the UI migration.
 - [Execution Flow](docs/EXECUTION_FLOW.md) — startup through planning, tools, evaluation, correction, and the next turn.
 - [Business Logic](docs/BUSINESS_LOGIC.md) — ticket, VPN, consent, update, and duplicate-prevention rules.
 - [State and Data Flow](docs/STATE_AND_DATA_FLOW.md) — `AgentState`, reducers, `carry_state()`, and persistence boundaries.
@@ -22,6 +23,22 @@ Detailed, code-level documentation lives in [`docs/`](docs/):
 - [Prompts and Evaluation](docs/PROMPTS_AND_EVALUATION.md) — prompts, judge dimensions, thresholds, correction, and escalation.
 - [Testing and Regression](docs/TESTING_AND_REGRESSION.md) — fixtures, test inventory, live tests, regression harness, gaps.
 - [Setup and Operations](docs/SETUP_AND_OPERATIONS.md) — fresh-clone setup, configuration, troubleshooting, and limitations.
+
+### NEXUS programme documents
+
+The implementation roadmap and living evidence live at the repository root:
+
+- [Requirements Checklist](REQUIREMENTS_CHECKLIST.md) — every requirement, milestone, gate, and evidence link.
+- [Progress Dashboard](PROGRESS.md) — current milestone, approvals, baseline metrics, risks, and session log.
+- [Learning Roadmap](LEARNING_ROADMAP.md) — topic order, dependencies, and topic-to-feature mapping.
+- [Concepts](CONCEPTS.md) — concept cards answering the 12 required questions.
+- [Target Architecture](ARCHITECTURE.md) — ADRs and the incremental migration path.
+- [Hands-On Labs](HANDS_ON.md) — walkthroughs and review checkpoints.
+- [Experiments](EXPERIMENTS.md) — experiment protocol, registry, and results.
+- [Debugging](DEBUGGING.md) — failure taxonomy and runbooks.
+- [Interview Questions](INTERVIEW_QUESTIONS.md) — interview-ready explanations.
+- [Repository Audit](REPOSITORY_AUDIT.md) — verified Phase 0 baseline.
+
 
 ## Architecture
 

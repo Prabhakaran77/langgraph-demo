@@ -32,10 +32,11 @@ markers = [
 Current result in the repository environment:
 
 ```text
-39 passed, 2 skipped
+82 passed, 4 skipped
 ```
 
-The two skips are the opt-in live tests. There are 41 collected tests total.
+The two opt-in live tests and two optional-framework tests are skipped. There
+are 86 collected tests total.
 
 ## Test categories
 
@@ -44,10 +45,16 @@ The two skips are the opt-in live tests. There are 41 collected tests total.
 | Routing/unit helpers | `test_routing.py` | No |
 | Graph planning/execution | `test_planning_and_execution.py` | No (scripted LLMs) |
 | Correction/retry | `test_self_correction.py` | No |
+| Demo self-correction | `test_demo_self_correction.py` | No |
+| Evaluation feedback | `test_evaluation_feedback.py` | No |
 | Tools/consent/dedupe | `test_tools_and_consent.py` | No (temp SQLite) |
+| Ticket workflow regressions | `test_ticket_workflow_regressions.py` | No (temp SQLite) |
 | Failure/state/edge cases | `test_failures_state_and_edge_cases.py` | No |
 | Analytics/regression harness | `test_improvement.py` | No |
 | Tracing config | `test_tracing.py` | No |
+| Observability/correlation IDs | `test_observability.py` | No |
+| Web API/SSE contract | `test_web_ui.py` | No (scripted LLMs) |
+| M1 fundamentals lab | `test_m1_lab.py` | No (offline mode) |
 | Live Gemini/FAISS | `test_live_integrations.py` | Yes, opt-in |
 
 ## Fixtures and test doubles (`tests/conftest.py`)

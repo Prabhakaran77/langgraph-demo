@@ -7,10 +7,17 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
 
 from .improvement import record_regression_run
+from .observability import (
+    TurnTimer,
+    new_request_id,
+    new_turn_id,
+    usage_totals,
+)
 from .prompts import PROMPT_VERSION
 from .state import carry_state
 from .tracing import run_config
@@ -47,15 +54,23 @@ def run_agent_case(
 
     state: Dict[str, Any] = {"messages": []}
     result: Dict[str, Any] = {}
+    usage = UsageMetadataCallbackHandler()
+    timer = TurnTimer()
+    request_id = new_request_id()
     for turn in case.turns:
         state["messages"] = list(state.get("messages") or []) + [
             HumanMessage(content=turn)
         ]
-        result = agent.invoke(
-            state,
-            config=config
-            or run_config(run_name=f"regression-{case.id}", dataset_case=case.id),
+        base_config = config or run_config(
+            run_name=f"regression-{case.id}",
+            dataset_case=case.id,
+            request_id=request_id,
+            turn_id=new_turn_id(),
+            callbacks=[usage],
         )
+        if "callbacks" not in base_config:
+            base_config = {**base_config, "callbacks": [usage]}
+        result = agent.invoke(state, config=base_config)
         state = carry_state(result)
 
     tool_results = result.get("tool_results") or []
@@ -67,6 +82,8 @@ def run_agent_case(
         "evaluation": result.get("evaluation") or {},
         "execution_status": result.get("execution_status") or "",
         "correction_attempts": result.get("correction_attempts") or 0,
+        "latency_ms": timer.elapsed_ms,
+        "tokens": usage_totals(usage.usage_metadata),
         "state": result,
     }
 
@@ -124,6 +141,8 @@ def evaluate_case(case: RegressionCase, outcome: Dict[str, Any]) -> Dict[str, An
         "checks": checks,
         "score": outcome.get("evaluation", {}).get("score"),
         "correction_attempts": outcome.get("correction_attempts", 0),
+        "latency_ms": int(outcome.get("latency_ms") or 0),
+        "tokens": outcome.get("tokens") or {},
         "final_response": outcome.get("final_response"),
     }
 
@@ -145,12 +164,23 @@ def run_regression_suite(
 
     total = len(details)
     passed = sum(1 for detail in details if detail["passed"])
+    total_latency_ms = sum(int(detail.get("latency_ms") or 0) for detail in details)
+    token_totals = {
+        field: sum(
+            int((detail.get("tokens") or {}).get(field) or 0)
+            for detail in details
+        )
+        for field in ("input_tokens", "output_tokens", "total_tokens")
+    }
     summary = {
         "dataset": dataset_name,
         "config_version": config_version,
         "total": total,
         "passed": passed,
         "pass_rate": (passed / total) if total else 0.0,
+        "total_latency_ms": total_latency_ms,
+        "avg_latency_ms": round(total_latency_ms / total) if total else 0,
+        "tokens": token_totals,
         "cases": details,
     }
     if persist:
@@ -175,6 +205,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Label for the candidate prompt/configuration under test.",
     )
     parser.add_argument("--no-persist", action="store_true")
+    parser.add_argument(
+        "--json-out",
+        type=Path,
+        help="Write the full result JSON (including per-case checks) to this path.",
+    )
     args = parser.parse_args(argv)
 
     cases = load_dataset(args.dataset)
@@ -189,10 +224,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         config_version=args.config_version,
         persist=not args.no_persist,
     )
-    print(json.dumps({k: v for k, v in summary.items() if k != "cases"}, indent=2))
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(
+            json.dumps(summary, indent=2, default=str),
+            encoding="utf-8",
+        )
+    print(
+        json.dumps(
+            {
+                key: value
+                for key, value in summary.items()
+                if key != "cases"
+            },
+            indent=2,
+        )
+    )
     for case in summary["cases"]:
         status = "PASS" if case["passed"] else "FAIL"
-        print(f"[{status}] {case['case_id']} score={case['score']}")
+        tokens = case.get("tokens") or {}
+        print(
+            f"[{status}] {case['case_id']} score={case['score']} "
+            f"latency={case.get('latency_ms', 0)}ms "
+            f"tokens={tokens.get('total_tokens', 0)}"
+        )
         for check in case["checks"]:
             if not check["passed"]:
                 print(f"    failed: {check['check']}")

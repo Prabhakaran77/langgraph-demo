@@ -1,8 +1,8 @@
 # NEXUS Learning and Implementation Roadmap
 
-- **Version:** 1.0 (review draft)
+- **Version:** 1.0 (approved)
 - **Date:** 2026-12-11
-- **Status:** proposed; implementation has **not** started
+- **Status:** in progress; M0 complete except key rotation, M1 lab complete pending G1 review, M2 evidence complete pending G2 review
 - **Companion documents:** `REPOSITORY_AUDIT.md`, `REQUIREMENTS_CHECKLIST.md`, `CONCEPTS.md`, `ARCHITECTURE.md`, `HANDS_ON.md`, `EXPERIMENTS.md`, `DEBUGGING.md`, `INTERVIEW_QUESTIONS.md`, `PROGRESS.md`
 
 ## 1. Purpose
@@ -131,7 +131,7 @@ Evaluation, security, observability, documentation, and UI are **vertical tracks
 - `.env`, `.venv/`, caches, and demo DB are not tracked;
 - keys rotated and documented;
 - clean-clone setup passes;
-- `66 passed, 2 skipped` still true or better;
+- the deterministic suite passes with no new failures;
 - live Gemini smoke test recorded;
 - baseline metrics stored in `EXPERIMENTS.md`;
 - untracked UI/API work preserved deliberately.
@@ -850,8 +850,8 @@ Do not optimize for calendar speed. Optimize for the ability to explain and repr
 | Gate | Required evidence | Status |
 | --- | --- | --- |
 | G0 | Audit + roadmap + checklist reviewed; hygiene plan approved; no code started | Pending |
-| G1 | M1 concept cards + E-01 + review | Not started |
-| G2 | Seven-framework matrix + parity experiments + ADR | Not started |
+| G1 | M1 concept cards + E-01 + review | Evidence complete; review pending |
+| G2 | Seven-framework matrix + parity experiments + ADR | Evidence complete; review pending |
 | G3 | Hardened agent + React shell + green tests | Not started |
 | G4 | Multi-source RAG + pgvector + citations + gold set | Not started |
 | G5 | Advanced RAG comparisons + recommendations | Not started |

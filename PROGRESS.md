@@ -1,12 +1,13 @@
 # NEXUS Progress Dashboard
 
 - **Last updated:** 2026-12-11
-- **Current phase:** Phase 0 — audit, roadmap, checklist, repository hygiene
-- **Implementation status:** **not started**
-- **Current milestone:** none; awaiting G0 approval
+- **Current phase:** Phase 0/M2 — framework comparison (G2 review pending)
+- **Implementation status:** **in progress** (M2 evidence complete; G2 review pending)
+- **Current milestone:** M2 (complete, awaiting G2 review); G0 conditional on user key rotation, G1 review pending
 - **Branch:** `latest`
-- **Baseline tests:** `66 passed, 2 skipped`
+- **Baseline tests:** `82 passed, 4 skipped`
 - **Repository cleanup commit:** `adfe2478` (pushed to `origin/latest`)
+- **Approval:** user requested implementation start on 2026-12-11; M0 scope approved
 
 ---
 
@@ -15,39 +16,54 @@
 | Area | Status | Evidence |
 | --- | --- | --- |
 | Repository audit | Complete | `REPOSITORY_AUDIT.md` |
-| Roadmap | Complete (review draft) | `LEARNING_ROADMAP.md` |
-| Requirements checklist | Complete (review draft) | `REQUIREMENTS_CHECKLIST.md` |
+| Roadmap | Complete (approved) | `LEARNING_ROADMAP.md` |
+| Requirements checklist | Complete (approved, in progress) | `REQUIREMENTS_CHECKLIST.md` |
 | Concept book | Baseline complete | `CONCEPTS.md` |
 | Target architecture | Draft complete | `ARCHITECTURE.md` |
 | Hands-on guide | Draft complete | `HANDS_ON.md` |
-| Experiment register | Draft complete | `EXPERIMENTS.md` |
+| Experiment register | Draft complete + E-00 baseline | `EXPERIMENTS.md` |
 | Debugging runbooks | Draft complete | `DEBUGGING.md` |
 | Interview bank | Draft complete | `INTERVIEW_QUESTIONS.md` |
-| Git hygiene | Partially complete | Secrets/venv/caches/db untracked and ignored |
-| Secret rotation | **Blocked on user** | Keys were previously tracked |
-| Live Gemini verification | Not run | No live API call in this audit |
-| LangSmith verification | Not run | No live key/project |
-| Implementation | **Not started** | Awaiting approval |
+| Git hygiene | Complete | Secrets/venv/caches/db untracked and ignored |
+| Secret rotation | **Blocked on user** | Keys were previously tracked; ADR-008 |
+| Live Gemini verification | Complete (current credentials) | `2 passed` live integration run; see E-00 |
+| LangSmith verification | Deferred to M9 | No live key/project |
+| API/SSE contract | Complete | `docs/API_CONTRACT.md` |
+| Structured turn telemetry | Complete | `support_agent/observability.py`; `82 passed, 4 skipped` |
+| Framework comparison | Complete (G2 review pending) | E-02; `experiments/frameworks/`; ADR-010 |
 
 ---
 
 ## 2. Baseline Evidence
 
 ```text
-Python: 3.12.15
+Python: 3.12.16
 Command: .venv/bin/pytest -o addopts='' -q
-Result: 66 passed, 2 skipped in 1.26s
+Result: 82 passed, 4 skipped in 1.16s
+Live integrations: RUN_LIVE_TESTS=1 ... tests/test_live_integrations.py -> 2 passed
+Fresh copy (no .env/.venv/DB/.git): init_db.py OK; pytest -> 72 passed, 2 skipped
+Live E-00 regression: 1/3 passed; 415.7 s; 38,542 tokens (provider 503/504 affected)
 ```
 
-The two skipped tests are opt-in live integration tests. No live model calls were made during the audit.
+The two skipped tests are opt-in live integration tests. E-00's provider failures
+are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
 
 ### Repository state after cleanup
 
-- tracked files: 58 (plus the remaining docs in the next commit);
-- tracked `.env`, `.venv/`, `__pycache__/`, or `*.db`: 0;
-- `.gitignore` and `.env.example` added;
+- tracked files: 64 before the M0 documentation/code additions;
+- tracked `.env`, `.venv/`, `__pycache__/`, `*.db`, `.idea/`, or `.DS_Store`: 0;
+- `.gitignore` and `.env.example` added and verified;
 - existing UI/API/test work committed deliberately;
-- no source behavior intentionally changed in the cleanup commit.
+- no source behavior intentionally changed by the cleanup commit.
+
+### M0 implementation additions (2026-12-11)
+
+- `support_agent/observability.py`: request/turn IDs, usage totals, JSON turn log.
+- `support_agent/web.py`: correlation IDs in SSE/headers, token and latency capture.
+- `tech_support_agent.py`: CLI turn telemetry.
+- `support_agent/regression.py`: latency/token metrics and `--json-out`.
+- `docs/API_CONTRACT.md`: frozen HTTP/SSE contract.
+- `tests/test_observability.py` and a web correlation-ID test.
 
 ---
 
@@ -55,9 +71,9 @@ The two skipped tests are opt-in live integration tests. No live model calls wer
 
 | Milestone | Status | Gate | Notes |
 | --- | --- | --- | --- |
-| M0 Baseline + hygiene | In progress | G0 | Secret rotation and live baseline remain |
-| M1 Fundamentals | Not started | G1 | — |
-| M2 Framework comparison | Not started | G2 | — |
+| M0 Baseline + hygiene | In progress | G0 | All work done except owner key rotation |
+| M1 Fundamentals | Lab complete | G1 | E-01 recorded; owner practice + G1 review remain |
+| M2 Framework comparison | Complete | G2 | E-02 + ADR-010; 3 frameworks task-runnable, all 7 smoke-tested |
 | M3 Harden agent + React shell | Not started | G3 | — |
 | M4 RAG fundamentals + pgvector | Not started | G4 | — |
 | M5 Advanced RAG | Not started | G5 | — |
@@ -96,31 +112,85 @@ The two skipped tests are opt-in live integration tests. No live model calls wer
 - [x] Committed the existing web API/UI/tests deliberately.
 - [x] Pushed cleanup to `origin/latest` (`adfe2478`).
 
+### M0 implementation
+
+- [x] Recorded explicit user approval and M0 scope approval.
+- [x] Verified `.gitignore` and `.env.example` cover secrets, envs, caches, DBs, and OS files.
+- [x] Verified `git ls-files` contains no `.env`, `.venv/`, caches, `.idea/`, `.DS_Store`, or DB.
+- [x] Ran a current-tree secret scan and recorded the result.
+- [x] Recorded ADR-008 (rotate credentials, defer history rewrite).
+- [x] Ran the deterministic suite (`72 passed, 2 skipped`).
+- [x] Ran opt-in live Gemini/FAISS checks (`2 passed`).
+- [x] Captured E-00 live baseline metrics and failures.
+- [x] Added request/turn correlation IDs, token totals, and JSON turn logs.
+- [x] Added latency/token metrics and `--json-out` to the regression harness.
+- [x] Froze the HTTP/SSE contract in `docs/API_CONTRACT.md`.
+- [x] Ran a fresh-copy setup test without `.env`, `.venv`, DB, or Git metadata:
+  `init_db.py` succeeded and the suite reported `72 passed, 2 skipped`.
+- [x] Reconciled stale test-count/branch claims in existing docs.
+- [x] Linked the NEXUS programme documents from `README.md`.
+
+### M1 fundamentals lab
+
+- [x] Built `labs/m1_fundamentals.py` with offline and live modes.
+- [x] Added `tests/test_m1_lab.py` (5 passing tests).
+- [x] Ran E-01 live: zero-shot 4/5, few-shot 5/5, schema-constrained 5/5.
+- [x] Recorded token and embedding findings in `CONCEPTS.md`.
+- [x] Added the deterministic-vs-autonomous decision table and the
+  "not a chatbot" walkthrough.
+- [ ] M1-09 owner practice and M1-10 G1 review remain.
+
+### M2 framework comparison
+
+- [x] Froze a shared deterministic VPN task contract (`m2-v1`) with three cases.
+- [x] Implemented the contract in LangGraph, Pydantic AI, and LlamaIndex Workflows.
+- [x] Validated all three implementations against the shared contract (3/3 cases each).
+- [x] Installed and import-tested the other four frameworks in isolated venvs.
+- [x] Scored all seven frameworks against weighted criteria with evidence notes.
+- [x] Wrote E-02 and the raw artifact `reports/m2_framework_parity_2026-12-11.json`.
+- [x] Added `experiments/frameworks/README.md` with reproducible commands.
+- [x] Added `tests/test_framework_parity.py` (5 passed, 2 optional-framework skips).
+- [x] Recorded ADR-010: keep LangGraph; any switch requires task-level evidence and a new ADR.
+- [ ] G2 review remains with the owner.
+
 ---
 
 ## 5. Pending Actions
 
 ### Blockers
 
-1. **Rotate the Gemini and OpenAI-compatible keys.** They were committed in Git history. Untracking the file does not remove history.
-2. **Decide on history purge.** At minimum, rotate keys; optionally rewrite history with a tool such as `git filter-repo` after coordination.
-3. **Approve the roadmap/checklist** before any feature work.
+1. **Rotate the Gemini and OpenAI-compatible keys.** They were committed in Git
+   history. Untracking the file does not remove history. This is the only
+   remaining M0 blocker; it is an owner action and no secret values are recorded.
+2. **Decide on history purge.** ADR-008 keeps current history and defers a
+   rewrite until explicit approval and coordination.
 
-### Immediate M0 work after approval
+### Immediate M0 closeout
 
-- [ ] Rotate keys and update local `.env`.
-- [ ] Run live Gemini/FAISS smoke test.
-- [ ] Run a fresh-clone setup test.
-- [ ] Capture baseline latency/tokens/cost.
-- [ ] Run the three existing regression cases and store scores.
-- [ ] Snapshot the current API/SSE event contract.
-- [ ] Reconcile documentation drift.
-- [ ] Sign G0.
+- [ ] Owner rotates keys and updates local `.env`.
+- [ ] Re-run `RUN_LIVE_TESTS=1` live checks after rotation.
+- [ ] Sign G0. M1 lab work is already complete, but the milestone gate remains
+  conditional until rotation and review.
+
+### M1 closeout
+
+- [x] Build the token/embedding/structured-output lab.
+- [x] Run E-01 and record honest results.
+- [x] Update concept cards and the graph walkthrough.
+- [ ] Owner works through the M1 interview questions.
+- [ ] Review lab output and sign G1.
+
+### M2 closeout
+
+- [x] Freeze the common task contract and fixture set.
+- [x] Run LangGraph plus two other frameworks against it.
+- [x] Score all seven frameworks and record E-02.
+- [x] Record ADR-010 (stay on LangGraph unless a blocker is proven).
+- [ ] Review the parity evidence and sign G2 before M3.
 
 ### Remaining documentation polish
 
-- [ ] Add real experiment results after runs.
-- [ ] Link new docs from the project entry point or a docs index.
+- [ ] Add real experiment results after each run.
 - [ ] Update concept cards with findings after each milestone.
 - [ ] Add screenshots/traces after UI and LangSmith work.
 
@@ -130,16 +200,19 @@ The two skipped tests are opt-in live integration tests. No live model calls wer
 
 | ID | Decision | Status | Rationale |
 | --- | --- | --- | --- |
-| D-001 | Preserve the existing agent and API | Proposed | Working behavior + tests; avoid rewrite risk |
-| D-002 | Build React/TS client against existing SSE API | Proposed | Incremental parity, fallback UI |
-| D-003 | Modular monolith first | Proposed | Small team/domain; avoid premature services |
+| D-001 | Preserve the existing agent and API | Accepted | Working behavior + tests; avoid rewrite risk |
+| D-002 | Build React/TS client against existing SSE API | Accepted | Incremental parity, fallback UI |
+| D-003 | Modular monolith first | Accepted | Small team/domain; avoid premature services |
 | D-004 | Postgres + pgvector at M4 | Proposed | Relational metadata + vectors + ACLs |
 | D-005 | Durable checkpointer at M7 | Proposed | Restart-safe state and approvals |
 | D-006 | Redis only when measured | Proposed | Avoid complexity without evidence |
 | D-007 | Neo4j only for GraphRAG/KAG experiment | Proposed | Optional capability |
-| D-008 | Minimal evaluation in M0/M4, full eval in M9 | Proposed | Cannot compare RAG changes without metrics |
-| D-009 | Security as a cross-cutting track | Proposed | Secrets/tools/ACL cannot wait until the end |
+| D-008 | Minimal evaluation in M0/M4, full eval in M9 | Accepted | Cannot compare RAG changes without metrics |
+| D-009 | Security as a cross-cutting track | Accepted | Secrets/tools/ACL cannot wait until the end |
 | D-010 | No next milestone without confirmation | Active | User requirement |
+| D-011 | Rotate keys; do not rewrite Git history in M0 | Accepted | ADR-008; avoids uncoordinated force-push |
+| D-012 | Correlation IDs + JSON turn telemetry | Accepted | ADR-009; joins HTTP, trace, eval, and logs |
+| D-013 | Keep LangGraph after M2 comparison | Accepted | ADR-010; highest weighted score and existing graph investment |
 
 ---
 
@@ -147,16 +220,17 @@ The two skipped tests are opt-in live integration tests. No live model calls wer
 
 | Risk | Severity | Status | Mitigation |
 | --- | --- | --- | --- |
-| Keys exposed in Git history | Critical | Open | Rotate; assess history purge |
+| Keys exposed in Git history | Critical | Open | Rotate; ADR-008 defers history purge |
 | Untracked user work overwritten | High | Mitigated | Committed deliberately |
-| Evaluation too small | High | Open | Expand in M4/M9 |
+| Evaluation too small | High | Open | Expand in M4/M9; E-00 baseline recorded |
+| Provider 503/504 instability | High | Open | Bounded retries, honest unverified state, re-run |
 | State lost on restart | High | Open | M7 checkpointer |
 | Hallucinated citations | High | Open | Citation contract + eval |
 | Scope explosion | Medium | Open | One milestone + gates |
 | Provider lock-in | Medium | Open | Interfaces + adapters |
 | Cost/latency surprises | Medium | Open | Baseline + budgets |
-| Documentation drift | Medium | Open | M0 reconciliation |
-| Framework churn | Medium | Open | M2 evidence + ADR |
+| Documentation drift | Medium | Mitigated | M0 reconciliation; doc health table |
+| Framework churn | Medium | Mitigated | E-02 evidence + ADR-010 keep LangGraph |
 
 ---
 
@@ -180,15 +254,16 @@ The two skipped tests are opt-in live integration tests. No live model calls wer
 | Document | Status | Next update |
 | --- | --- | --- |
 | `REPOSITORY_AUDIT.md` | Complete | After M0 live baseline |
-| `LEARNING_ROADMAP.md` | Review draft | After G0 approval |
-| `REQUIREMENTS_CHECKLIST.md` | Review draft | Every milestone |
+| `LEARNING_ROADMAP.md` | Approved | After G0 sign-off |
+| `REQUIREMENTS_CHECKLIST.md` | Living | Every milestone |
 | `CONCEPTS.md` | Baseline | After each experiment |
-| `ARCHITECTURE.md` | Draft | After M2/M4/M7/M11 decisions |
+| `ARCHITECTURE.md` | Draft + ADR-008/009/010 | After M4/M7/M11 decisions |
 | `HANDS_ON.md` | Draft | After each lab |
-| `EXPERIMENTS.md` | Planned | E-00 in M0 |
+| `EXPERIMENTS.md` | E-00/E-01/E-02 recorded | After every experiment |
 | `DEBUGGING.md` | Baseline | After every fixed bug |
 | `INTERVIEW_QUESTIONS.md` | Baseline | After each milestone |
 | `PROGRESS.md` | Living | Every session |
+| `docs/API_CONTRACT.md` | Frozen v1.0 | Additive changes only |
 
 ---
 
@@ -203,12 +278,52 @@ The two skipped tests are opt-in live integration tests. No live model calls wer
 - Untracked generated/secrets files and pushed cleanup (`adfe2478`).
 - **Did not start implementation.**
 
-### Next session
+### 2026-12-11 — M0 implementation
 
-- Review G0.
-- Rotate keys.
-- Run live baseline and E-00.
-- Approve or adjust M1.
+- Recorded user approval to begin implementation.
+- Verified Git hygiene and ran a current-tree secret scan.
+- Recorded ADR-008 (rotate keys, defer history rewrite) and ADR-009 (telemetry).
+- Upgraded the local test environment with FastAPI/Uvicorn and confirmed
+  `72 passed, 2 skipped`.
+- Ran live Gemini/FAISS integration checks: `2 passed`.
+- Captured E-00: 1/3 regression cases passed, 415.7 s, 38,542 tokens;
+  two provider-outage failures are recorded honestly.
+- Added `support_agent/observability.py`, correlation IDs, token/latency logs,
+  regression metrics, and `--json-out`.
+- Created `docs/API_CONTRACT.md` and linked all NEXUS docs from `README.md`.
+- Reconciled stale test-count/branch claims in existing docs.
+- Remaining blocker: owner key rotation (M0-01/HYG-02) before G0 sign-off.
+
+### 2026-12-11 — M1 fundamentals
+
+- Added `labs/m1_fundamentals.py` (offline and live modes) and
+  `tests/test_m1_lab.py`.
+- Ran E-01 on five synthetic VPN extraction cases with
+  `gemini-3.5-flash-lite`: zero-shot 4/5, few-shot 5/5, schema-constrained 5/5.
+- Recorded token counts (10–22 Gemini tokens), an embedding ranking sanity
+  check, and the limitations in `EXPERIMENTS.md` and `CONCEPTS.md`.
+- Added the deterministic-vs-autonomous decision table and the
+  “not a chatbot” walkthrough.
+- Deterministic suite: `77 passed, 2 skipped`; `ruff check .` clean.
+- Remaining: owner M1 practice, G1 review, and the M0 key rotation.
+
+### 2026-12-11 — M2 framework comparison
+
+- Added `experiments/frameworks/task_contract.py` (`m2-v1`) with three frozen
+  VPN cases, deterministic retrieval/routing, typed results, and validation.
+- Implemented the contract in LangGraph (`langgraph_parity.py`), Pydantic AI
+  (`pydantic_ai_parity.py`, deterministic `FunctionModel`), and LlamaIndex
+  Workflows (`llama_index_parity.py`, events + `FunctionTool`).
+- All three passed 3/3 cases; runtime overhead was 3.09 ms, 23.29 ms, and
+  12.27 ms respectively, with 112–164 implementation LOC.
+- Installed and import-tested OpenAI Agents, Google ADK, CrewAI, and Microsoft
+  Agent Framework in isolated Python 3.12 venvs; footprints ranged from 64 MB
+  to 742 MB.
+- Wrote the seven-framework weighted matrix and evidence notes in
+  `experiments/frameworks/README.md`; recorded E-02.
+- Recorded ADR-010: keep LangGraph; no rewrite without a demonstrated blocker.
+- Deterministic suite: `82 passed, 4 skipped`; `ruff check .` clean.
+- Remaining: G2 review, plus the still-open G0 key rotation and G1 review.
 
 ---
 
@@ -216,10 +331,17 @@ The two skipped tests are opt-in live integration tests. No live model calls wer
 
 | Item | Status |
 | --- | --- |
-| Roadmap approved | Pending |
-| Checklist approved | Pending |
-| Milestone order approved | Pending |
-| M0 scope approved | Pending |
-| Permission to implement | **Not granted** |
+| Roadmap approved | Approved 2026-12-11 |
+| Checklist approved | Approved 2026-12-11 |
+| Milestone order approved | Approved 2026-12-11 |
+| M0 scope approved | Approved 2026-12-11 |
+| Permission to implement | **Granted 2026-12-11** |
+| G0 sign-off | Conditional: all M0 work complete except owner key rotation |
+| M1 lab continuation | Authorized 2026-12-11 (practice remains optional) |
+| M2 start | Authorized 2026-12-11 (“proceed”) |
+| G2 sign-off | Pending owner review of E-02/ADR-010 |
 
-**Stop point:** this dashboard remains at G0 until the user explicitly approves the roadmap and next milestone.
+**Stop point:** M2 evidence is complete and the work stops at G2 pending owner
+review before M3. G0 remains conditionally open until the repository owner
+rotates the exposed keys and re-runs the live checks. No secret values are
+recorded here.

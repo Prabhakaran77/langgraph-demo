@@ -1,5 +1,11 @@
 # Implementation Status
 
+> **Current verified baseline (2026-12-11):** branch `latest`, Python 3.12.16,
+> `82 passed, 4 skipped` with `.venv/bin/pytest -o addopts='' -q`. The M0
+> baseline refresh and API contract are recorded in `PROGRESS.md` and
+> `docs/API_CONTRACT.md`. The narrative below retains its original audit date
+> and is updated where a claim is still used as evidence.
+
 Audit date: 2026-12-01  
 Branch audited/completed: `enhancements` (working tree; no commit or push performed)  
 Baseline found: a substantial planner/executor/evaluator/correction graph existed,
@@ -91,7 +97,7 @@ Status legend:
 | Generated SQLite untracked | COMPLETE | `support_demo.db` untracked/ignored; `python init_db.py` recreates it | None | `git check-ignore support_demo.db`; temp-DB init run |
 | FAISS index retained intentionally | COMPLETE | `faiss_index/index.faiss`, `index.pkl` tracked; README explains | Rebuild only when the PDF changes | Live FAISS retrieval passed |
 | `pyproject.toml` / requirements consistency | COMPLETE (fixed) | `pyproject.toml` mirrors pinned requirements; Python `>=3.10` matches dependency metadata; dev extras include pytest/ruff | Keep versions in sync | `uv pip install -r requirements.txt`; package metadata inspection |
-| Clean install from documented setup | COMPLETE | Clean working-tree copy (no `.git`, `.venv`, DB, or tracked artifacts) + fresh Python 3.12 venv + requirements install | Re-run after future dependency/setup changes | Clean copy: `python init_db.py`, `pytest` → 39 passed/2 skipped, `python main.py` → exit 0 |
+| Clean install from documented setup | COMPLETE | Clean working-tree copy (no `.git`, `.venv`, DB, or tracked artifacts) + fresh Python 3.12 venv + requirements install | Re-run after future dependency/setup changes | Clean copy (pre-M1 lab): `python init_db.py`, `pytest` → 72 passed/2 skipped, `python main.py` → exit 0 |
 | Static checks | COMPLETE | `pyproject.toml` ruff config (`E`, `F`, `I`; deliberate ignores) | None | `ruff check . --exclude .venv` → all checks passed |
 | Byte-compilation | COMPLETE | — | None | `python -m compileall -q ...` → OK |
 
@@ -124,13 +130,13 @@ Status legend:
 
 | Command | Result |
 | --- | --- |
-| `pytest -o addopts='' -q` | **39 passed, 2 skipped** (skips are opt-in live tests) |
+| `pytest -o addopts='' -q` | **82 passed, 4 skipped** (skips are opt-in live and optional-framework tests) |
 | `ruff check . --exclude .venv` | **All checks passed** |
 | `python -m compileall -q support_agent tests tech_support_agent.py main.py init_db.py build_knowledge_base.py` | **OK** |
 | `printf 'quit\n' \| python main.py` | CLI started, model reported, exited **0** |
 | `python init_db.py` against a temporary `SUPPORT_DB_PATH` | Created schema and seed users in a temp DB |
 | `python -m support_agent.improvement --json` against a temp DB | Report generated successfully |
-| Clean-copy install (no `.git`/`.venv`/DB) with fresh Python 3.12 venv | `init_db.py` OK; `pytest` → **39 passed, 2 skipped**; `python main.py` → exit 0 |
+| Clean-copy install (no `.git`/`.venv`/DB) with fresh Python 3.12 venv | `init_db.py` OK; `pytest` → **72 passed, 2 skipped** (pre-M1 lab); `python main.py` → exit 0 |
 | Live Gemini chat/embeddings/FAISS retrieval | Chat timed out on `gemini-3.6-flash` (504) and `gemini-3.5-flash` was overloaded (503); retrieval/embeddings **passed**; `gemini-3.1-flash-lite` chat **passed** |
 | `RUN_LIVE_TESTS=1 pytest -o addopts='' -q tests/test_live_integrations.py` | **2 passed** (real Gemini chat, FAISS retrieval, full graph run) |
 | Live one-turn agent run (`gemini-3.1-flash-lite`) | `execution_status=completed`, `evaluation_score=100`, `verification_status=verified`, tool `search_vpn_knowledge_base` |

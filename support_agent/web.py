@@ -23,10 +23,19 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
 
 from .graph import DEFAULT_EVALUATION_THRESHOLD, DEFAULT_MAX_CORRECTION_ATTEMPTS
+from .observability import (
+    TurnTimer,
+    log_turn_event,
+    new_request_id,
+    new_turn_id,
+    summarize_tool_records,
+    usage_totals,
+)
 from .state import carry_state
 from .tracing import run_config
 
@@ -338,15 +347,22 @@ class TurnRecorder:
         demo_mode: bool,
         max_correction_attempts: int,
         evaluation_threshold: int,
+        *,
+        request_id: str = "",
+        turn_id: str = "",
     ) -> None:
         self.max_correction_attempts = max_correction_attempts
         self.evaluation_threshold = evaluation_threshold
+        self.request_id = request_id
+        self.turn_id = turn_id
         self._counter = 0
         self._evaluating_entry_id: Optional[str] = None
         self.current_status = ""
         self.assistant: Dict[str, Any] = {
             "id": uuid.uuid4().hex,
             "role": "assistant",
+            "request_id": request_id,
+            "turn_id": turn_id,
             "content": "",
             "pending": True,
             "verification": "pending",
@@ -420,6 +436,8 @@ class TurnRecorder:
     def _event(self, event_type: str, **data: Any) -> Tuple[str, Dict[str, Any]]:
         return event_type, {
             **data,
+            "request_id": self.request_id,
+            "turn_id": self.turn_id,
             "timeline": self.assistant["timeline"],
             "current_status": self.current_status,
         }
@@ -691,26 +709,59 @@ def _stream_turn(
     session: ChatSession,
     message: str,
     demo_mode: bool,
+    *,
+    request_id: Optional[str] = None,
+    turn_id: Optional[str] = None,
 ):
+    request_id = request_id or new_request_id()
+    turn_id = turn_id or new_turn_id()
+    timer = TurnTimer()
     if not session.lock.acquire(blocking=False):
+        error_message = "The agent is still processing the previous message."
+        log_turn_event(
+            request_id=request_id,
+            turn_id=turn_id,
+            session_id=session.id,
+            status="busy",
+            latency_ms=timer.elapsed_ms,
+            model=runtime.model_name,
+            error=error_message,
+        )
         yield _sse(
             "error",
-            {"message": "The agent is still processing the previous message."},
+            {
+                "message": error_message,
+                "request_id": request_id,
+                "turn_id": turn_id,
+            },
         )
         return
 
+    usage = UsageMetadataCallbackHandler()
     recorder = TurnRecorder(
         demo_mode=demo_mode,
         max_correction_attempts=runtime.max_correction_attempts,
         evaluation_threshold=runtime.evaluation_threshold,
+        request_id=request_id,
+        turn_id=turn_id,
     )
+    turn_records: List[Dict[str, Any]] = []
 
     try:
-        yield _sse("assistant_start", {"assistant": recorder.assistant})
+        yield _sse(
+            "assistant_start",
+            {
+                "assistant": recorder.assistant,
+                "request_id": request_id,
+                "turn_id": turn_id,
+            },
+        )
         recorder.start()
         yield _sse(
             "status",
             {
+                "request_id": request_id,
+                "turn_id": turn_id,
                 "timeline": recorder.assistant["timeline"],
                 "current_status": recorder.current_status,
             },
@@ -724,7 +775,10 @@ def _stream_turn(
         config = run_config(
             run_name="vpn-support-web",
             session_id=session.id,
+            request_id=request_id,
+            turn_id=turn_id,
             demo_mode=demo_mode,
+            callbacks=[usage],
         )
 
         last_values: Dict[str, Any] = state
@@ -741,6 +795,8 @@ def _stream_turn(
             for node, update in chunk.items():
                 if not isinstance(update, dict):
                     continue
+                if node == "tools":
+                    turn_records.extend(update.get("tool_results") or [])
                 for event_type, payload in recorder.handle(node, update):
                     yield _sse(event_type, payload)
 
@@ -756,9 +812,32 @@ def _stream_turn(
                 "created_at": assistant["created_at"],
             }
         )
+        tool_stats = summarize_tool_records(turn_records)
+        log_turn_event(
+            request_id=request_id,
+            turn_id=turn_id,
+            session_id=session.id,
+            status=str(assistant.get("verification") or "unknown"),
+            latency_ms=timer.elapsed_ms,
+            model=runtime.model_name,
+            tool_calls=tool_stats["calls"],
+            score=assistant.get("score"),
+            tokens=usage_totals(usage.usage_metadata),
+            error=(
+                "turn did not verify"
+                if assistant.get("verification") != "verified"
+                else None
+            ),
+            metadata={"tool_stats": tool_stats},
+        )
         yield _sse(
             "final",
-            {"assistant": assistant, "session_id": session.id},
+            {
+                "assistant": assistant,
+                "session_id": session.id,
+                "request_id": request_id,
+                "turn_id": turn_id,
+            },
         )
 
     except Exception as exc:  # pragma: no cover - integration failure path
@@ -791,11 +870,24 @@ def _stream_turn(
             status="failed",
             kind="status",
         )
+        log_turn_event(
+            request_id=request_id,
+            turn_id=turn_id,
+            session_id=session.id,
+            status="error",
+            latency_ms=timer.elapsed_ms,
+            model=runtime.model_name,
+            tool_calls=len(turn_records),
+            tokens=usage_totals(usage.usage_metadata),
+            error=f"{type(exc).__name__}: {exc}",
+        )
         yield _sse(
             "error",
             {
                 "message": assistant["content"],
                 "assistant": assistant,
+                "request_id": request_id,
+                "turn_id": turn_id,
                 "timeline": assistant["timeline"],
                 "current_status": assistant["verification_label"],
             },
@@ -899,13 +991,24 @@ def create_app(
         )
         demo_mode = session.demo_mode
         session.demo_mode = demo_mode
+        request_id = new_request_id()
+        turn_id = new_turn_id()
         return StreamingResponse(
-            _stream_turn(runtime, session, message, demo_mode),
+            _stream_turn(
+                runtime,
+                session,
+                message,
+                demo_mode,
+                request_id=request_id,
+                turn_id=turn_id,
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
+                "X-Request-ID": request_id,
+                "X-Turn-ID": turn_id,
             },
         )
 

@@ -190,6 +190,29 @@ If a malformed judge result becomes a pass, treat it as a critical bug and add a
 
 `ruff` may not be installed in the active environment; install `requirements-dev.txt` first. Do not “fix” lint by deleting tests.
 
+### 3.12 Gemini 503/504 during baseline or regression
+
+Symptom: planner, executor, or judge logs contain `503 UNAVAILABLE` or
+`504 DEADLINE_EXCEEDED`, and the turn ends `unverified` or `escalated`.
+
+1. Find the failed turn by `request_id`/`turn_id` in the JSON `turn_completed`
+   log or the `X-Request-ID`/`X-Turn-ID` response headers.
+2. Confirm the graph did not auto-pass: `verification_status` must be
+   `unavailable`, not `verified`.
+3. Do not increase timeouts just to hide the outage; bounded retries already
+   apply and M9 owns quality thresholds.
+4. Re-run the fixed dataset when the provider is healthy and append a new E-00
+   run; never overwrite the failed run.
+
+**Evidence:** E-00 on 2026-12-11 recorded 1/3 passes with 503/504 failures.
+
+### 3.13 Correlation IDs missing from a log or trace
+
+1. Check that the caller used `run_config(..., request_id=..., turn_id=...)`.
+2. For HTTP, inspect `X-Request-ID` and `X-Turn-ID`.
+3. For CLI, check the single `turn_completed` JSON record in stderr/stdout logs.
+4. Scripted tests deliberately produce zero tokens; that is not a failure.
+
 ---
 
 ## 4. Future Runbooks

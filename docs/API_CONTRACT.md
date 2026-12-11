@@ -1,0 +1,283 @@
+# NEXUS API and SSE Event Contract
+
+- **Version:** 1.0 (M0 compatibility baseline)
+- **Date:** 2026-12-11
+- **Source of truth:** `support_agent/web.py`
+- **Status:** frozen for the React/TypeScript migration; additive changes only unless an ADR approves a breaking change
+
+This document records the HTTP and Server-Sent Events (SSE) contract that the
+existing vanilla UI consumes. The React client in M3 must preserve this contract
+so both clients can run during the migration, with the vanilla UI kept as a
+fallback.
+
+---
+
+## 1. Compatibility rules
+
+1. Existing field names and event names are not renamed in place.
+2. New fields may be added; clients must ignore unknown fields.
+3. `POST /api/chat` remains SSE with `text/event-stream`.
+4. Agent, tool, retrieval, and business logic remain backend-only.
+5. The frontend never receives API keys, prompts, chain-of-thought, or raw
+   LangGraph state.
+6. Every chat turn carries a `request_id` and `turn_id` for log/trace joins.
+
+---
+
+## 2. Endpoints
+
+| Method | Path | Purpose | Response |
+| --- | --- | --- | --- |
+| `GET` | `/` | Serves `web/index.html` | HTML |
+| `GET` | `/api/health` | Health and runtime metadata | JSON |
+| `GET` | `/health` | Hidden alias of `/api/health` | JSON |
+| `POST` | `/api/session` | Create or resume a session and fetch display history | JSON |
+| `DELETE` | `/api/session/{session_id}` | Drop a session | JSON |
+| `POST` | `/api/chat` | Run one chat turn | SSE stream |
+| `GET` | `/static/*` | Vanilla UI assets | Static files |
+
+### 2.1 `GET /api/health`
+
+```json
+{
+  "status": "ok",
+  "model": "gemini-3.1-flash-lite",
+  "tracing": false,
+  "demo_available": true,
+  "max_correction_attempts": 2
+}
+```
+
+### 2.2 `POST /api/session`
+
+Request:
+
+```json
+{ "session_id": "optional-existing-id", "demo_mode": false }
+```
+
+`session_id` is at most 64 characters. `demo_mode` is optional; when omitted the
+server default applies. Reusing an existing `session_id` returns the stored
+display history.
+
+Response:
+
+```json
+{
+  "session_id": "hex-id",
+  "history": [],
+  "demo_mode": false,
+  "model": "gemini-3.1-flash-lite",
+  "max_correction_attempts": 2,
+  "examples": ["My VPN stopped working. My name is Bob Smith."]
+}
+```
+
+Each `history` item has `id`, `user`, `assistant`, and `created_at`. The
+`assistant` object uses the same shape as the `final` SSE payload below.
+
+### 2.3 `DELETE /api/session/{session_id}`
+
+```json
+{ "deleted": true }
+```
+
+Deleting an unknown or expired session is idempotent and returns
+`{"deleted": false}`.
+
+### 2.4 `POST /api/chat`
+
+Request:
+
+```json
+{
+  "session_id": "hex-id",
+  "message": "How do I install the VPN on Windows?",
+  "demo_mode": false
+}
+```
+
+`message` must be 1–8000 characters after trimming. An empty or whitespace-only
+message returns HTTP `422`.
+
+Response headers:
+
+| Header | Meaning |
+| --- | --- |
+| `Content-Type` | `text/event-stream` |
+| `Cache-Control` | `no-cache` |
+| `Connection` | `keep-alive` |
+| `X-Accel-Buffering` | `no` |
+| `X-Request-ID` | Correlation ID for this HTTP turn (`req_...`) |
+| `X-Turn-ID` | Correlation ID for this conversation turn (`turn_...`) |
+
+---
+
+## 3. SSE framing
+
+Each event uses the standard SSE format:
+
+```text
+event: <event-name>
+data: <single-line JSON>
+
+```
+
+The JSON `data` object always includes `request_id` and `turn_id` for this
+contract version.
+
+### 3.1 Event types
+
+| Event | When | Key fields |
+| --- | --- | --- |
+| `assistant_start` | Immediately after the stream opens | `assistant`, `request_id`, `turn_id` |
+| `status` | Planning/execution status changed | `timeline`, `current_status`, `request_id`, `turn_id` |
+| `plan` | Planner produced or revised a plan | `plan`, `timeline`, `current_status` |
+| `tool` | A tool call finished | `tool`, `timeline`, `current_status` |
+| `evaluation` | The judge returned a result | `evaluation`, `timeline`, `current_status` |
+| `correction` | A failed draft is being corrected | `correction`, `timeline`, `current_status` |
+| `final` | Terminal success path | `assistant`, `session_id`, `request_id`, `turn_id` |
+| `error` | Terminal failure, busy session, or internal error | `message`, optional `assistant`/`timeline`, `request_id`, `turn_id` |
+
+### 3.2 `assistant` object
+
+```json
+{
+  "id": "hex-id",
+  "role": "assistant",
+  "request_id": "req_...",
+  "turn_id": "turn_...",
+  "content": "Final user-facing answer",
+  "pending": false,
+  "verification": "verified",
+  "verification_label": "Verified",
+  "score": 95,
+  "best_score": 95,
+  "threshold": 80,
+  "execution_status": "completed",
+  "issues": [],
+  "feedback": "",
+  "timeline": [],
+  "tools": [],
+  "plan": {},
+  "evaluations": [],
+  "corrections": [],
+  "correction_attempts": 0,
+  "demo_mode": false,
+  "created_at": "2026-12-11T12:00:00+00:00",
+  "completed_at": "2026-12-11T12:00:03+00:00"
+}
+```
+
+`verification` values: `verified`, `unverified`, `failed`, or `pending` while
+the turn is running. `execution_status` values include `completed`, `unverified`,
+`escalated`, and `error`.
+
+### 3.3 `plan` object
+
+```json
+{
+  "goal": "Resolve the VPN installation question",
+  "tasks": [{"step": 1, "description": "...", "tool_hint": null}],
+  "summary": "1. ...",
+  "requires_tools": true,
+  "status": "planned"
+}
+```
+
+### 3.4 `tool` object
+
+```json
+{
+  "id": "tool-0-2026-12-11T12:00:01+00:00",
+  "tool": "search_vpn_knowledge_base",
+  "label": "Searching Knowledge Base",
+  "args": {"query": "install VPN"},
+  "result": "Retrieved knowledge-base text",
+  "success": true,
+  "blocked": false,
+  "duplicate": false,
+  "timestamp": "2026-12-11T12:00:01+00:00"
+}
+```
+
+### 3.5 `evaluation` object
+
+```json
+{
+  "score": 95,
+  "passed": true,
+  "verification_status": "verified",
+  "threshold": 80,
+  "issues": [],
+  "feedback": "Grounded in the knowledge base.",
+  "evaluation_reason": "Grounded in the knowledge base.",
+  "judge_fallback": false,
+  "needs_replan": false,
+  "failed_criteria": [],
+  "suggested_correction": "",
+  "dimensions": {
+    "Factual correctness": 95,
+    "Relevance": 95,
+    "RAG grounding": 95,
+    "Tool selection": 95,
+    "Instruction compliance": 95,
+    "Response completeness": 95
+  },
+  "attempt": 0
+}
+```
+
+### 3.6 `correction` object
+
+```json
+{
+  "attempt": 1,
+  "max_attempts": 2,
+  "target": "executor",
+  "issues": ["The draft claims a ticket was created without tool evidence."],
+  "reason": "The evaluator rejected the previous draft."
+}
+```
+
+### 3.7 Timeline entries
+
+```json
+{
+  "id": "tl-1",
+  "phase": "planning",
+  "label": "Planning",
+  "detail": "Building a plan for your request",
+  "status": "running",
+  "kind": "status"
+}
+```
+
+`status` values: `running`, `success`, `passed`, `failed`, `blocked`,
+`unverified`, or `verified`. `kind` values: `status`, `tool`, `evaluation`,
+`correction`, or `verification`.
+
+---
+
+## 4. Error behavior
+
+| Condition | Behavior |
+| --- | --- |
+| Empty message | HTTP `422` before the stream opens |
+| Session already processing | One `error` event: "The agent is still processing the previous message." |
+| Agent exception | One terminal `error` event with `assistant.verification="failed"`; no history entry is stored |
+| Demo mode requested without a demo graph | Terminal `error` event; no history entry |
+| Judge unavailable | `evaluation.verification_status="unavailable"`; final `assistant.verification="unverified"` |
+| Repeated evaluation failure | Final `assistant.verification="failed"` with escalating copy |
+
+---
+
+## 5. Compatibility test references
+
+- `tests/test_web_ui.py` asserts event ordering, payload fields, history,
+  busy-session behavior, error handling, and correlation IDs.
+- `tests/test_observability.py` covers structured telemetry helpers.
+- `support_agent/regression.py` runs the fixed evaluation dataset.
+
+Any breaking change to this contract requires an ADR in `ARCHITECTURE.md` and a
+parallel-run period for the legacy UI.

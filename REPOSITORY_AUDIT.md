@@ -11,6 +11,12 @@
 
 > This audit distinguishes **verified code behavior** from **claims in existing documentation**. Where they disagree, code and tests win. The existing `README.md` and `IMPLEMENTATION_STATUS.md` are not treated as authoritative.
 
+> **Post-audit remediation (2026-12-11):** the tracked `.env`, `.venv`, IDE,
+> cache, bytecode, and demo-DB findings were remediated in `adfe2478`; `.gitignore`
+> and `.env.example` are present; the current suite is `82 passed, 4 skipped`.
+> Key rotation remains an owner action (ADR-008). See `PROGRESS.md` and
+> `REQUIREMENTS_CHECKLIST.md` §20 for current evidence.
+
 ---
 
 ## 1. Executive Summary

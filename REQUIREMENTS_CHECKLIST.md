@@ -3,7 +3,7 @@
 - **Version:** 1.0 (review draft)
 - **Date:** 2026-12-11
 - **Scope:** every requirement in the NEXUS specification, from governance through final benchmarking
-- **Implementation status:** **not started** — this checklist is for review and approval
+- **Implementation status:** **in progress** — M0 implementation started 2026-12-11
 - **Source of truth:** the original NEXUS brief plus verified repository evidence in `REPOSITORY_AUDIT.md`
 
 ## How to use this checklist
@@ -39,8 +39,8 @@
 | [x] | GOV-07 | Define measurable evaluation criteria for every milestone. | Existing | Phase 0 | Milestone acceptance criteria |
 | [x] | GOV-08 | Create the required documentation structure. | Existing | Phase 0 | Ten living documents created |
 | [x] | GOV-09 | Present the roadmap and stop for approval. | Existing | Phase 0 | This review package |
-| [ ] | GOV-10 | Obtain explicit user approval before any code change. | Blocked | G0 | Written approval in `PROGRESS.md` |
-| [ ] | GOV-11 | Implement one meaningful milestone at a time. | Missing | All | One active milestone in `PROGRESS.md` |
+| [x] | GOV-10 | Obtain explicit user approval before any code change. | Blocked | G0 | Written approval in `PROGRESS.md` |
+| [x] | GOV-11 | Implement one meaningful milestone at a time. | Missing | All | One active milestone in `PROGRESS.md` |
 | [ ] | GOV-12 | Do not start the next milestone without confirmation. | Missing | All | Approval recorded per gate |
 | [ ] | GOV-13 | Explain the concept before implementing it. | Partial | All | Concept card + walkthrough linked in `HANDS_ON.md` |
 | [ ] | GOV-14 | Explain important code and architecture decisions. | Partial | All | ADR / decision log entries |
@@ -77,16 +77,16 @@
 | [x] | AUD-08 | Inspect tests, configuration, dependencies, and docs. | Existing | Phase 0 | Test inventory; `pyproject.toml` |
 | [x] | AUD-09 | Verify existing claims through code and tests rather than documentation. | Existing | Phase 0 | Baseline test run; drift note |
 | [x] | AUD-10 | Record current capabilities and limitations. | Existing | Phase 0 | Audit §3–4 |
-| [ ] | AUD-11 | Reconcile stale documentation claims during M0. | Partial | M0 | Doc diff + review |
-| [ ] | AUD-12 | Record a reproducible baseline environment (Python, package versions, OS). | Partial | M0 | `PROGRESS.md` baseline block |
-| [ ] | AUD-13 | Capture baseline latency, token, and cost measurements. | Missing | M0 | Baseline benchmark table |
-| [ ] | AUD-14 | Capture baseline retrieval and answer quality on a small fixed set. | Missing | M0 | Baseline eval report |
-| [ ] | AUD-15 | Confirm live Gemini integration separately from deterministic tests. | Missing | M0 | Opt-in live test result |
-| [ ] | AUD-16 | Confirm LangSmith tracing with a real key and project. | Missing | M0/M9 | Trace URL / screenshot |
-| [ ] | AUD-17 | Document the current UI/API contract as a compatibility baseline. | Partial | M0 | Event schema + endpoint table |
-| [ ] | AUD-18 | Preserve the untracked UI/API work without overwriting it. | Existing | M0 | Deliberate commit or archive |
-| [ ] | AUD-19 | Inventory every existing business rule and guard. | Partial | M0 | Rule test matrix |
-| [ ] | AUD-20 | Record all open questions and assumptions. | Existing | Phase 0 | Audit §8; `PROGRESS.md` |
+| [x] | AUD-11 | Reconcile stale documentation claims during M0. | Partial | M0 | Doc diff + review |
+| [x] | AUD-12 | Record a reproducible baseline environment (Python, package versions, OS). | Partial | M0 | `PROGRESS.md` baseline block |
+| [x] | AUD-13 | Capture baseline latency, token, and cost measurements. | Missing | M0 | Baseline benchmark table |
+| [x] | AUD-14 | Capture baseline retrieval and answer quality on a small fixed set. | Missing | M0 | Baseline eval report |
+| [x] | AUD-15 | Confirm live Gemini integration separately from deterministic tests. | Missing | M0 | Opt-in live test result |
+| [ ] | AUD-16 | Confirm LangSmith tracing with a real key and project. | Missing | M0/M9 | Deferred to M9; no LangSmith key configured |
+| [x] | AUD-17 | Document the current UI/API contract as a compatibility baseline. | Partial | M0 | Event schema + endpoint table |
+| [x] | AUD-18 | Preserve the untracked UI/API work without overwriting it. | Existing | M0 | Deliberate commit or archive |
+| [x] | AUD-19 | Inventory every existing business rule and guard. | Partial | M0 | Rule test matrix |
+| [x] | AUD-20 | Record all open questions and assumptions. | Existing | Phase 0 | Audit §8; `PROGRESS.md` |
 
 ---
 
@@ -190,8 +190,8 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [x] | DOC-08 | `PROGRESS.md` | Created | Living | Status dashboard |
 | [x] | DOC-09 | `REPOSITORY_AUDIT.md` | Created | Phase 0 | Audit report |
 | [x] | DOC-10 | `REQUIREMENTS_CHECKLIST.md` | Created | Living | This file |
-| [ ] | DOC-11 | Link the new docs from the project entry point or index. | Missing | M0 | README/index update |
-| [ ] | DOC-12 | Update each document at the end of every milestone. | Missing | All | Doc health table |
+| [x] | DOC-11 | Link the new docs from the project entry point or index. | Missing | M0 | README/index update |
+| [x] | DOC-12 | Update each document at the end of every milestone. | Missing | All | Doc health table |
 
 ---
 
@@ -201,47 +201,47 @@ Every listed resource must be used for the relevant topics. Additional links are
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | M0-01 | Rotate exposed Gemini and OpenAI-compatible keys. | Blocked | M0 | Key rotation record (no secret values) |
-| [ ] | M0-02 | Add `.gitignore` for secrets, envs, caches, DBs, and OS files. | Missing | M0 | File reviewed |
-| [ ] | M0-03 | Add `.env.example` with placeholders only. | Missing | M0 | File reviewed |
-| [ ] | M0-04 | Untrack `.env`, `.venv/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`, and `support_demo.db`. | Missing | M0 | `git ls-files` clean |
-| [ ] | M0-05 | Decide and document whether to purge secrets from Git history. | Missing | M0 | ADR/security note |
-| [ ] | M0-06 | Commit the existing UI/API work deliberately after review. | Partial | M0 | Reviewed commit or archive |
-| [ ] | M0-07 | Confirm clean-clone setup works without tracked environment files. | Missing | M0 | Fresh-clone test |
-| [ ] | M0-08 | Run all deterministic tests and record results. | Existing | M0 | `66 passed, 2 skipped` baseline |
-| [ ] | M0-09 | Run opt-in live Gemini/FAISS tests after rotation. | Missing | M0 | Live test report |
-| [ ] | M0-10 | Add a minimal evaluation harness baseline around the 3 existing cases. | Partial | M0 | Baseline scores |
-| [ ] | M0-11 | Add structured request/turn IDs and token/latency logging. | Missing | M0 | Log sample + metrics |
-| [ ] | M0-12 | Reconcile stale docs and record the current API/event contract. | Partial | M0 | Doc updates |
-| [ ] | M0-13 | Approve G0 before M1 starts. | Missing | G0 | Sign-off |
+| [ ] | M0-01 | Rotate exposed Gemini and OpenAI-compatible keys. | Blocked | M0 | Owner action outstanding; no secret values recorded (ADR-008) |
+| [x] | M0-02 | Add `.gitignore` for secrets, envs, caches, DBs, and OS files. | Missing | M0 | File reviewed |
+| [x] | M0-03 | Add `.env.example` with placeholders only. | Missing | M0 | File reviewed |
+| [x] | M0-04 | Untrack `.env`, `.venv/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`, and `support_demo.db`. | Missing | M0 | `git ls-files` clean |
+| [x] | M0-05 | Decide and document whether to purge secrets from Git history. | Missing | M0 | ADR/security note |
+| [x] | M0-06 | Commit the existing UI/API work deliberately after review. | Partial | M0 | Reviewed commit or archive |
+| [x] | M0-07 | Confirm clean-clone setup works without tracked environment files. | Missing | M0 | Fresh-clone test |
+| [x] | M0-08 | Run all deterministic tests and record results. | Existing | M0 | `72 passed, 2 skipped` at M0; `77 passed, 2 skipped` after the M1 lab |
+| [x] | M0-09 | Run opt-in live Gemini/FAISS tests after rotation. | Missing | M0 | Live test report |
+| [x] | M0-10 | Add a minimal evaluation harness baseline around the 3 existing cases. | Partial | M0 | Baseline scores |
+| [x] | M0-11 | Add structured request/turn IDs and token/latency logging. | Missing | M0 | Log sample + metrics |
+| [x] | M0-12 | Reconcile stale docs and record the current API/event contract. | Partial | M0 | Doc updates |
+| [ ] | M0-13 | Approve G0 before M1 starts. | Missing | G0 | Conditional sign-off in `PROGRESS.md`; blocked on M0-01 key rotation |
 
 ### M1 — AI, LLM, and Agentic AI Fundamentals
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | M1-01 | Explain LLM tokens, context windows, embeddings, and inference. | Partial | M1 | `CONCEPTS.md` cards |
-| [ ] | M1-02 | Explain prompting, structured output, and hallucination. | Partial | M1 | Cards + small experiments |
-| [ ] | M1-03 | Explain agents, agentic AI, planning, ReAct, reflection, memory. | Partial | M1 | Cards + diagram |
-| [ ] | M1-04 | Explain deterministic vs autonomous behavior. | Missing | M1 | Decision table |
-| [ ] | M1-05 | Explain HITL, routing, reliability, and stopping conditions. | Partial | M1 | Design notes |
-| [ ] | M1-06 | Build a minimal token/embedding/structured-output lab. | Missing | M1 | Notebook/script + outputs |
-| [ ] | M1-07 | Compare zero-shot, few-shot, and structured prompting. | Missing | M1 | Experiment E-01 |
-| [ ] | M1-08 | Explain why the existing agent is not just a chatbot. | Partial | M1 | Walkthrough |
-| [ ] | M1-09 | Answer M1 interview questions. | Missing | M1 | `INTERVIEW_QUESTIONS.md` |
-| [ ] | M1-10 | Pass G1 review. | Missing | G1 | Sign-off |
+| [x] | M1-01 | Explain LLM tokens, context windows, embeddings, and inference. | Partial | M1 | `CONCEPTS.md` A1–A2 with E-01 token/embedding findings |
+| [x] | M1-02 | Explain prompting, structured output, and hallucination. | Partial | M1 | `CONCEPTS.md` A3–A4 + E-01 structured-output run |
+| [x] | M1-03 | Explain agents, agentic AI, planning, ReAct, reflection, memory. | Partial | M1 | `CONCEPTS.md` A5–A8 + graph mapping in A5/A6 |
+| [x] | M1-04 | Explain deterministic vs autonomous behavior. | Missing | M1 | `CONCEPTS.md` A10 decision table |
+| [x] | M1-05 | Explain HITL, routing, reliability, and stopping conditions. | Partial | M1 | `CONCEPTS.md` A9/A10/A13 design notes |
+| [x] | M1-06 | Build a minimal token/embedding/structured-output lab. | Missing | M1 | `labs/m1_fundamentals.py` + `reports/m1_fundamentals_2026-12-11.json` |
+| [x] | M1-07 | Compare zero-shot, few-shot, and structured prompting. | Missing | M1 | E-01: zero-shot 4/5, few-shot 5/5, schema 5/5 |
+| [x] | M1-08 | Explain why the existing agent is not just a chatbot. | Partial | M1 | `HANDS_ON.md` M1 walkthrough + `CONCEPTS.md` A5 |
+| [ ] | M1-09 | Answer M1 interview questions. | Missing | M1 | Questions ready in `INTERVIEW_QUESTIONS.md`; owner practice pending |
+| [ ] | M1-10 | Pass G1 review. | Missing | G1 | M1 lab + E-01 complete; owner review and practice still pending |
 
 ### M2 — Agent Architecture and Framework Comparison
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | M2-01 | Compare all seven specified frameworks. | Missing | M2 | Framework matrix |
-| [ ] | M2-02 | Compare state management, orchestration, tools, memory, workflows, evaluation, tracing, deployment. | Missing | M2 | Scored comparison |
-| [ ] | M2-03 | Build the same VPN task in LangGraph and at least two other frameworks. | Partial | M2 | Runnable experiments |
-| [ ] | M2-04 | Keep a common task contract and fixture set. | Missing | M2 | Shared benchmark spec |
-| [ ] | M2-05 | Measure setup effort, lines of code, latency, and failure modes. | Missing | M2 | Experiment E-02 |
-| [ ] | M2-06 | Document strengths, limitations, and fit for NEXUS. | Missing | M2 | Decision record |
-| [ ] | M2-07 | Do not replace LangGraph without an approved ADR. | Existing | M2 | ADR |
-| [ ] | M2-08 | Pass G2 review. | Missing | G2 | Sign-off |
+| [x] | M2-01 | Compare all seven specified frameworks. | Missing | M2 | Seven-framework matrix in `experiments/frameworks/README.md` |
+| [x] | M2-02 | Compare state management, orchestration, tools, memory, workflows, evaluation, tracing, deployment. | Missing | M2 | Weighted scored comparison, criteria and evidence notes |
+| [x] | M2-03 | Build the same VPN task in LangGraph and at least two other frameworks. | Partial | M2 | LangGraph, Pydantic AI, LlamaIndex parity runs (3/3 each) |
+| [x] | M2-04 | Keep a common task contract and fixture set. | Missing | M2 | `experiments/frameworks/task_contract.py` v`m2-v1` |
+| [x] | M2-05 | Measure setup effort, lines of code, latency, and failure modes. | Missing | M2 | E-02: runtime, LOC, install footprint, failure notes |
+| [x] | M2-06 | Document strengths, limitations, and fit for NEXUS. | Missing | M2 | Strengths/limitations in E-02 and framework README |
+| [x] | M2-07 | Do not replace LangGraph without an approved ADR. | Existing | M2 | ADR-010 keeps LangGraph; rewrite requires a new ADR |
+| [ ] | M2-08 | Pass G2 review. | Missing | G2 | E-02 + ADR-010 ready; owner G2 review pending before M3 |
 
 ### M3 — First Working Tool-Using Agent (Baseline Consolidation)
 
@@ -705,16 +705,16 @@ Every listed resource must be used for the relevant topics. Additional links are
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | HYG-01 | Remove `.env` from Git tracking. | Blocked | M0 | `git ls-files` |
-| [ ] | HYG-02 | Rotate all exposed keys. | Blocked | M0 | Rotation record |
-| [ ] | HYG-03 | Add `.gitignore`. | Missing | M0 | File |
-| [ ] | HYG-04 | Add `.env.example`. | Missing | M0 | File |
-| [ ] | HYG-05 | Untrack `.venv/`. | Blocked | M0 | `git ls-files` |
-| [ ] | HYG-06 | Untrack `__pycache__/` and `*.pyc`. | Blocked | M0 | `git ls-files` |
-| [ ] | HYG-07 | Untrack `support_demo.db` and other generated DBs. | Blocked | M0 | `git ls-files` |
-| [ ] | HYG-08 | Remove `.DS_Store` and IDE artifacts from tracking. | Partial | M0 | `git ls-files` |
-| [ ] | HYG-09 | Verify no secret appears in the current tree or build artifacts. | Missing | M0 | Secret scan |
-| [ ] | HYG-10 | Document history-purge decision. | Missing | M0 | ADR |
+| [x] | HYG-01 | Remove `.env` from Git tracking. | Blocked | M0 | `git ls-files` |
+| [ ] | HYG-02 | Rotate all exposed keys. | Blocked | M0 | Owner action outstanding (ADR-008) |
+| [x] | HYG-03 | Add `.gitignore`. | Missing | M0 | File |
+| [x] | HYG-04 | Add `.env.example`. | Missing | M0 | File |
+| [x] | HYG-05 | Untrack `.venv/`. | Blocked | M0 | `git ls-files` |
+| [x] | HYG-06 | Untrack `__pycache__/` and `*.pyc`. | Blocked | M0 | `git ls-files` |
+| [x] | HYG-07 | Untrack `support_demo.db` and other generated DBs. | Blocked | M0 | `git ls-files` |
+| [x] | HYG-08 | Remove `.DS_Store` and IDE artifacts from tracking. | Partial | M0 | `git ls-files` |
+| [x] | HYG-09 | Verify no secret appears in the current tree or build artifacts. | Missing | M0 | Secret scan |
+| [x] | HYG-10 | Document history-purge decision. | Missing | M0 | ADR |
 
 ---
 
@@ -771,11 +771,11 @@ This matrix proves that every section of the original brief maps to checklist it
 
 | Item | Status |
 | --- | --- |
-| Repository audit reviewed | Pending |
-| Roadmap reviewed | Pending |
-| Checklist reviewed | Pending |
-| Milestone order approved | Pending |
-| M0 scope approved | Pending |
-| Permission to begin implementation | **Not granted** |
+| Repository audit reviewed | Approved 2026-12-11 |
+| Roadmap reviewed | Approved 2026-12-11 |
+| Checklist reviewed | Approved 2026-12-11 |
+| Milestone order approved | Approved 2026-12-11 |
+| M0 scope approved | Approved 2026-12-11 |
+| Permission to begin implementation | **Granted 2026-12-11** (user requested implementation start) |
 
 **Next action after approval:** begin M0 only, starting with secret rotation and repository hygiene. No feature milestone may start before G0 is signed off.

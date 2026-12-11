@@ -46,7 +46,7 @@ Vanilla HTML/CSS/JS UI
 - `support_agent/state.py` defines `AgentState` and `carry_state()`; there is no checkpointer.
 - `support_agent/tools.py` exposes five tools; four mutate or read SQLite.
 - `support_agent/web.py` translates graph updates into SSE events with an in-memory session store.
-- Tests: `66 passed, 2 skipped`.
+- Tests: `82 passed, 4 skipped`.
 - No auth, ACL, pgvector, Redis, Neo4j, Docker, or cloud deployment.
 
 **Known constraints**
@@ -454,6 +454,53 @@ Local development uses Docker Compose once M11 introduces it. Before that, the e
 **Context:** Enterprise UI requirements.
 **Decision:** Build React client against existing SSE API; keep vanilla fallback.
 **Consequences:** Two UIs temporarily; parity tests; no big-bang rewrite.
+
+### ADR-008 — Do not rewrite Git history in M0; rotate credentials instead
+
+**Status:** accepted (2026-12-11).
+**Context:** `.env` and an OpenAI-compatible key were committed in earlier
+history. Untracking the file does not remove the historical blob.
+**Decision:** Rotate/revoke the exposed Gemini/OpenAI-compatible keys first and
+keep the current history. A `git filter-repo` rewrite is deferred until the
+repository owner explicitly approves coordination, force-push, and clone
+migration. No secret values are recorded in this decision.
+**Consequences:** Rotation removes the security value of the old blobs; history
+still technically contains them. Any future history rewrite needs an approved
+change record and a re-clone notice. CI should fail if a secret is introduced.
+**Evidence:** `REQUIREMENTS_CHECKLIST.md` HYG-01–HYG-10, `PROGRESS.md` risk
+register, and the current-tree secret scan.
+
+### ADR-009 — Correlation IDs and JSON turn telemetry are part of the API
+
+**Status:** accepted (2026-12-11).
+**Context:** M0 requires request/turn IDs plus token and latency logging, and M9
+needs traces that join evaluation, tool, and HTTP records.
+**Decision:** Generate `req_*` and `turn_*` IDs at the web/CLI boundary, attach
+them to `run_config` metadata, SSE payloads, response headers, and one JSON
+`turn_completed` log record. Token totals come from LangChain usage metadata.
+**Consequences:** Log consumers get a stable schema; scripted/offline models
+report zero tokens; LangSmith and local logs share correlation IDs.
+**Evidence:** `support_agent/observability.py`, `support_agent/web.py`,
+`tests/test_observability.py`, `docs/API_CONTRACT.md`.
+
+### ADR-010 — Keep LangGraph as the orchestration baseline after M2
+
+**Status:** accepted (2026-12-11).
+**Context:** E-02 compared seven frameworks against one frozen deterministic
+VPN task. Three were task-runnable; all seven installed and imported. The
+weighted matrix is in `experiments/frameworks/README.md`.
+**Decision:** Keep LangGraph for production. Do not rewrite the planner,
+executor, tools, evaluator, or correction loop for M3–M13 unless a concrete
+blocker is demonstrated. Use Pydantic AI as the reference typed-agent
+alternative and LlamaIndex Workflows as the reference event-driven alternative
+for future experiments.
+**Consequences:** NEXUS keeps its existing tests, SSE contract, and graph
+investment. The team accepts LangGraph's concepts and dependency surface.
+Framework churn is bounded; any switch requires a new ADR with task-level
+evidence, a migration plan, and a parallel-run period.
+**Evidence:** `reports/m2_framework_parity_2026-12-11.json`,
+`experiments/frameworks/README.md`, `tests/test_framework_parity.py`,
+`EXPERIMENTS.md` E-02.
 
 ---
 

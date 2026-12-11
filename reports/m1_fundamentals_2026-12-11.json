@@ -1,0 +1,316 @@
+{
+  "generated_at": "2026-12-11T16:12:21.644892+00:00",
+  "mode": "live",
+  "model": "gemini-3.5-flash-lite",
+  "prompt_variants": {
+    "zero-shot": {
+      "cases": [
+        {
+          "case_id": "windows-691",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Bob Smith",
+            "platform": "Windows 11",
+            "issue_type": "VPN client failure",
+            "error_code": "691"
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 61
+        },
+        {
+          "case_id": "mac-after-update",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Alice Johnson",
+            "platform": "MacBook",
+            "issue_type": "Connection failure",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 53
+        },
+        {
+          "case_id": "ticket-request",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Priya Patel",
+            "platform": "Ubuntu",
+            "issue_type": "authentication failed",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 54
+        },
+        {
+          "case_id": "ios-disconnects",
+          "status": "error",
+          "error": "JSONDecodeError: Invalid control character at: line 3 column 22 (char 53)",
+          "checks": {
+            "employee_name": false,
+            "platform": false,
+            "issue_type": false,
+            "error_code": false
+          },
+          "prompt_tokens": 57
+        },
+        {
+          "case_id": "missing-name",
+          "status": "ok",
+          "extraction": {
+            "employee_name": null,
+            "platform": null,
+            "issue_type": "slow connection and disconnection",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 49
+        }
+      ],
+      "passed": 4,
+      "errors": 1
+    },
+    "few-shot": {
+      "cases": [
+        {
+          "case_id": "windows-691",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Bob Smith",
+            "platform": "Windows 11",
+            "issue_type": "connection failure",
+            "error_code": "691"
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 164
+        },
+        {
+          "case_id": "mac-after-update",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Alice Johnson",
+            "platform": "macOS",
+            "issue_type": "connection failure",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 156
+        },
+        {
+          "case_id": "ticket-request",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Priya Patel",
+            "platform": "Ubuntu",
+            "issue_type": "authentication failed",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 157
+        },
+        {
+          "case_id": "ios-disconnects",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Tom Lee",
+            "platform": "iOS",
+            "issue_type": "disconnection",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 160
+        },
+        {
+          "case_id": "missing-name",
+          "status": "ok",
+          "extraction": {
+            "employee_name": null,
+            "platform": null,
+            "issue_type": "performance and connection loss",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 152
+        }
+      ],
+      "passed": 5,
+      "errors": 0
+    },
+    "schema-constrained": {
+      "cases": [
+        {
+          "case_id": "windows-691",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Bob Smith",
+            "platform": "Windows 11",
+            "issue_type": "VPN client failure",
+            "error_code": "691"
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 43
+        },
+        {
+          "case_id": "mac-after-update",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Alice Johnson",
+            "platform": "MacBook",
+            "issue_type": "Connection failure",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 35
+        },
+        {
+          "case_id": "ticket-request",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Priya Patel",
+            "platform": "Ubuntu",
+            "issue_type": "authentication failed",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 36
+        },
+        {
+          "case_id": "ios-disconnects",
+          "status": "ok",
+          "extraction": {
+            "employee_name": "Tom Lee",
+            "platform": "iPhone",
+            "issue_type": "VPN disconnects",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 39
+        },
+        {
+          "case_id": "missing-name",
+          "status": "ok",
+          "extraction": {
+            "employee_name": null,
+            "platform": null,
+            "issue_type": "slow connection and dropping",
+            "error_code": null
+          },
+          "checks": {
+            "employee_name": true,
+            "platform": true,
+            "error_code": true,
+            "issue_type_present": true
+          },
+          "prompt_tokens": 31
+        }
+      ],
+      "passed": 5,
+      "errors": 0
+    }
+  },
+  "embeddings": {
+    "query": "install VPN client Windows",
+    "texts": [
+      "How do I install the VPN on Windows?",
+      "Where can I download the VPN client for Windows?",
+      "My VPN keeps disconnecting on my iPhone."
+    ],
+    "cosine_similarities": [
+      0.9041,
+      0.8605,
+      0.6649
+    ],
+    "closest": "How do I install the VPN on Windows?"
+  },
+  "token_counts": [
+    {
+      "case_id": "windows-691",
+      "gemini_tokens": 22,
+      "word_punct_tokens": 17
+    },
+    {
+      "case_id": "mac-after-update",
+      "gemini_tokens": 14,
+      "word_punct_tokens": 14
+    },
+    {
+      "case_id": "ticket-request",
+      "gemini_tokens": 15,
+      "word_punct_tokens": 15
+    },
+    {
+      "case_id": "ios-disconnects",
+      "gemini_tokens": 18,
+      "word_punct_tokens": 15
+    },
+    {
+      "case_id": "missing-name",
+      "gemini_tokens": 10,
+      "word_punct_tokens": 10
+    }
+  ]
+}

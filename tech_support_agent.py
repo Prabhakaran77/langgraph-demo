@@ -21,6 +21,14 @@ load_dotenv(override=True)
 from support_agent.db import get_db_path
 from support_agent.graph import build_agent
 from support_agent.improvement import register_prompt_version
+from support_agent.observability import (
+    TurnTimer,
+    log_turn_event,
+    new_request_id,
+    new_turn_id,
+    summarize_tool_records,
+    usage_totals,
+)
 from support_agent.prompts import PROMPT_VERSION, SYSTEM_PROMPT
 from support_agent.state import carry_state
 from support_agent.tools import (
@@ -189,6 +197,7 @@ def main() -> None:
     print()
 
     state = {"messages": []}
+    request_id = new_request_id()
     while True:
         try:
             user_input = input("You: ")
@@ -197,18 +206,44 @@ def main() -> None:
             break
         if user_input.strip().lower() in ("quit", "exit"):
             break
+        from langchain_core.callbacks import UsageMetadataCallbackHandler
         from langchain_core.messages import HumanMessage
 
+        turn_id = new_turn_id()
+        timer = TurnTimer()
+        usage = UsageMetadataCallbackHandler()
         state["messages"] = list(state.get("messages") or []) + [
             HumanMessage(content=user_input)
         ]
         result = runnable.invoke(
             state,
-            config=run_config(run_name="vpn-support-cli"),
+            config=run_config(
+                run_name="vpn-support-cli",
+                request_id=request_id,
+                turn_id=turn_id,
+                callbacks=[usage],
+            ),
         )
         state = carry_state(result)
         response = result.get("final_response") or (
             result["messages"][-1].text if result.get("messages") else ""
+        )
+        turn_records = [
+            record
+            for record in result.get("tool_results") or []
+            if record.get("turn_id") == result.get("current_turn")
+        ]
+        log_turn_event(
+            request_id=request_id,
+            turn_id=turn_id,
+            session_id="cli",
+            status=str(result.get("execution_status") or "unknown"),
+            latency_ms=timer.elapsed_ms,
+            model=GEMINI_MODEL,
+            tool_calls=summarize_tool_records(turn_records)["calls"],
+            score=(result.get("evaluation") or {}).get("score"),
+            tokens=usage_totals(usage.usage_metadata),
+            error=result.get("error") or None,
         )
         print("Agent:", response, "\n")
 

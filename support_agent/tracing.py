@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from langchain_core.runnables import RunnableConfig
 
@@ -51,12 +51,13 @@ def run_config(
     run_name: str = "vpn-support-agent",
     *,
     recursion_limit: int = 60,
+    callbacks: Optional[List[Any]] = None,
     **metadata: Any,
 ) -> RunnableConfig:
-    """Build a consistent run config used by the CLI and tests."""
+    """Build a consistent run config used by the CLI, web, and tests."""
 
     status = langsmith_status()
-    return {
+    config: RunnableConfig = {
         "run_name": run_name,
         "recursion_limit": recursion_limit,
         "tags": ["vpn-support", "autonomous-agent"],
@@ -67,6 +68,9 @@ def run_config(
             **metadata,
         },
     }
+    if callbacks:
+        config["callbacks"] = list(callbacks)
+    return config
 
 
 def _prompt_version() -> str:

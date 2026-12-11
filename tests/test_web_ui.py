@@ -437,6 +437,33 @@ def test_default_demo_mode_applies_and_can_be_overridden(temp_db, support_tools)
     assert new_session(client, demo_mode=False)["demo_mode"] is False
 
 
+def test_turn_events_carry_request_and_turn_ids(temp_db, support_tools):
+    planner = ScriptedStructuredLLM([plan_response(requires_tools=False)])
+    executor = ScriptedChatLLM(["Restart the VPN client after installing."])
+    judge = ScriptedStructuredLLM([evaluation_response(92)])
+    graph = build_agent(executor, planner, judge, support_tools)
+    client = make_client(graph)
+
+    session = new_session(client)
+    payload = {"session_id": session["session_id"], "message": "How do I restart?"}
+    with client.stream("POST", "/api/chat", json=payload) as response:
+        request_id = response.headers["x-request-id"]
+        turn_id = response.headers["x-turn-id"]
+        events = parse_sse("".join(response.iter_text()))
+
+    assert request_id.startswith("req_")
+    assert turn_id.startswith("turn_")
+    assert events[0][1]["request_id"] == request_id
+    assert events[0][1]["turn_id"] == turn_id
+    assert events[-1][1]["request_id"] == request_id
+    assert events[-1][1]["turn_id"] == turn_id
+    assert events[-1][1]["assistant"]["request_id"] == request_id
+    assert events[-1][1]["assistant"]["turn_id"] == turn_id
+    for _name, data in events:
+        assert data.get("request_id") == request_id
+        assert data.get("turn_id") == turn_id
+
+
 def test_index_and_health_endpoints(temp_db, support_tools):
     planner = ScriptedStructuredLLM([])
     executor = ScriptedChatLLM([])

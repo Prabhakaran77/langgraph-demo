@@ -201,6 +201,12 @@
 58. **Why not rely on one aggregate score?**
     It hides failure types. Use retrieval/answer/task/safety metrics and inspect cases.
 
+58a. **How do you join a user report, an SSE event, an evaluation record, and a LangSmith trace?**
+    Generate a `request_id` and `turn_id` at the API/CLI boundary, put them in `run_config` metadata, attach them to every SSE payload and response header, and emit one JSON `turn_completed` log with latency, token totals, tool counts, score, and terminal status. The same IDs make LangSmith traces and local logs joinable without exposing prompts or secrets.
+
+58b. **Why report zero tokens in scripted tests?**
+    Scripted LLMs do not return provider usage metadata. The telemetry schema stays stable, but only live/provider-backed runs produce meaningful token totals. Treating zero as “free” would be a metric bug.
+
 ---
 
 ## 6. Performance and Cost

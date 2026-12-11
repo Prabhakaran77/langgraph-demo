@@ -31,6 +31,12 @@ from .prompts import (
     PROMPT_VERSION,
 )
 from .state import AgentState
+from .tool_contract import (
+    ErrorCategory,
+    ToolResult as ToolResultRecord,
+    execute_tool,
+    tool_policy,
+)
 from .tools import SIDE_EFFECT_TOOL_NAMES
 from .tracing import annotate_run
 
@@ -1011,6 +1017,9 @@ def build_agent(
             duplicate = False
             error = ""
             result = ""
+            error_category = ""
+            attempts = 0
+            duration_ms = 0.0
 
             key = _operation_key(tool_name, args, turn_id)
             cached = ledger.get(key) if tool_name in SIDE_EFFECT_TOOL_NAMES else None
@@ -1018,6 +1027,7 @@ def build_agent(
             if tool is None:
                 blocked = True
                 error = f"Unknown tool '{tool_name}'."
+                error_category = ErrorCategory.VALIDATION.value
             elif cached is not None:
                 duplicate = True
                 success = True
@@ -1033,9 +1043,13 @@ def build_agent(
                 if policy_error:
                     blocked = True
                     error = policy_error
+                    error_category = ErrorCategory.PERMISSION.value
                 else:
-                    try:
-                        result = str(tool.invoke(args))
+                    run = execute_tool(tool, args, policy=tool_policy(tool_name))
+                    attempts = run.attempts
+                    duration_ms = run.duration_ms
+                    if run.success:
+                        result = run.value
                         success = True
                         if tool_name == "create_support_ticket" and not _ticket_ids_from_text(
                             result
@@ -1045,12 +1059,14 @@ def build_agent(
                                 "create_support_ticket returned no ticket ID; the "
                                 "ticket was not created."
                             )
+                            error_category = ErrorCategory.VALIDATION.value
                             LOGGER.error(
                                 "Tool %s returned no ticket ID; treating as failure",
                                 tool_name,
                             )
-                    except Exception as exc:
-                        error = _safe_error(exc)
+                    else:
+                        error = _safe_error(run.error)
+                        error_category = run.category.value
 
             if blocked or (not success and error):
                 result = f"BLOCKED: {error}" if blocked else f"ERROR: {error}"
@@ -1059,16 +1075,20 @@ def build_agent(
                 else:
                     LOGGER.error("Tool %s failed: %s", tool_name, error)
 
-            record = {
-                "turn_id": turn_id,
-                "tool": tool_name,
-                "args": args,
-                "result": result,
-                "success": success,
-                "blocked": blocked,
-                "skipped_duplicate": duplicate,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
+            record = ToolResultRecord(
+                turn_id=turn_id,
+                tool=tool_name,
+                args=args,
+                result=result,
+                success=success,
+                kind=tool_policy(tool_name).kind.value,
+                blocked=blocked,
+                skipped_duplicate=duplicate,
+                error_category=error_category,
+                attempts=attempts,
+                duration_ms=duration_ms,
+                timestamp=datetime.now(timezone.utc).isoformat(),
+            ).model_dump()
             result_records.append(record)
 
             if tool_name == "create_support_ticket":
@@ -1137,6 +1157,8 @@ def build_agent(
                     "error": error,
                     "failure_reason": error,
                     "blocked": blocked,
+                    "error_category": error_category,
+                    "attempts": attempts,
                     "timestamp": record["timestamp"],
                 }
                 failure_records.append(failure)

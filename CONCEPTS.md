@@ -41,7 +41,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Gemini is the initial chat model. Provider abstraction will let us swap models without rewriting the graph.
 10. **Test/evaluate:** Token counts, latency, cost, output quality, context-ablation tests, structured-output validity.
 11. **Failures:** Context overflow, truncation, hallucination, prompt sensitivity, token-cost spikes, rate limits.
-12. **Finding pending:** E-01 will measure prompt variants and token/latency trade-offs.
+12. **Finding (E-01, small sample):** On five short VPN texts, Gemini counted 10–22 tokens versus 10–17 for a word+punctuation baseline. The estimate tracked closely but was not exact, so it is unsuitable for billing or context-window limits. Count tokens with the real model tokenizer and reserve output budget explicitly. See `reports/m1_fundamentals_2026-12-11.json`.
 
 ## A2. Embeddings and semantic similarity
 
@@ -56,7 +56,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Start with Gemini embeddings; compare at least two models on the VPN corpus; store model/version metadata with every vector.
 10. **Test/evaluate:** Recall@k, MRR, nDCG, clustering quality, retrieval latency, cost per million tokens.
 11. **Failures:** Poor domain fit, multilingual gaps, stale index after model change, normalized-vs-unnormalized mismatch.
-12. **Finding pending:** E-06 compares embedding models on the same gold set.
+12. **Finding (E-01 sanity check):** Query `install VPN client Windows` ranked the Windows install question at 0.9041, the Windows download question at 0.8605, and an unrelated iPhone disconnect question at 0.6649. Ranking was correct; the absolute scores are specific to this embedding model and must not be reused as cross-model thresholds. A real gold set with recall@k is still required (E-06).
 
 ## A3. Prompting and structured output
 
@@ -71,7 +71,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Planner uses `ExecutionPlan`; judge uses `EvaluationResult`; future tools use typed Pydantic contracts with validation and safe failure.
 10. **Test/evaluate:** Schema validity rate, repair rate, field accuracy, latency, prompt-version regression.
 11. **Failures:** Invalid JSON, missing fields, hallucinated enum values, schema drift, prompt injection through retrieved text.
-12. **Finding pending:** E-01 compares zero-shot, few-shot, and schema-constrained prompting.
+12. **Finding (E-01, five synthetic cases):** Zero-shot free-form JSON passed 4/5 and failed on an unescaped control character; few-shot JSON and Pydantic schema-constrained output each passed 5/5 with no errors. Prefer schema-constrained output for machine-read fields, and keep few-shot examples when free-form JSON is unavoidable. The sample is too small to claim general quality gains.
 
 ## A4. Hallucination and grounding
 
@@ -101,7 +101,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** The existing planner/executor/judge graph is the agent core. We add capabilities only when a measured use case needs them.
 10. **Test/evaluate:** Task success, tool-selection accuracy, steps per task, escalation rate, cost, latency, policy compliance.
 11. **Failures:** Loops, over-planning, tool misuse, goal drift, prompt injection, premature termination, silent failure.
-12. **Finding pending:** M1/M3 reviews will map each agent concept to observed graph behavior.
+12. **Finding (M1 mapping):** In `support_agent/graph.py` the graph is `START → planner → executor → (tools → executor | evaluator) → (correction → executor | finalize) → END`. It is agentic because it plans, calls tools, and iterates on tool observations; it is bounded because `max_tool_iterations=6` and `max_correction_attempts=2` cap the loops, and `recursion_limit=60` caps the graph. It is not a chatbot: a chatbot maps one message to one reply, while this graph maintains typed state, chooses tools, evaluates its own draft, and can correct or escalate before replying. See `docs/EXECUTION_FLOW.md` for the step-by-step walkthrough.
 
 ## A6. Planning and ReAct
 
@@ -176,7 +176,20 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Keep deterministic guards for consent, ticket prerequisites, side effects, and sensitive actions; use model routing only where ambiguity is real.
 10. **Test/evaluate:** Route accuracy, policy violation rate, loop termination, escalation correctness, latency.
 11. **Failures:** Misrouting, dead ends, oscillation, premature stop, infinite loop, policy bypass.
-12. **Finding pending:** M3/M6 route tests.
+12. **Finding (M1 mapping):** Executor routing is model-decided inside a bounded loop; consent, ticket prerequisites, side effects, and verification are deterministic guards. The correction loop stops at `max_correction_attempts=2`, tool loops at `max_tool_iterations=6`, and the graph at `recursion_limit=60`. The decision table below is the M1 review artefact.
+
+| Decision | Deterministic or autonomous | Why |
+| --- | --- | --- |
+| Plan the steps | Autonomous (planner LLM, typed schema) | Ambiguous requests need decomposition |
+| Choose a tool | Autonomous (executor LLM, allow-listed tools) | Intent varies by turn |
+| Repeat tool calls | Deterministic cap (`max_tool_iterations`) | Prevent loops and cost spikes |
+| Create a ticket | Deterministic prerequisites + tool execution | Side effect must be justified and idempotent |
+| Provision/reactivate VPN | Deterministic consent + approval gate | Sensitive account change |
+| Evaluate a draft | Autonomous judge + deterministic blockers | Judge can be wrong or unavailable |
+| Correct a draft | Deterministic attempt cap | Bound latency and cost |
+| Escalate | Deterministic after failed checks | Never let an unverified answer pass as verified |
+| Route next node | Deterministic graph edges and route functions | Testable, observable transitions |
+| Stop the graph | Deterministic recursion/attempt limits | Reliability and budget protection |
 
 ## A11. Multi-agent systems
 
@@ -649,10 +662,10 @@ See C18. Additional focus: separate retrieval quality from generation quality so
 6. **Use cases:** Latency breakdown, failed tool calls, loop detection, cost attribution.
 7. **Alternatives:** Logs only, metrics only, APM tools.
 8. **Trade-offs:** Visibility vs overhead/cost; sensitive data in traces.
-9. **In NEXUS:** Request/turn IDs from M0; LangSmith in M9; OpenTelemetry/metrics in M11.
+9. **In NEXUS:** M0 generates `req_*`/`turn_*` IDs at the web/CLI boundary, carries them into `run_config` metadata and SSE payloads, and emits one JSON `turn_completed` record with latency and token totals (`support_agent/observability.py`). LangSmith arrives in M9; OpenTelemetry/metrics in M11.
 10. **Test/evaluate:** Span coverage, latency overhead, trace completeness, redaction.
 11. **Failures:** Missing context propagation, sampling bias, PII leakage.
-12. **Finding pending:** M9.
+12. **Finding (M0):** Scripted/offline tests report zero tokens but keep the same log shape; live E-00 produced 38,542 tokens across three cases and exposed provider 503/504 outages that local logs could correlate by `turn_id`.
 
 ## D10. Debugging agent workflows
 

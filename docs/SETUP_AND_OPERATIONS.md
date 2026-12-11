@@ -212,10 +212,10 @@ python -m pytest -o addopts='' -q
 Expected:
 
 ```text
-39 passed, 2 skipped
+82 passed, 4 skipped
 ```
 
-The two skips are opt-in live tests.
+The two opt-in live tests and two optional-framework tests are skipped.
 
 Specific files:
 
@@ -312,7 +312,7 @@ For a new environment:
 4. `cp .env.example .env` and set `GEMINI_API_KEY`
 5. confirm `faiss_index/` exists
 6. `python init_db.py`
-7. `pytest -q` → 39 passed, 2 skipped
+7. `pytest -q` → 82 passed, 4 skipped
 8. `ruff check . --exclude .venv`
 9. `python main.py` → ask a VPN question
 10. optionally `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py`
