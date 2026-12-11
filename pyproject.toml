@@ -14,12 +14,15 @@ dependencies = [
     "python-dotenv==1.2.2",
     "langchain-google-genai==4.4.2",
     "langsmith==0.14.11",
+    "fastapi==0.165.1",
+    "uvicorn==0.55.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
+    "httpx>=0.27",
 ]
 
 # requirements.txt is kept as the canonical pinned install list for the demo.

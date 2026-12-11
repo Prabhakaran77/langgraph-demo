@@ -103,7 +103,10 @@ support_agent/
   improvement.py   Evaluation history, failure analysis, suggestions
   regression.py    Fixed-dataset regression harness
   tracing.py       Optional LangSmith configuration/metadata
+  web.py           FastAPI/SSE chat adapter, session store, UI event translation
 tech_support_agent.py   Real LLM/FAISS wiring, compatibility exports, CLI
+web_app.py              Browser chat UI entry point (real agent runtime)
+web/                    Dependency-free HTML/CSS/JS chat client
 main.py                 Convenience entry point (`python main.py`)
 init_db.py              Additive SQLite schema setup
 build_knowledge_base.py Rebuilds the FAISS index from vpn_user_guide.pdf
@@ -186,6 +189,65 @@ Agent: ...checks the account, reactivates it if inactive, and asks you to retry.
 You: It works now.
 Agent: ...updates the ticket to resolved.
 ```
+
+## Chat UI
+
+The browser UI runs the same compiled agent as the CLI — there is no mock
+backend and no hardcoded answer path.
+
+```bash
+source .venv/bin/activate
+python web_app.py
+# open http://127.0.0.1:8000
+
+# Start with the self-correction toggle already on:
+python web_app.py --demo-self-correction
+```
+
+`WEB_HOST` and `WEB_PORT` override the defaults (`127.0.0.1:8000`). For
+development, `uvicorn web_app:app --reload` also works.
+
+What the UI shows per turn:
+
+- **Workflow timeline** — Planning, Searching Knowledge Base, Checking VPN
+  Account, Evaluating Response, Correcting Response, and the final status.
+- **Collapsible plan and tool activity** — every tool call, its arguments, its
+  result, and whether it succeeded, failed, or was blocked.
+- **Verification badge** — **Verified** (judge passed at/above threshold),
+  **Unverified** (judge unavailable), or **Failed** (evaluation failed or the
+  turn escalated after retries).
+- **Self-correction demo toggle** — when enabled, each turn uses the demo
+  graph. Its first executor attempt deliberately claims an unverified account
+  status, the evaluator rejects it, and the retry is shown with the correction
+  attempt and second evaluation. The production graph is unaffected.
+- **Conversation history** — retained in memory for the browser session and
+  restored after a page refresh via `POST /api/session`.
+
+How it is wired:
+
+- `web_app.py` builds an `AgentRuntime` from `tech_support_agent.agent` and
+  `build_demo_agent()`.
+- `support_agent/web.py` appends the user message, calls
+  `graph.stream(state, config=run_config(...), stream_mode=["updates", "values"])`,
+  translates node updates into SSE events, then persists the turn with
+  `carry_state()`.
+- The frontend is vanilla HTML/CSS/JS in `web/`; there is no build step and no
+  external CDN dependency.
+
+HTTP/SSE endpoints:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /` | Chat UI. |
+| `GET /api/health` | Model, tracing, and demo availability. |
+| `POST /api/session` | Create or restore a session; returns display history. |
+| `POST /api/chat` | Run one turn and stream `assistant_start`, `status`, `plan`, `tool`, `evaluation`, `correction`, `final`, or `error` events. |
+| `DELETE /api/session/{id}` | Drop a conversation. |
+
+Sessions are **process-local and in-memory** (6-hour TTL, 200-session cap).
+Restarting the server clears them, and the adapter must run as a single worker;
+the existing agent has no durable checkpointer either. Use one Uvicorn worker
+for the demo.
 
 ## Tools and capabilities
 
@@ -399,6 +461,9 @@ databases. It covers:
   persistence limitation.
 - Empty/invalid requests and graceful API error handling.
 - Improvement history, suggestions, regression harness, and tracing no-ops.
+- FastAPI/SSE chat adapter: streamed workflow events, tool cards,
+  Verified/Unverified/Failed mapping, demo correction retry, empty-message and
+  busy-session handling, and history restoration after refresh.
 
 ### Live Gemini/FAISS checks
 
@@ -441,6 +506,8 @@ approval.
 ## Known limitations and pending work
 
 - No durable conversation checkpointer; see the persistence section above.
+- Browser sessions are also in-memory and process-local; the chat UI must run as
+  a single Uvicorn worker, and a server restart starts a new conversation.
 - Consent and idempotency ledgers are in-memory and reset on process restart.
 - `support_demo.db` is a demo database with seeded users, not a production
   identity source.

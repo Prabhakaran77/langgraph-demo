@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Chat with Acme Corp's autonomous VPN support agent. Every answer is planned, tool-backed, and evaluated before it is shown."
+    />
+    <title>Acme VPN Support · Autonomous Agent</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 3 19 6v5c0 4.4-2.8 8.3-7 9.7-4.2-1.4-7-5.3-7-9.7V6l7-3Z' fill='%237c9cff'/%3E%3Cpath d='m8.9 11.8 2 2 4.2-4.3' fill='none' stroke='%23070a12' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Conversation controls">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path
+                d="M12 3.2 19 6v5.1c0 4.4-2.8 8.3-7 9.7-4.2-1.4-7-5.3-7-9.7V6l7-2.8Z"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              />
+              <path
+                d="m8.9 11.8 2 2 4.2-4.3"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <h1>Acme VPN</h1>
+            <p>Autonomous Support</p>
+          </div>
+        </div>
+
+        <button class="new-chat-button" id="new-chat" type="button">
+          <span class="plus" aria-hidden="true">+</span>
+          New conversation
+        </button>
+
+        <section class="sidebar-section">
+          <h2>Demo controls</h2>
+          <label class="toggle-row" for="demo-toggle">
+            <input type="checkbox" id="demo-toggle" />
+            <span class="toggle-track" aria-hidden="true">
+              <span class="toggle-thumb"></span>
+            </span>
+            <span class="toggle-copy">
+              <span class="toggle-title">Self-correction demo</span>
+              <span class="toggle-subtitle">Fail once, then retry</span>
+            </span>
+          </label>
+          <p class="sidebar-hint" id="demo-hint">
+            Enable to make each turn intentionally fail one evaluation, then
+            watch the agent correct itself.
+          </p>
+        </section>
+
+        <section class="sidebar-section">
+          <h2>Try a scenario</h2>
+          <div class="scenario-list">
+            <button
+              class="scenario"
+              type="button"
+              data-prompt="My VPN stopped working. My name is Bob Smith."
+            >
+              <span class="scenario-title">VPN not working</span>
+              <span class="scenario-subtitle">Ticket + account check</span>
+              <span class="scenario-arrow" aria-hidden="true">→</span>
+            </button>
+            <button
+              class="scenario"
+              type="button"
+              data-prompt="How do I install the VPN on Windows?"
+            >
+              <span class="scenario-title">Install the VPN</span>
+              <span class="scenario-subtitle">Knowledge base answer</span>
+              <span class="scenario-arrow" aria-hidden="true">→</span>
+            </button>
+            <button
+              class="scenario"
+              type="button"
+              data-prompt="Is my VPN account active?"
+            >
+              <span class="scenario-title">Account status</span>
+              <span class="scenario-subtitle">Good self-correction demo</span>
+              <span class="scenario-arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
+        </section>
+
+        <div class="sidebar-footer">
+          <div class="connection-row">
+            <span class="connection-dot" id="connection-dot" aria-hidden="true"></span>
+            <span id="connection-label">Connecting…</span>
+          </div>
+          <p class="model-info" id="model-info">Gemini · planner / executor / judge</p>
+          <div class="sidebar-links">
+            <a href="/docs" target="_blank" rel="noreferrer">API docs</a>
+            <span aria-hidden="true">·</span>
+            <a href="/api/health" target="_blank" rel="noreferrer">Health</a>
+          </div>
+        </div>
+      </aside>
+
+      <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+
+      <main class="chat-panel">
+        <header class="chat-header">
+          <button
+            class="icon-button menu-button"
+            id="menu-button"
+            type="button"
+            aria-label="Open conversation controls"
+            aria-controls="sidebar"
+            aria-expanded="false"
+          >
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M4 7h16M4 12h16M4 17h16"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+
+          <div class="agent-avatar" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <rect
+                x="5"
+                y="7.5"
+                width="14"
+                height="11"
+                rx="3.4"
+                stroke="currentColor"
+                stroke-width="1.5"
+              />
+              <path
+                d="M12 4.2v3.3M8.7 12h.01M15.3 12h.01M9.2 15.2c.8.7 1.7 1 2.8 1s2-.3 2.8-1"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+              <path
+                d="M3.5 12.2v2.2M20.5 12.2v2.2"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </svg>
+          </div>
+
+          <div class="agent-identity">
+            <div class="agent-title-row">
+              <h2>VPN Support Agent</h2>
+              <span class="agent-pill">Autonomous</span>
+            </div>
+            <p>
+              <span class="online-dot" aria-hidden="true"></span>
+              Online · planner, tools &amp; LLM judge
+            </p>
+          </div>
+
+          <div class="header-actions">
+            <span class="header-note">Every answer is evaluated</span>
+            <button class="header-new-chat" id="new-chat-header" type="button">
+              <span aria-hidden="true">+</span>
+              <span class="header-new-chat-label">New chat</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="chat-scroll" id="chat-scroll">
+          <section class="welcome" id="welcome">
+            <div class="welcome-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none">
+                <path
+                  d="M16 4.5 26 8v7.3c0 6.3-4.1 11.9-10 13.7-5.9-1.8-10-7.4-10-13.7V8l10-3.5Z"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M11.6 16.2 14.6 19l6-6.2"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </div>
+            <p class="eyebrow">Autonomous VPN support</p>
+            <h2>How can I help with your VPN?</h2>
+            <p class="welcome-copy">
+              I plan before I act, search the VPN guide, use support tools, and
+              verify every answer with an LLM judge. If an answer fails
+              evaluation, I correct it before showing it to you.
+            </p>
+            <div class="welcome-chips">
+              <button
+                class="welcome-chip"
+                type="button"
+                data-prompt="My VPN stopped working. My name is Bob Smith."
+              >
+                VPN stopped working
+              </button>
+              <button
+                class="welcome-chip"
+                type="button"
+                data-prompt="How do I install the VPN on Windows?"
+              >
+                Install on Windows
+              </button>
+              <button
+                class="welcome-chip"
+                type="button"
+                data-prompt="Is my VPN account active?"
+              >
+                Check my account
+              </button>
+            </div>
+            <div class="welcome-footnote">
+              <span class="mini-shield" aria-hidden="true">✓</span>
+              Verified answers · tool activity is always visible
+            </div>
+          </section>
+
+          <div
+            class="messages"
+            id="messages"
+            aria-live="polite"
+            aria-relevant="additions text"
+          ></div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="composer-status" id="composer-status" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="composer-status-text">Planning…</span>
+          </div>
+          <form class="composer" id="composer" autocomplete="off">
+            <label class="sr-only" for="message-input">Message the VPN support agent</label>
+            <textarea
+              id="message-input"
+              rows="1"
+              maxlength="8000"
+              placeholder="Ask about your VPN, account, or installation…"
+            ></textarea>
+            <button
+              class="send-button"
+              id="send-button"
+              type="submit"
+              aria-label="Send message"
+            >
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="m5 12 14-7-4.3 14-2.8-5.4L5 12Z"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="m11.9 13.6 3.4-3.5"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </form>
+          <p class="composer-hint">
+            Enter to send · Shift + Enter for a new line · The agent may use
+            tools and will verify the answer before replying.
+          </p>
+        </div>
+      </main>
+    </div>
+
+    <div class="toast-container" id="toast-container" aria-live="polite"></div>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

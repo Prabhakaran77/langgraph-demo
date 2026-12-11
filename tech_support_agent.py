@@ -38,9 +38,11 @@ __all__ = [
     "DEFAULT_SUPPORT_TOOLS",
     "SYSTEM_PROMPT",
     "agent",
+    "build_demo_agent",
     "build_kb_tool",
     "check_vpn_user",
     "create_support_ticket",
+    "demo_self_correction_requested",
     "llm",
     "llm_with_tools",
     "main",
@@ -133,7 +135,7 @@ def _configure_logging() -> None:
     )
 
 
-def _demo_self_correction_requested(argv: list[str] | None = None) -> bool:
+def demo_self_correction_requested(argv: list[str] | None = None) -> bool:
     """Demo mode is off unless the flag or environment variable is set."""
 
     args = list(sys.argv[1:] if argv is None else argv)
@@ -147,19 +149,29 @@ def _demo_self_correction_requested(argv: list[str] | None = None) -> bool:
     }
 
 
+# Backwards-compatible private alias used by earlier versions.
+_demo_self_correction_requested = demo_self_correction_requested
+
+
+def build_demo_agent():
+    """Build the demo graph that intentionally fails one evaluation first."""
+
+    return build_agent(
+        executor_llm=llm,
+        planner_llm=llm,
+        judge_llm=llm,
+        tools=tools,
+        demo_mode=True,
+    )
+
+
 def main() -> None:
     _configure_logging()
     tracing = langsmith_status()
-    demo_mode = _demo_self_correction_requested()
+    demo_mode = demo_self_correction_requested()
     runnable = agent
     if demo_mode:
-        runnable = build_agent(
-            executor_llm=llm,
-            planner_llm=llm,
-            judge_llm=llm,
-            tools=tools,
-            demo_mode=True,
-        )
+        runnable = build_demo_agent()
     print("Autonomous VPN support agent ready. Type 'quit' to exit.")
     if demo_mode:
         print(
