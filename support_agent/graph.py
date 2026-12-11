@@ -1020,6 +1020,8 @@ def build_agent(
             error_category = ""
             attempts = 0
             duration_ms = 0.0
+            citations: List[dict] = []
+            retrieval: Dict[str, Any] = {}
 
             key = _operation_key(tool_name, args, turn_id)
             cached = ledger.get(key) if tool_name in SIDE_EFFECT_TOOL_NAMES else None
@@ -1045,9 +1047,25 @@ def build_agent(
                     error = policy_error
                     error_category = ErrorCategory.PERMISSION.value
                 else:
-                    run = execute_tool(tool, args, policy=tool_policy(tool_name))
+                    run = execute_tool(
+                        tool,
+                        args,
+                        policy=tool_policy(tool_name),
+                        tool_call_id=call_id,
+                    )
                     attempts = run.attempts
                     duration_ms = run.duration_ms
+                    artifact = run.artifact if isinstance(run.artifact, dict) else {}
+                    citations = (
+                        artifact.get("citations")
+                        if isinstance(artifact.get("citations"), list)
+                        else []
+                    )
+                    retrieval = (
+                        artifact.get("retrieval")
+                        if isinstance(artifact.get("retrieval"), dict)
+                        else {}
+                    )
                     if run.success:
                         result = run.value
                         success = True
@@ -1088,6 +1106,8 @@ def build_agent(
                 attempts=attempts,
                 duration_ms=duration_ms,
                 timestamp=datetime.now(timezone.utc).isoformat(),
+                citations=citations,
+                retrieval=retrieval,
             ).model_dump()
             result_records.append(record)
 
@@ -1146,6 +1166,8 @@ def build_agent(
                         "tool": tool_name,
                         "query": args.get("query") or args.get("input") or "",
                         "content": result,
+                        "citations": citations,
+                        "retrieval": retrieval,
                     }
                 )
 

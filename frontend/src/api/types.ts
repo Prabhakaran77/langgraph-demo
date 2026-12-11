@@ -27,6 +27,15 @@ export interface TimelineEntry {
   [key: string]: unknown
 }
 
+export interface RetrievalMetadata {
+  backend?: string
+  k?: number
+  latency_ms?: number
+  hit_count?: number
+  zero_hit?: boolean
+  top_score?: number | null
+}
+
 export interface ToolCall {
   id: string
   tool: string
@@ -37,6 +46,8 @@ export interface ToolCall {
   blocked?: boolean
   duplicate?: boolean
   timestamp?: string
+  citations?: Citation[]
+  retrieval?: RetrievalMetadata
 }
 
 export interface EvaluationDimensionMap {

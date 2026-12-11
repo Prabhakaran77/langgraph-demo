@@ -18,7 +18,7 @@ import concurrent.futures
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from pydantic import BaseModel, Field
 
@@ -151,6 +151,8 @@ class ToolResult(BaseModel):
     duration_ms: float = 0.0
     timestamp: str = ""
     timestamp_utc: str = ""
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
+    retrieval: Dict[str, Any] = Field(default_factory=dict)
 
 
 @dataclass
@@ -165,14 +167,40 @@ class ToolRun:
     timed_out: bool = False
     duration_ms: float = 0.0
     kind: ToolKind = ToolKind.READ_ONLY
+    artifact: Any = None
 
 
-def _invoke_once(tool: Any, args: Dict[str, Any], timeout: float) -> Any:
-    if timeout <= 0:
+def _split_tool_output(value: Any) -> tuple[str, Any]:
+    """Return human-readable content plus an optional tool artifact."""
+
+    if isinstance(value, tuple) and len(value) == 2:
+        content, artifact = value
+    elif hasattr(value, "content") and hasattr(value, "artifact"):
+        content, artifact = value.content, value.artifact
+    else:
+        content, artifact = value, None
+    if content is None:
+        content = ""
+    return str(content), artifact
+
+
+def _invoke_once(
+    tool: Any,
+    args: Dict[str, Any],
+    timeout: float,
+    tool_call_id: Optional[str] = None,
+) -> Any:
+    def call() -> Any:
+        runner = getattr(tool, "run", None)
+        if tool_call_id and callable(runner):
+            return runner(args, tool_call_id=tool_call_id)
         return tool.invoke(args)
 
+    if timeout <= 0:
+        return call()
+
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(tool.invoke, args)
+    future = executor.submit(call)
     try:
         return future.result(timeout=timeout)
     except concurrent.futures.TimeoutError as exc:
@@ -189,6 +217,7 @@ def execute_tool(
     args: Dict[str, Any],
     *,
     policy: Optional[ToolPolicy] = None,
+    tool_call_id: Optional[str] = None,
 ) -> ToolRun:
     """Execute a tool under its policy and classify any failure."""
 
@@ -200,14 +229,21 @@ def execute_tool(
 
     for attempt in range(1, policy.max_retries + 2):
         try:
-            value = _invoke_once(tool, args, policy.timeout_seconds)
+            value = _invoke_once(
+                tool,
+                args,
+                policy.timeout_seconds,
+                tool_call_id=tool_call_id,
+            )
+            content, artifact = _split_tool_output(value)
             return ToolRun(
-                value=str(value),
+                value=content,
                 success=True,
                 category=ErrorCategory.UNKNOWN,
                 attempts=attempt,
                 duration_ms=round((time.perf_counter() - started) * 1000, 2),
                 kind=policy.kind,
+                artifact=artifact,
             )
         except BaseException as exc:  # noqa: BLE001 - classify all tool failures
             last_error = exc

@@ -226,6 +226,9 @@
       currentStatus: raw.current_status || "",
       timeline: Array.isArray(raw.timeline) ? raw.timeline : [],
       tools: Array.isArray(raw.tools) ? raw.tools : [],
+      citations: Array.isArray(raw.citations)
+        ? raw.citations.filter(isCitation)
+        : [],
       evaluations: Array.isArray(raw.evaluations) ? raw.evaluations : [],
       corrections: Array.isArray(raw.corrections) ? raw.corrections : [],
       issues: Array.isArray(raw.issues) ? raw.issues : [],
@@ -235,6 +238,32 @@
       assistant.id = nowId("assistant");
     }
     return assistant;
+  }
+
+  function isCitation(value) {
+    return Boolean(
+      value &&
+        typeof value === "object" &&
+        (value.chunk_id || value.document_id) &&
+        value.title
+    );
+  }
+
+  function citationKey(citation) {
+    if (citation.chunk_id) return `chunk:${citation.chunk_id}`;
+    return `doc:${citation.document_id}|${citation.page || ""}|${
+      citation.section || ""
+    }`;
+  }
+
+  function mergeCitations(existing, incoming) {
+    const merged = new Map();
+    for (const citation of [...(existing || []), ...(incoming || [])]) {
+      if (!isCitation(citation)) continue;
+      const key = citationKey(citation);
+      if (!merged.has(key)) merged.set(key, citation);
+    }
+    return [...merged.values()];
   }
 
   function labelForVerification(verification) {
@@ -273,6 +302,7 @@
       feedback: "",
       timeline: [],
       tools: [],
+      citations: [],
       plan: null,
       evaluations: [],
       corrections: [],
@@ -409,6 +439,10 @@
       card.appendChild(content);
     }
 
+    if (!message.pending && message.citations && message.citations.length) {
+      card.appendChild(renderSources(message.citations));
+    }
+
     if (!message.pending) {
       card.appendChild(renderVerification(message));
     }
@@ -416,6 +450,45 @@
     row.appendChild(avatar);
     row.appendChild(card);
     return row;
+  }
+
+  function renderSources(citations) {
+    const details = el("details", "sources");
+    const count = citations.length;
+    const summary = el("summary", "sources-summary");
+    summary.appendChild(el("span", "sources-icon", "❝"));
+    summary.appendChild(
+      el("span", "sources-title", `Sources (${count})`)
+    );
+    summary.appendChild(
+      el("span", "sources-meta", "Cited from the VPN knowledge base")
+    );
+    details.appendChild(summary);
+
+    const list = el("ol", "source-list");
+    citations.forEach((citation, index) => {
+      const item = el("li", "source-item");
+      const head = el("div", "source-head");
+      head.appendChild(el("span", "source-index", `S${index + 1}`));
+      head.appendChild(el("span", "source-title", citation.title));
+      item.appendChild(head);
+
+      const location = [citation.section, citation.page ? `p. ${citation.page}` : ""]
+        .filter(Boolean)
+        .join(" · ");
+      if (location) {
+        item.appendChild(el("div", "source-location", location));
+      }
+      if (citation.snippet) {
+        item.appendChild(el("p", "source-snippet", citation.snippet));
+      }
+      if (citation.version) {
+        item.appendChild(el("div", "source-version", `Version ${citation.version}`));
+      }
+      list.appendChild(item);
+    });
+    details.appendChild(list);
+    return details;
   }
 
   function renderTimeline(message) {
@@ -559,6 +632,22 @@
     item.appendChild(summary);
 
     const body = el("div", "tool-body");
+    if (tool.retrieval && tool.retrieval.backend) {
+      const hits = Number(tool.retrieval.hit_count) || 0;
+      const backend =
+        tool.retrieval.backend === "faiss-fallback"
+          ? "FAISS fallback"
+          : tool.retrieval.backend;
+      body.appendChild(
+        el(
+          "p",
+          "tool-note",
+          `Retrieved ${hits} source${hits === 1 ? "" : "s"} via ${backend}${
+            tool.retrieval.zero_hit ? " (no evidence found)" : ""
+          }.`
+        )
+      );
+    }
     body.appendChild(
       renderPreBlock("Arguments", JSON.stringify(tool.args || {}, null, 2))
     );
@@ -998,7 +1087,13 @@
           break;
         }
         case "tool": {
-          if (payload.tool) upsertById(assistant.tools, payload.tool);
+          if (payload.tool) {
+            upsertById(assistant.tools, payload.tool);
+            assistant.citations = mergeCitations(
+              assistant.citations,
+              payload.tool.citations
+            );
+          }
           if (Array.isArray(payload.timeline)) {
             assistant.timeline = payload.timeline;
           }
@@ -1040,6 +1135,10 @@
         case "final": {
           if (payload.assistant) {
             const finalAssistant = normalizeAssistant(payload.assistant);
+            finalAssistant.citations = mergeCitations(
+              assistant.citations,
+              finalAssistant.citations
+            );
             Object.assign(assistant, finalAssistant);
           }
           if (payload.session_id) {

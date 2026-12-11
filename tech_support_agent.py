@@ -30,6 +30,7 @@ from support_agent.observability import (
     usage_totals,
 )
 from support_agent.prompts import PROMPT_VERSION, SYSTEM_PROMPT
+from support_agent.rag import build_runtime_kb_tool
 from support_agent.state import carry_state
 from support_agent.tools import (
     DEFAULT_SUPPORT_TOOLS,
@@ -103,7 +104,9 @@ vectorstore = FAISS.load_local(
     allow_dangerous_deserialization=True,
 )
 retriever = vectorstore.as_retriever(search_kwargs={"k": 4})
-kb_tool = build_kb_tool(retriever)
+# FAISS remains the default. Set RETRIEVAL_BACKEND=pgvector to opt in; a
+# configured FAISS store remains the safe fallback when pgvector is unavailable.
+kb_tool = build_runtime_kb_tool(vectorstore)
 
 tools = [kb_tool, *DEFAULT_SUPPORT_TOOLS]
 

@@ -4,6 +4,7 @@ import type {
   Correction,
   Evaluation,
   Plan,
+  RetrievalMetadata,
   TimelineEntry,
   ToolCall,
 } from './types'
@@ -74,6 +75,34 @@ export function normalizeTool(value: unknown): ToolCall | null {
   const name = text(tool.tool)
   if (!name) return null
   const args = record(tool.args)
+  const citations = Array.isArray(tool.citations)
+    ? tool.citations
+        .map((citation) => normalizeCitation(citation))
+        .filter((citation): citation is Citation => citation !== null)
+    : []
+  const rawRetrieval = record(tool.retrieval)
+  const retrieval: RetrievalMetadata | undefined = Object.keys(rawRetrieval).length
+    ? {
+        backend: text(rawRetrieval.backend) || undefined,
+        k: number(rawRetrieval.k) || undefined,
+        latency_ms:
+          typeof rawRetrieval.latency_ms === 'number'
+            ? rawRetrieval.latency_ms
+            : undefined,
+        hit_count:
+          typeof rawRetrieval.hit_count === 'number'
+            ? rawRetrieval.hit_count
+            : undefined,
+        zero_hit:
+          typeof rawRetrieval.zero_hit === 'boolean'
+            ? rawRetrieval.zero_hit
+            : undefined,
+        top_score:
+          typeof rawRetrieval.top_score === 'number'
+            ? rawRetrieval.top_score
+            : null,
+      }
+    : undefined
   return {
     id: text(tool.id, `tool-${name}`),
     tool: name,
@@ -85,6 +114,8 @@ export function normalizeTool(value: unknown): ToolCall | null {
     duplicate:
       typeof tool.duplicate === 'boolean' ? tool.duplicate : undefined,
     timestamp: text(tool.timestamp) || undefined,
+    citations: citations.length ? citations : undefined,
+    retrieval,
   }
 }
 
@@ -163,6 +194,21 @@ function normalizeCitation(value: unknown): Citation | null {
     score:
       typeof citation.score === 'number' ? citation.score : undefined,
   }
+}
+
+export function mergeCitations(
+  existing: Citation[] | undefined,
+  incoming: Citation[] | undefined,
+): Citation[] | undefined {
+  if (!incoming?.length) return existing
+  const byKey = new Map<string, Citation>()
+  for (const citation of [...(existing ?? []), ...incoming]) {
+    const key =
+      citation.chunk_id ||
+      `${citation.document_id}|${citation.page ?? ''}|${citation.section ?? ''}`
+    if (!byKey.has(key)) byKey.set(key, citation)
+  }
+  return [...byKey.values()]
 }
 
 export function normalizeAssistant(raw: unknown): Assistant {

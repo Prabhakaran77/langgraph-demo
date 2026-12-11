@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import string
 from datetime import datetime, timezone
+from typing import Any, Sequence
 
 from langchain_core.tools import tool
 
@@ -18,18 +19,23 @@ SIDE_EFFECT_TOOL_NAMES = {
 }
 
 
-def build_kb_tool(retriever):
-    """Build the original knowledge-base retriever tool."""
+def build_kb_tool(
+    retriever: Any,
+    *,
+    k: int = 4,
+    tenant_id: str = "demo",
+    acl_tags: Sequence[str] = ("employee",),
+):
+    """Build the knowledge-base tool around a retriever.
 
-    from langchain_core.tools.retriever import create_retriever_tool
+    The M4 implementation returns content plus a structured citation artifact.
+    Legacy FAISS retrievers are adapted without rebuilding the index.
+    """
 
-    return create_retriever_tool(
-        retriever,
-        name="search_vpn_knowledge_base",
-        description=(
-            "Search Acme Corp's internal VPN user guide for installation steps, "
-            "troubleshooting, and configuration details."
-        ),
+    from .rag.tool import build_kb_tool as _build_rag_kb_tool
+
+    return _build_rag_kb_tool(
+        retriever, k=k, tenant_id=tenant_id, acl_tags=acl_tags
     )
 
 

@@ -25,6 +25,23 @@ function toolState(tool: ToolCall): {
   return { label: 'Recorded', tone: 'neutral' }
 }
 
+function retrievalLabel(tool: ToolCall): string {
+  const retrieval = tool.retrieval
+  if (!retrieval) return ''
+  const hits = retrieval.hit_count ?? 0
+  const backend =
+    retrieval.backend === 'faiss-fallback'
+      ? 'FAISS fallback'
+      : retrieval.backend === 'pgvector'
+        ? 'pgvector'
+        : retrieval.backend === 'faiss'
+          ? 'FAISS'
+          : retrieval.backend || 'Retrieval'
+  return `${backend} · ${hits} source${hits === 1 ? '' : 's'}${
+    retrieval.zero_hit ? ' · no evidence' : ''
+  }`
+}
+
 export default function ToolActivity({ tools }: { tools: ToolCall[] }) {
   const [expanded, setExpanded] = useState(false)
   if (!tools.length) return null
@@ -84,6 +101,12 @@ export default function ToolActivity({ tools }: { tools: ToolCall[] }) {
                   </div>
                   <div className="tool-card__meta">
                     <span>{humanizeTool(tool.tool)}</span>
+                    {retrievalLabel(tool) ? (
+                      <>
+                        <span className="tool-card__sep" aria-hidden="true" />
+                        <span>{retrievalLabel(tool)}</span>
+                      </>
+                    ) : null}
                     {tool.timestamp ? (
                       <>
                         <span className="tool-card__sep" aria-hidden="true" />

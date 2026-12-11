@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { deleteSession, getHealth, openSession, streamChat } from '../api/client'
 import {
   emptyAssistant,
+  mergeCitations,
   normalizeAssistant,
   normalizeTimeline,
   normalizeTool,
@@ -391,6 +392,10 @@ export function useChat(): ChatController {
                             entry.id === tool.id ? tool : entry,
                           )
                         : [...assistant.tools, tool],
+                      citations: mergeCitations(
+                        assistant.citations,
+                        tool.citations,
+                      ),
                       timeline: Array.isArray(data.timeline)
                         ? normalizeTimeline(data.timeline)
                         : assistant.timeline,

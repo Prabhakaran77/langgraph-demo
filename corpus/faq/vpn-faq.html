@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Acme VPN Quick Reference</title>
+  </head>
+  <body>
+    <nav class="site-nav">
+      <a href="/">Home</a>
+      <a href="/help">Help Center</a>
+      <a href="/status">Service Status</a>
+    </nav>
+    <header>
+      <p>Acme Corp internal documentation</p>
+    </header>
+    <main>
+      <h1>VPN Quick Reference</h1>
+      <p>
+        SYNTHETIC DEMO CONTENT. This quick reference is fictional Acme Corp
+        training material and contains no real employee data.
+      </p>
+      <h2>Common errors</h2>
+      <p>
+        Error 691 usually means the username, password, or VPN access state is
+        wrong. Check the username, reset the password through the standard
+        account portal, and try again. If the password works elsewhere, ask IT
+        to check whether the VPN account is inactive.
+      </p>
+      <p>
+        A certificate error means the client profile is missing, expired, or
+        tied to another device. Renew the profile in the Company Portal and
+        reinstall it. Do not copy a certificate from another device.
+      </p>
+      <h2>Reconnect checklist</h2>
+      <ul>
+        <li>Disconnect the client and wait five seconds.</li>
+        <li>Confirm that the Acme gateway is selected.</li>
+        <li>Reconnect and test one internal site.</li>
+        <li>Restart the client if the tunnel is still stale.</li>
+      </ul>
+      <h2>Split tunnel and DNS</h2>
+      <p>
+        Company traffic and internal DNS use the tunnel; public websites use the
+        local connection. If an internal site does not load while public sites
+        work, reconnect to refresh routes and DNS. Report the hostname and exact
+        error if the problem continues.
+      </p>
+      <h2>Escalation</h2>
+      <p>
+        Open a ticket with the device name, operating system, client version,
+        exact error text, and timestamps. Never include passwords, MFA codes,
+        private keys, or passphrases.
+      </p>
+    </main>
+    <footer>
+      <p>Acme Corp IT Support · Internal use only</p>
+    </footer>
+    <script>
+      window.analytics = { track: function () {} };
+    </script>
+  </body>
+</html>

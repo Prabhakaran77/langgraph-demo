@@ -256,7 +256,14 @@ def _tool_detail(record: Dict[str, Any]) -> str:
         return str(record.get("result") or "").removeprefix("ERROR: ")[:240]
     if tool_name == "search_vpn_knowledge_base":
         query = args.get("query") or args.get("input") or ""
-        return f"Query: {query}" if query else "Knowledge base searched"
+        detail = f"Query: {query}" if query else "Knowledge base searched"
+        retrieval = record.get("retrieval") or {}
+        if retrieval:
+            hits = int(retrieval.get("hit_count") or 0)
+            detail += f" · {hits} source{'s' if hits != 1 else ''}"
+            if retrieval.get("zero_hit"):
+                detail += " · no evidence"
+        return detail
     if tool_name in {"check_vpn_user", "provision_vpn_user"}:
         employee = args.get("employee_name") or ""
         return f"Employee: {employee}" if employee else ""
@@ -272,7 +279,7 @@ def _tool_detail(record: Dict[str, Any]) -> str:
 
 def _public_tool(record: Dict[str, Any], index: int) -> Dict[str, Any]:
     tool_name = str(record.get("tool") or "tool")
-    return {
+    payload = {
         "id": f"tool-{index}-{record.get('timestamp') or uuid.uuid4().hex[:8]}",
         "tool": tool_name,
         "label": TOOL_LABELS.get(tool_name, tool_name.replace("_", " ").title()),
@@ -283,6 +290,10 @@ def _public_tool(record: Dict[str, Any], index: int) -> Dict[str, Any]:
         "duplicate": bool(record.get("skipped_duplicate")),
         "timestamp": str(record.get("timestamp") or ""),
     }
+    if tool_name == "search_vpn_knowledge_base":
+        payload["citations"] = _json_safe(record.get("citations") or [])
+        payload["retrieval"] = _json_safe(record.get("retrieval") or {})
+    return payload
 
 
 def _public_evaluation(
@@ -358,6 +369,8 @@ class TurnRecorder:
         self.turn_id = turn_id
         self._counter = 0
         self._evaluating_entry_id: Optional[str] = None
+        self.citations: List[Dict[str, Any]] = []
+        self._citation_keys: set = set()
         self.current_status = ""
         self.assistant: Dict[str, Any] = {
             "id": uuid.uuid4().hex,
@@ -380,6 +393,7 @@ class TurnRecorder:
             "evaluations": [],
             "corrections": [],
             "correction_attempts": 0,
+            "citations": [],
             "demo_mode": demo_mode,
             "created_at": _now_iso(),
             "completed_at": None,
@@ -388,6 +402,21 @@ class TurnRecorder:
     def _next_id(self) -> str:
         self._counter += 1
         return f"tl-{self._counter}"
+
+    def _add_citations(self, citations: List[Dict[str, Any]]) -> None:
+        for citation in citations:
+            if not isinstance(citation, dict):
+                continue
+            chunk_id = str(citation.get("chunk_id") or "")
+            key = chunk_id or (
+                f"{citation.get('document_id')}|{citation.get('page')}|"
+                f"{citation.get('section')}"
+            )
+            if key in self._citation_keys:
+                continue
+            self._citation_keys.add(key)
+            self.citations.append(citation)
+        self.assistant["citations"] = list(self.citations)
 
     def _add_timeline(
         self,
@@ -535,6 +564,7 @@ class TurnRecorder:
                 )
                 public_tool = _public_tool(record, index)
                 self.assistant["tools"].append(public_tool)
+                self._add_citations(public_tool.get("citations") or [])
                 events.append(self._event("tool", tool=public_tool))
 
         elif node == "evaluator":
@@ -686,6 +716,7 @@ class TurnRecorder:
                 "correction_attempts": int(
                     state.get("correction_attempts") or 0
                 ),
+                "citations": list(self.citations),
                 "completed_at": _now_iso(),
             }
         )
