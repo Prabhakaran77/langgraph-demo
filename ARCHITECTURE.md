@@ -1,0 +1,487 @@
+# NEXUS Architecture and Design Decisions
+
+- **Version:** 0.1 (target architecture for review)
+- **Date:** 2026-12-11
+- **Status:** proposed; only the “Current baseline” is implemented
+- **Current code-level reference:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- **Audit:** [`REPOSITORY_AUDIT.md`](REPOSITORY_AUDIT.md)
+
+> This document is the living architecture decision record for NEXUS. It describes the target and the migration path. It does not claim that unimplemented components exist.
+
+---
+
+## 1. Design Principles
+
+1. **Evolve, do not rewrite.** The existing LangGraph agent, tools, tests, and API are the compatibility baseline.
+2. **Modular monolith first.** Clear modules, one deployable backend, until scale or team constraints justify services.
+3. **Introduce technology on demand.** Every new component must solve a measured problem.
+4. **Provider independence.** Chat, embeddings, reranking, vector storage, tracing, and secrets are interfaces.
+5. **Security by construction.** Authentication, authorization, ACL filtering, and tool permissions are not add-ons.
+6. **Evidence-driven.** Retrieval, prompts, frameworks, and models are compared on a shared benchmark.
+7. **Observable by default.** Every request, turn, tool, retrieval, and evaluation is correlatable.
+8. **Human authority over sensitive actions.** Approvals are durable and auditable.
+9. **Graceful degradation.** A failed judge, retriever, or tool produces a safe terminal state, not a silent wrong answer.
+10. **Backward compatibility where practical.** Migrations are phased, reversible, and covered by regression tests.
+
+---
+
+## 2. Current Baseline (Implemented)
+
+```text
+CLI ─┐
+     ├──► LangGraph StateGraph ──► Gemini chat
+Web ─┘         │
+               ├──► FAISS retriever (one PDF, k=4)
+               ├──► SQLite tools (tickets, VPN users)
+               ├──► LLM judge + correction
+               └──► optional LangSmith hooks
+
+FastAPI/SSE adapter ──► in-memory SessionStore
+Vanilla HTML/CSS/JS UI
+```
+
+**Verified properties**
+
+- `support_agent/graph.py::build_agent()` compiles planner → executor → tools → evaluator → correction → finalize.
+- `support_agent/state.py` defines `AgentState` and `carry_state()`; there is no checkpointer.
+- `support_agent/tools.py` exposes five tools; four mutate or read SQLite.
+- `support_agent/web.py` translates graph updates into SSE events with an in-memory session store.
+- Tests: `66 passed, 2 skipped`.
+- No auth, ACL, pgvector, Redis, Neo4j, Docker, or cloud deployment.
+
+**Known constraints**
+
+- single-process state; one Uvicorn worker;
+- one knowledge source; no citation model;
+- no true token streaming;
+- no durable approvals or idempotency across restarts;
+- Gemini-specific wiring;
+- documentation drift in at least one existing file.
+
+---
+
+## 3. Target Context
+
+```text
+Employee / Support Agent / Admin
+              │
+              ▼
+   React + TypeScript SPA
+   (chat, citations, history, approvals, activity)
+              │  HTTPS / SSE
+              ▼
+        FastAPI backend
+   ┌──────────┼───────────────┐
+   │          │               │
+Agent runtime  Retrieval     Admin/Eval API
+   │          │               │
+   ├─ LangGraph graph          ├─ eval runner
+   ├─ tools/MCP               ├─ dataset registry
+   ├─ policy/approvals        └─ reports
+   └─ checkpointer
+              │
+   ┌──────────┼───────────────┬──────────────┐
+   ▼          ▼               ▼              ▼
+Postgres    Redis           Neo4j         Object store
++ pgvector  (cache/queue)   (GraphRAG     (documents,
+                            experiments)   artifacts)
+   │
+   └── model providers: Gemini / Bedrock / Azure OpenAI / Vertex AI
+```
+
+**Not all boxes are introduced at once.** Redis and Neo4j are optional until their milestones prove a need.
+
+---
+
+## 4. Module Boundaries
+
+```text
+backend/
+  api/            HTTP routes, request/response models, SSE, auth middleware
+  agent/          graph, state, routing, prompts, policies, approvals
+  retrieval/      ingestion, chunking, embeddings, index, search, rerank, citations
+  tools/          registry, schemas, permissions, MCP adapter, VPN tools
+  persistence/    repositories, migrations, checkpointer, audit
+  providers/      chat, embedding, rerank, vector store, tracer interfaces + adapters
+  evaluation/     datasets, runners, metrics, judges, reports
+  observability/  logging, metrics, tracing, correlation IDs
+  config/         typed settings, secrets loading, environment validation
+frontend/
+  src/
+    api/          typed client, SSE parser
+    components/   chat, citations, activity, approvals, history
+    state/        session and stream state
+    pages/        chat, history, admin/eval (if approved)
+    styles/       design tokens, responsive layout
+```
+
+**Dependency rule:** `api → agent/retrieval/tools → providers/persistence`. Domain code must not import FastAPI or provider SDKs directly.
+
+---
+
+## 5. Request Flows
+
+### 5.1 Chat turn (streaming)
+
+```text
+POST /api/chat
+  → authenticate
+  → load/create thread
+  → append user message
+  → graph.astream(stream_mode=["updates","messages"])
+  → emit activity/token/citation events
+  → persist turn + checkpoint
+  → final event
+  → client renders answer, citations, status
+```
+
+SSE event envelope (target):
+
+```json
+{
+  "event": "tool | status | token | citation | approval | evaluation | final | error",
+  "data": {
+    "request_id": "req_...",
+    "turn_id": "turn_...",
+    "sequence": 4,
+    "payload": {}
+  }
+}
+```
+
+Rules:
+
+- monotonically increasing `sequence` per stream;
+- no prompts, chain-of-thought, secrets, or raw stack traces;
+- terminal event exactly once (`final` or `error`);
+- reconnect uses `Last-Event-ID` or a replay endpoint;
+- citations reference stable document/chunk IDs.
+
+### 5.2 Sensitive action with approval
+
+```text
+Agent proposes action
+  → policy check (role, tool, arguments, risk)
+  → create approval record (pending)
+  → graph interrupt
+  → SSE approval event
+  → UI approval card
+  → POST /api/approvals/{id}/decision
+  → authorize decision
+  → resume graph from checkpoint
+  → execute idempotently
+  → audit result
+```
+
+Approvals must expire, be single-use, bind to the exact action/arguments, and survive restart.
+
+### 5.3 Document ingestion
+
+```text
+Source connector
+  → parse/clean
+  → metadata + ACL + version
+  → chunk
+  → embed
+  → upsert into pgvector
+  → update manifest
+  → invalidate caches
+  → record lineage
+```
+
+Reindexing must be idempotent by document version/checksum. Retrieval must filter by tenant/ACL **before** ranking or immediately after with a mandatory post-check.
+
+### 5.4 Evaluation run
+
+```text
+Dataset version
+  → isolated runner (model + retrieval snapshot)
+  → capture traces, tool calls, citations
+  → deterministic checks + judge + human labels
+  → metrics + failure taxonomy
+  → compare to baseline
+  → gate release
+```
+
+---
+
+## 6. Data Model (Target)
+
+| Entity | Key fields |
+| --- | --- |
+| `tenant` | id, name, status |
+| `user` | id, tenant_id, email, roles, status |
+| `conversation` | id, tenant_id, user_id, title, created_at, updated_at |
+| `message` | id, conversation_id, role, content, created_at, trace_id |
+| `turn` | id, conversation_id, request_id, status, latency_ms, token counts |
+| `document` | id, tenant_id, source, title, version, checksum, acl_tags, owner |
+| `chunk` | id, document_id, ordinal, content, page/section, embedding, metadata |
+| `citation` | id, message_id, chunk_id, snippet, rank, score |
+| `tool_call` | id, turn_id, tool_name, arguments, result, status, idempotency_key |
+| `approval` | id, turn_id, action, arguments_hash, status, decided_by, expires_at |
+| `ticket` | existing domain fields + tenant/audit fields |
+| `vpn_user` | existing domain fields + tenant/audit fields |
+| `eval_dataset` | id, version, description, checksum |
+| `eval_case` | id, dataset_id, turns, expected tools/answers, tags |
+| `eval_run` | id, dataset_id, commit, model, config, metrics, status |
+| `audit_event` | id, tenant_id, actor, action, resource, timestamp, metadata |
+
+**Database:** PostgreSQL for relational + pgvector. SQLite remains for deterministic unit tests and local fallback until migration parity is proven.
+
+---
+
+## 7. Agent Architecture
+
+### 7.1 Graph nodes
+
+| Node | Responsibility | Deterministic guarantees |
+| --- | --- | --- |
+| Planner | Produce a bounded plan | Schema validation, fallback plan |
+| Executor | Choose tools or draft | Tool allowlist, iteration budget |
+| Tools | Validate and execute | Consent, prerequisites, idempotency |
+| Retrieval | Retrieve, filter, cite | ACL filter, source contract |
+| Evaluator | Judge groundedness/policy | Deterministic blockers override judge |
+| Correction | Repair/replan | Bounded attempts |
+| Approval | Pause for human decision | Durable interrupt, exact-action binding |
+| Finalize | Terminal answer | Explicit status: completed/escalated/unverified/failed |
+
+### 7.2 State
+
+- Short-term: LangGraph checkpoint per `thread_id` (conversation).
+- Durable business state: approvals, consent, idempotency ledger, audit.
+- Long-term memory: only if a support use case requires it; must be user-scoped and deletable.
+- Never store secrets or full prompts containing sensitive data without retention policy.
+
+### 7.3 Stopping conditions
+
+- max executor/tool rounds;
+- max correction attempts;
+- max retrieval loops;
+- wall-clock timeout;
+- token/cost budget;
+- explicit success predicate;
+- policy denial;
+- human denial.
+
+All terminal states are explicit and observable.
+
+---
+
+## 8. Retrieval Architecture
+
+```text
+Query
+  → query analysis (rewrite/decompose/route)
+  → ACL/tenant filters
+  → hybrid candidates (dense + BM25)
+  → fusion
+  → rerank
+  → context selection/compression
+  → citation-bearing context
+  → generator
+  → grounding check
+```
+
+**Citation contract**
+
+```json
+{
+  "document_id": "doc_123",
+  "title": "VPN User Guide",
+  "version": "2026.1",
+  "page": 12,
+  "section": "Troubleshooting",
+  "chunk_id": "chunk_456",
+  "snippet": "...",
+  "score": 0.82
+}
+```
+
+No factual KB claim may be presented without a citation when retrieval is required. Ticket/account claims require a matching tool result.
+
+**Index strategy:** pgvector with HNSW as the default candidate; compare IVFFlat and FAISS during M4. Embedding model/version is stored with each vector; model changes require a reindex.
+
+**GraphRAG/KAG:** optional experiment on a narrow VPN entity graph. Not on the critical path.
+
+---
+
+## 9. Provider Interfaces
+
+```python
+class ChatModel(Protocol):
+    async def invoke(messages, tools=None, response_schema=None) -> ChatResult: ...
+    async def stream(messages, tools=None) -> AsyncIterator[ChatChunk]: ...
+
+class EmbeddingModel(Protocol):
+    async def embed_documents(texts: list[str]) -> list[list[float]]: ...
+    async def embed_query(text: str) -> list[float]: ...
+
+class Reranker(Protocol):
+    async def rerank(query: str, documents: list[str], top_k: int) -> list[RerankResult]: ...
+
+class VectorStore(Protocol):
+    async def upsert(chunks, vectors, metadata) -> None: ...
+    async def search(vector, top_k, filters) -> list[SearchHit]: ...
+
+class Tracer(Protocol):
+    def start_span(name, attributes) -> Span: ...
+```
+
+Adapters: Gemini, OpenAI-compatible, AWS Bedrock, Azure OpenAI, GCP Vertex AI. Contract tests verify normalized errors, streaming, tool calls, and token usage.
+
+---
+
+## 10. API Surface (Target)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/v1/sessions` | Create/restore a conversation |
+| GET | `/api/v1/sessions` | List conversations for the user |
+| GET | `/api/v1/sessions/{id}` | Load messages/citations |
+| DELETE | `/api/v1/sessions/{id}` | Delete conversation |
+| POST | `/api/v1/chat` | Stream a turn |
+| POST | `/api/v1/approvals/{id}/decision` | Approve/deny an action |
+| GET | `/api/v1/approvals/{id}` | Approval status |
+| GET | `/api/v1/health` | Liveness/readiness |
+| GET | `/api/v1/documents` | Admin document inventory |
+| POST | `/api/v1/documents` | Ingest/upload (admin) |
+| POST | `/api/v1/evaluations` | Run an eval (admin) |
+| GET | `/api/v1/evaluations/{id}` | Eval report |
+
+Current `/api/session` and `/api/chat` remain as compatibility aliases until the React client and tests migrate.
+
+---
+
+## 11. Frontend Architecture
+
+- **Stack:** React + TypeScript + Vite + Tailwind CSS.
+- **State:** local stream state + server-backed sessions; no secrets in localStorage.
+- **Streaming:** `fetch` + SSE parser; abort/retry; ordered events; reconnect strategy.
+- **Components:** chat shell, message bubbles, activity timeline, tool cards, citation panel, approval card, history sidebar, error/retry, welcome examples.
+- **Accessibility:** keyboard navigation, ARIA labels, focus management, contrast, reduced motion.
+- **Security:** render markdown safely (sanitize), never inject raw HTML, never expose prompts/tokens, CSP.
+- **Fallback:** current vanilla UI remains at a fallback route until parity.
+
+---
+
+## 12. Security Architecture
+
+| Control | Design |
+| --- | --- |
+| Identity | OIDC/SSO-compatible auth; short-lived sessions |
+| Authorization | Role + tool permissions; object-level checks |
+| Document ACL | Mandatory tenant/ACL filters in every retrieval path |
+| Prompt injection | Treat retrieved text as untrusted; tool allowlist; approvals; output validation |
+| Secrets | Managed secret store; no secrets in images, logs, or frontend |
+| PII | Minimize, redact logs/traces, retention/deletion policy |
+| Tool execution | Schema validation, least privilege, idempotency, audit |
+| Rate limits | Per user/tenant; protect model and tools |
+| Audit | Who/what/when/result for sensitive actions |
+| Supply chain | Pinned dependencies, image scanning, CI checks |
+
+Threat model is completed in M12; this table is the design baseline.
+
+---
+
+## 13. Deployment Architecture
+
+```text
+GitHub Actions
+  → lint + deterministic tests + eval smoke
+  → build backend/frontend images
+  → push to artifact registry
+  → deploy Cloud Run (staging → production)
+  → health/readiness checks
+  → rollback on failure
+
+Cloud Run backend ──► managed Postgres/pgvector
+                   ──► secret manager
+                   ──► model providers
+Cloud Run frontend ──► backend API
+```
+
+Local development uses Docker Compose once M11 introduces it. Before that, the existing `.venv` + local SQLite workflow remains supported.
+
+---
+
+## 14. Architecture Decision Records (Proposed)
+
+### ADR-001 — Keep LangGraph as the orchestration baseline
+
+**Status:** proposed.
+**Context:** Existing graph, tests, streaming, and team familiarity.
+**Decision:** Keep LangGraph unless M2 comparison shows a material advantage elsewhere.
+**Consequences:** Explicit state and checkpoints; some framework lock-in; must abstract providers.
+
+### ADR-002 — Modular monolith before services
+
+**Status:** proposed.
+**Context:** Small team, single domain, early stage.
+**Decision:** One backend deployable with clear modules.
+**Consequences:** Simpler operations; must enforce module boundaries; revisit at load/team thresholds.
+
+### ADR-003 — Postgres + pgvector for RAG
+
+**Status:** proposed.
+**Context:** Need relational metadata, ACLs, and vectors.
+**Decision:** Adopt at M4; keep FAISS fallback during migration.
+**Consequences:** One datastore; index tuning; migration work.
+
+### ADR-004 — Durable checkpointer and approvals at M7
+
+**Status:** proposed.
+**Context:** In-memory sessions lose state and approvals.
+**Decision:** Add LangGraph checkpointer + durable approval/idempotency records.
+**Consequences:** Restart safety; schema/migration work; multi-worker readiness.
+
+### ADR-005 — Redis only when measured
+
+**Status:** proposed.
+**Context:** Cache/queue temptation.
+**Decision:** Defer until M6/M11 evidence.
+**Consequences:** Avoids premature complexity; may add later.
+
+### ADR-006 — Neo4j only for GraphRAG/KAG experiment
+
+**Status:** proposed.
+**Context:** Graph retrieval is optional.
+**Decision:** Isolated experiment; not a core dependency.
+**Consequences:** Contains operational cost; avoids graph lock-in.
+
+### ADR-007 — React/TypeScript replaces vanilla UI after parity
+
+**Status:** proposed.
+**Context:** Enterprise UI requirements.
+**Decision:** Build React client against existing SSE API; keep vanilla fallback.
+**Consequences:** Two UIs temporarily; parity tests; no big-bang rewrite.
+
+---
+
+## 15. Migration Plan
+
+| Phase | Change | Rollback |
+| --- | --- | --- |
+| M0 | Git hygiene, baseline metrics, API snapshot | Revert commit; keys rotated separately |
+| M3 | Typed tools, React shell | Keep vanilla UI; feature flag |
+| M4 | pgvector + citations | FAISS adapter remains default until parity |
+| M7 | Checkpointer + approvals | SQLite/in-memory fallback for local tests |
+| M11 | Docker/Cloud Run/Postgres | Previous image + managed DB snapshot |
+| M12 | Auth/ACL/security | Feature flag; deny-by-default fallback |
+| M13 | Full integration | Tagged release + rollback image |
+
+**Compatibility rule:** current CLI and `/api/session` + `/api/chat` remain until their replacements pass the same tests.
+
+---
+
+## 16. Open Questions
+
+1. Which auth provider/SSO will the demo use?
+2. Is multi-tenancy required for the demo, or only role-based access?
+3. Which cloud region and data-residency constraints apply?
+4. Is Neo4j available/desired for the GraphRAG experiment?
+5. What is the acceptable p95 latency and cost per task?
+6. Which document sources are in scope beyond the VPN PDF?
+7. Is human approval required for ticket updates, or only creation/provisioning?
+8. What retention period applies to conversations and traces?
+
+These are resolved before the relevant milestone, not guessed now.
