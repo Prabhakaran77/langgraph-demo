@@ -1,9 +1,10 @@
 # NEXUS Progress Dashboard
 
 - **Last updated:** 2026-12-12
-- **Current phase:** Phase 0/M3 — agent hardening + React shell (G3 review pending)
-- **Implementation status:** **in progress** (M3 code and UI evidence complete; G0/G1/G2/G3 reviews pending)
-- **Current milestone:** M3 (complete, awaiting G3 review); G0 conditional on owner key rotation, G1/G2 reviews pending
+- **Current phase:** Phase 0/M4 — RAG design (design review pending)
+- **Implementation status:** **in progress** (M3 approved at G3; M4 design drafted; no M4 implementation)
+- **Current milestone:** M4 design review; G1/G2 deferred by owner; G0 key rotation unconfirmed
+- **M4 design:** `docs/M4_RAG_DESIGN.md` (draft for approval; no runtime changes)
 - **Branch:** `latest`
 - **Baseline tests:** `97 passed, 4 skipped`
 - **Frontend checks:** `npm run lint` clean; `npm run build` passed
@@ -22,7 +23,7 @@
 | Concept book | Baseline complete | `CONCEPTS.md` |
 | Target architecture | Draft complete | `ARCHITECTURE.md` |
 | Hands-on guide | Draft complete | `HANDS_ON.md` |
-| Experiment register | Draft complete + E-00 baseline | `EXPERIMENTS.md` |
+| Experiment register | Draft complete + E-00–E-03 results; M4 plan designed | `EXPERIMENTS.md` |
 | Debugging runbooks | Draft complete | `DEBUGGING.md` |
 | Interview bank | Draft complete | `INTERVIEW_QUESTIONS.md` |
 | Git hygiene | Complete | Secrets/venv/caches/db untracked and ignored |
@@ -31,11 +32,12 @@
 | LangSmith verification | Deferred to M9 | No live key/project |
 | API/SSE contract | Complete | `docs/API_CONTRACT.md` |
 | Structured turn telemetry | Complete | `support_agent/observability.py`; `97 passed, 4 skipped` |
-| Framework comparison | Complete (G2 review pending) | E-02; `experiments/frameworks/`; ADR-010 |
+| Framework comparison | Complete (G2 deferred) | E-02; `experiments/frameworks/`; ADR-010 |
 | Typed tool contract | Complete | `support_agent/tool_contract.py`; retry/timeout/error taxonomy tests |
 | Activity event contract | Complete | `support_agent/activity.py`; SSE `activity`; contract tests |
-| React/TypeScript shell | Complete (G3 review pending) | `frontend/`; lint/build clean; E-03 partial browser smoke |
+| React/TypeScript shell | Complete (G3 approved) | `frontend/`; lint/build clean; E-03 partial browser smoke |
 | UI stream/history/error parity | Partial | Stream, history, retry, responsive verified; citations/approvals durable history remain |
+| M4 RAG design | Draft for approval | `docs/M4_RAG_DESIGN.md`; no implementation |
 
 ---
 
@@ -81,10 +83,10 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | Milestone | Status | Gate | Notes |
 | --- | --- | --- | --- |
 | M0 Baseline + hygiene | In progress | G0 | All work done except owner key rotation |
-| M1 Fundamentals | Lab complete | G1 | E-01 recorded; owner practice + G1 review remain |
-| M2 Framework comparison | Complete | G2 | E-02 + ADR-010; 3 frameworks task-runnable, all 7 smoke-tested |
-| M3 Harden agent + React shell | Complete (G3 review pending) | G3 | Typed tool/activity contracts + React shell; E-03 partial |
-| M4 RAG fundamentals + pgvector | Not started | G4 | — |
+| M1 Fundamentals | Lab complete | G1 | E-01 recorded; owner practice + G1 review deferred |
+| M2 Framework comparison | Complete (G2 deferred) | G2 | E-02 + ADR-010; owner deferred evidence review |
+| M3 Harden agent + React shell | Complete (G3 approved) | G3 | Typed tool/activity contracts + React shell; E-03 partial |
+| M4 RAG fundamentals + pgvector | Design review pending | G4 | `docs/M4_RAG_DESIGN.md`; no implementation |
 | M5 Advanced RAG | Not started | G5 | — |
 | M6 Agentic RAG | Not started | G6 | — |
 | M7 MCP + HITL + durable memory | Not started | G7 | — |
@@ -94,7 +96,7 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | M11 Backend + cloud | Not started | G11 | — |
 | M12 Security + readiness | Not started | G12 | — |
 | M13 Integration + benchmark | Not started | GF | — |
-| UI track U1–U3 | U1 complete (G3 review pending) | — | Parallel to M3–M13; U2/U3 remain |
+| UI track U1–U3 | U1 complete (G3 approved) | — | Parallel to M3–M13; U2/U3 remain |
 
 ---
 
@@ -186,7 +188,7 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
   history, new conversation, demo toggle, and 390/1440 layouts.
 - [x] Kept the vanilla `web/` UI unchanged as the fallback.
 - [x] Recorded E-03 partial parity results and limitations.
-- [ ] Owner reviews E-03 and signs G3.
+- [x] Owner approved G3 on 2026-12-12 as recorded.
 - [ ] Full accessibility audit, citations, approval cards, durable history, and
   automatic stream resume remain for U2/U3/M4/M7.
 
@@ -215,7 +217,7 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 - [x] Run E-01 and record honest results.
 - [x] Update concept cards and the graph walkthrough.
 - [ ] Owner works through the M1 interview questions.
-- [ ] Review lab output and sign G1.
+- [ ] Review lab output and sign G1. **Owner deferred G1 on 2026-12-12 pending evidence review.**
 
 ### M2 closeout
 
@@ -223,7 +225,7 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 - [x] Run LangGraph plus two other frameworks against it.
 - [x] Score all seven frameworks and record E-02.
 - [x] Record ADR-010 (stay on LangGraph unless a blocker is proven).
-- [ ] Review the parity evidence and sign G2.
+- [ ] Review the parity evidence and sign G2. **Owner deferred G2 on 2026-12-12 pending evidence review.**
 
 ### M3 closeout
 
@@ -233,7 +235,16 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 - [x] Build and smoke-test the React/TypeScript shell against the frozen API.
 - [x] Preserve the vanilla UI as the fallback.
 - [x] Record E-03 partial parity evidence.
-- [ ] Owner reviews the UI, E-03, and evidence, then signs G3 before M4.
+- [x] Owner approved G3 on 2026-12-12 as recorded.
+
+### M4 design review
+
+- [x] Explain the M4 RAG concepts and constraints.
+- [x] Draft the architecture, data model, citation contract, and failure handling.
+- [x] Draft the E-04/E-05/E-06 experiment plan with a token/cost cap.
+- [ ] Owner reviews and approves `docs/M4_RAG_DESIGN.md`.
+- [ ] Resolve the key-rotation status and corpus/gold-set questions.
+- [ ] Only after approval: implement the M4 sequence in the design document.
 
 ### Remaining documentation polish
 
@@ -260,6 +271,7 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | D-011 | Rotate keys; do not rewrite Git history in M0 | Accepted | ADR-008; avoids uncoordinated force-push |
 | D-012 | Correlation IDs + JSON turn telemetry | Accepted | ADR-009; joins HTTP, trace, eval, and logs |
 | D-013 | Keep LangGraph after M2 comparison | Accepted | ADR-010; highest weighted score and existing graph investment |
+| D-014 | M4 uses 1,536-dim Gemini embeddings with pgvector, FAISS fallback | Proposed | HNSW `vector` limit is 2,000; E-06 must confirm quality; G4 decides default |
 
 ---
 
@@ -278,7 +290,9 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | Cost/latency surprises | Medium | Open | Baseline + budgets |
 | Documentation drift | Medium | Mitigated | M0 reconciliation; doc health table |
 | Framework churn | Medium | Mitigated | E-02 evidence + ADR-010 keep LangGraph |
-| Review-gate backlog (G0–G3) | Medium | Open | Owner reviews E-00–E-03; no M4 work until G3 |
+| Review-gate backlog (G0–G2) | Medium | Open | Owner deferred G1/G2 on 2026-12-12; G3 approved; G0 key rotation unconfirmed |
+| M4 design approval pending | Medium | Open | No implementation until design/experiment plan is approved |
+| Citation correctness | High | Open | M4 citation contract + manual audit; never fabricate sources |
 
 ---
 
@@ -305,9 +319,10 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | `LEARNING_ROADMAP.md` | Approved | After G0 sign-off |
 | `REQUIREMENTS_CHECKLIST.md` | Living | Every milestone |
 | `CONCEPTS.md` | Baseline | After each experiment |
-| `ARCHITECTURE.md` | Draft + ADR-008/009/010; frontend section updated | After M4/M7/M11 decisions |
+| `ARCHITECTURE.md` | Draft + ADR-008/009/010; frontend section updated | After M4 design approval/M7/M11 decisions |
 | `HANDS_ON.md` | Draft + M3 run/smoke instructions | After each lab |
-| `EXPERIMENTS.md` | E-00–E-03 recorded | After every experiment |
+| `EXPERIMENTS.md` | E-00–E-03 recorded; M4 plan designed | After every experiment |
+| `docs/M4_RAG_DESIGN.md` | Draft for owner approval | After design review |
 | `DEBUGGING.md` | Baseline | After every fixed bug |
 | `INTERVIEW_QUESTIONS.md` | Baseline | After each milestone |
 | `PROGRESS.md` | Living | Every session |
@@ -400,6 +415,25 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 - Remaining: G3 review; citations/approvals/durable history/accessibility audit
   are later milestones. G0 key rotation, G1, and G2 reviews are still pending.
 
+### 2026-12-12 — G3 approval + M4 design
+
+- Owner approved G3 as recorded (M3 tool/activity contracts, React opt-in
+  preview, E-03 partial scope).
+- Owner deferred G1 and G2 until the existing evidence is reviewed and validated.
+- Key-rotation status remains unresolved: the owner reply used the placeholder
+  `[Rotated / Not yet]`. Live-provider evidence stays marked unverified until
+  confirmed.
+- Owner approved the M4 constraints: Docker Compose PostgreSQL + pgvector,
+  existing PDF + synthetic Markdown/HTML corpus, existing Gemini embedding
+  configuration with a capped live experiment, dependencies allowed, FAISS
+  fallback retained, secrets only in `.env`.
+- Wrote `docs/M4_RAG_DESIGN.md` (draft) covering ingestion, chunking, embeddings,
+  pgvector schema, retrieval, citations, API/UI changes, security, failure
+  handling, E-04/E-05/E-06, tests, and acceptance.
+- Updated E-04/E-05/E-06 in `EXPERIMENTS.md` as designed-but-not-run.
+- **No M4 implementation started.** No schema, compose service, dependency, or
+  corpus file was added. Work stops for design approval.
+
 ---
 
 ## 11. Approval
@@ -415,10 +449,14 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | M1 lab continuation | Authorized 2026-12-11 (practice remains optional) |
 | M2 start | Authorized 2026-12-11 (“proceed”) |
 | M3 implementation | React shell + agent hardening implemented 2026-12-11 |
-| G2 sign-off | Pending owner review of E-02/ADR-010 |
-| G3 sign-off | Pending owner review of E-03 and M3 evidence |
+| G1 sign-off | **Deferred by owner 2026-12-12 pending evidence review** |
+| G2 sign-off | **Deferred by owner 2026-12-12 pending evidence review** |
+| G3 sign-off | **Approved 2026-12-12 as recorded** |
+| M4 constraints | Approved 2026-12-12 (Compose/pgvector, corpus, embeddings, dependencies, secrets, design-first) |
+| M4 design approval | **Pending owner review of `docs/M4_RAG_DESIGN.md`** |
 
-**Stop point:** M3 code and UI evidence are complete. The work stops at G3
-pending owner review before M4. G0 remains conditionally open until the
-repository owner rotates the exposed keys and re-runs the live checks; G1 and G2
-reviews are also still pending. No secret values are recorded here.
+**Stop point:** M3 is approved at G3. M4 design and experiment plan are ready for
+owner review. No M4 implementation may start until the design is approved. G0
+remains conditionally open until the repository owner rotates the exposed keys
+and re-runs the live checks; G1 and G2 are explicitly deferred. No secret values
+are recorded here.

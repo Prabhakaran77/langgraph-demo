@@ -33,6 +33,7 @@ The implementation roadmap and living evidence live at the repository root:
 - [Learning Roadmap](LEARNING_ROADMAP.md) — topic order, dependencies, and topic-to-feature mapping.
 - [Concepts](CONCEPTS.md) — concept cards answering the 12 required questions.
 - [Target Architecture](ARCHITECTURE.md) — ADRs and the incremental migration path.
+- [M4 RAG Design](docs/M4_RAG_DESIGN.md) — draft design and E-04/E-05/E-06 plan for review.
 - [Hands-On Labs](HANDS_ON.md) — walkthroughs and review checkpoints.
 - [Experiments](EXPERIMENTS.md) — experiment protocol, registry, and results.
 - [Debugging](DEBUGGING.md) — failure taxonomy and runbooks.

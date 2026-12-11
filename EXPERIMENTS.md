@@ -1,8 +1,8 @@
 # NEXUS Experiments Register
 
-- **Version:** 0.3
+- **Version:** 0.4
 - **Date:** 2026-12-12
-- **Status:** E-00 baseline, E-01 prompting, E-02 framework parity, and E-03 partial UI/stream parity recorded; results are added only after a reproducible run
+- **Status:** E-00 baseline, E-01 prompting, E-02 framework parity, and E-03 partial UI/stream parity recorded; E-04–E-06 are designed for M4 but not run. Results are added only after a reproducible run
 - **Rule:** every comparison uses the same dataset, model, hardware, and metrics unless the experiment explicitly studies one of those variables.
 
 ---
@@ -29,7 +29,7 @@
 | ID | Dataset | Purpose | Status |
 | --- | --- | --- | --- |
 | D-00 | Existing 3 regression cases | Baseline smoke | Existing |
-| D-01 | VPN retrieval gold set | Recall/citation quality | Planned M4 |
+| D-01 | VPN retrieval gold set | Recall/citation quality | Designed (`rag-gold-v1`, 30 cases; awaiting M4 approval) |
 | D-02 | Multi-turn support scenarios | Agent/tool/approval quality | Planned M9 |
 | D-03 | Adversarial security set | Injection/ACL/leakage | Planned M12 |
 | D-04 | Framework parity fixture | Framework comparison | Complete (v`m2-v1`, M2) |
@@ -105,9 +105,9 @@
 | E-01 | M1 | How do prompt strategies affect quality/tokens? | zero-shot, few-shot, schema | Complete (small sample) |
 | E-02 | M2 | Which framework fits NEXUS? | 7 frameworks | Complete (3 task-runnable) |
 | E-03 | M3 | Does the React shell preserve API behavior? | vanilla vs React | Partial (event parity, history, errors, mobile) |
-| E-04 | M4 | What is retrieval quality on the VPN corpus? | dense baseline | Planned |
-| E-05 | M4 | Which chunking strategy is best? | fixed, recursive, semantic, sentence-window | Planned |
-| E-06 | M4 | Which embedding model is best? | 2+ models | Planned |
+| E-04 | M4 | What is retrieval quality on the VPN corpus? | FAISS, pgvector exact, HNSW, IVFFlat | Designed (not run) |
+| E-05 | M4 | Which chunking strategy is best? | fixed, recursive, heading-aware, sentence-window, semantic (optional) | Designed (not run) |
+| E-06 | M4 | Which embedding dimension is best? | Gemini 768, 1536, optional 3072 halfvec | Designed (not run) |
 | E-07 | M5 | Does hybrid search beat dense? | dense, BM25, hybrid, RRF | Planned |
 | E-08 | M5 | Does reranking earn its latency? | none, cross-encoder, LLM | Planned |
 | E-09 | M5 | Do rewriting/decomposition improve recall? | original, rewrite, decompose | Planned |
@@ -165,21 +165,34 @@
 
 ### E-04 — Retrieval baseline
 
-**Question:** How well does dense retrieval perform on the VPN gold set?
-**Metrics:** recall@k, MRR, nDCG, citation accuracy.
-**Decision:** baseline for chunking/embedding/hybrid work.
+**Status:** designed for M4; not run. Full plan: `docs/M4_RAG_DESIGN.md` §16.2.
+**Question:** How well does dense retrieval perform on the VPN gold set, and which backend/index should M5 start from?
+**Data:** `m4-corpus-v1`; `rag-gold-v1` (30 cases).
+**Variants:** FAISS rebuilt at 1536 dimensions; pgvector exact; pgvector HNSW; pgvector IVFFlat.
+**Metrics:** recall@1/3/5/10, MRR, nDCG@5, context precision, p50/p95 latency, index size, zero-hit rate, restricted-document leakage (must be 0).
+**Procedure:** ingest recursive chunks at 1536 dimensions; build each index; run the same 30 query vectors; record raw hits.
+**Decision:** choose the default backend/index for M5. Prefer HNSW if recall is within 1–2 points of exact and latency is acceptable.
+**Limitations:** synthetic corpus, 30 cases, one model, one machine; latency is indicative, not a production benchmark.
 
 ### E-05 — Chunking
 
-**Variants:** fixed 512, recursive 800/100, semantic, sentence-window.
-**Metrics:** recall@5, context precision, faithfulness, tokens, latency.
-**Decision:** choose by evidence and document failure cases (e.g., split procedures).
+**Status:** designed for M4; not run. Full plan: `docs/M4_RAG_DESIGN.md` §16.3.
+**Question:** Which chunking strategy preserves VPN procedures and citation quality best?
+**Variants:** fixed 1,200; recursive 1,600/200; heading-aware; sentence-window; semantic optional.
+**Metrics:** recall@5, MRR, context precision, citation accuracy (10 sampled answers), context tokens, ingestion time, split-procedure failures.
+**Procedure:** ingest each strategy into an isolated schema with the same 1536-dimensional model; run the same 30 queries at k=5; no generation except the 10-turn citation audit.
+**Decision:** choose the default strategy for M5; prefer heading-aware when recall ties and procedure structure is better.
+**Limitations:** character-based sizes, synthetic content, optional semantic variant, small manual citation audit.
 
 ### E-06 — Embeddings
 
-**Variants:** at least two embedding models on the same chunks/gold set.
-**Metrics:** recall@5, MRR, latency, storage, cost.
-**Decision:** consider domain fit, dimension, multilingual needs, and reindex cost.
+**Status:** designed for M4; not run. Full plan: `docs/M4_RAG_DESIGN.md` §16.4.
+**Question:** Does 1536-dimensional MRL preserve retrieval quality versus 768, and is 3072 worth the index complexity?
+**Variants:** `gemini-embedding-2` at 768, 1536, and optional 3072 with `halfvec`.
+**Metrics:** recall@5, MRR, storage bytes per chunk and index, query latency, embedding cost.
+**Procedure:** same recursive chunks and gold set; re-embed each dimension; compare; no answer generation.
+**Decision:** confirm 1536 unless 768 is within the agreed tolerance and materially cheaper; document if 3072 is not run.
+**Limitations:** one model, synthetic corpus, MRL dimensions are not independent models.
 
 ### E-07 — Hybrid search
 

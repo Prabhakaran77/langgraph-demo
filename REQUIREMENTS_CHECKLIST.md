@@ -3,7 +3,7 @@
 - **Version:** 1.0 (review draft)
 - **Date:** 2026-12-11
 - **Scope:** every requirement in the NEXUS specification, from governance through final benchmarking
-- **Implementation status:** **in progress** — M3 agent hardening and React shell implemented 2026-12-11; G3 review pending
+- **Implementation status:** **in progress** — M3 approved at G3 on 2026-12-12; M4 design drafted for approval; no M4 implementation
 - **Source of truth:** the original NEXUS brief plus verified repository evidence in `REPOSITORY_AUDIT.md`
 
 ## How to use this checklist
@@ -228,7 +228,7 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [x] | M1-07 | Compare zero-shot, few-shot, and structured prompting. | Missing | M1 | E-01: zero-shot 4/5, few-shot 5/5, schema 5/5 |
 | [x] | M1-08 | Explain why the existing agent is not just a chatbot. | Partial | M1 | `HANDS_ON.md` M1 walkthrough + `CONCEPTS.md` A5 |
 | [ ] | M1-09 | Answer M1 interview questions. | Missing | M1 | Questions ready in `INTERVIEW_QUESTIONS.md`; owner practice pending |
-| [ ] | M1-10 | Pass G1 review. | Missing | G1 | M1 lab + E-01 complete; owner review and practice still pending |
+| [ ] | M1-10 | Pass G1 review. | Missing | G1 | M1 lab + E-01 complete; **owner deferred G1 on 2026-12-12 pending evidence review** |
 
 ### M2 — Agent Architecture and Framework Comparison
 
@@ -241,7 +241,7 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [x] | M2-05 | Measure setup effort, lines of code, latency, and failure modes. | Missing | M2 | E-02: runtime, LOC, install footprint, failure notes |
 | [x] | M2-06 | Document strengths, limitations, and fit for NEXUS. | Missing | M2 | Strengths/limitations in E-02 and framework README |
 | [x] | M2-07 | Do not replace LangGraph without an approved ADR. | Existing | M2 | ADR-010 keeps LangGraph; rewrite requires a new ADR |
-| [ ] | M2-08 | Pass G2 review. | Missing | G2 | E-02 + ADR-010 ready; owner G2 review pending |
+| [ ] | M2-08 | Pass G2 review. | Missing | G2 | E-02 + ADR-010 ready; **owner deferred G2 on 2026-12-12 pending evidence review** |
 
 ### M3 — First Working Tool-Using Agent (Baseline Consolidation)
 
@@ -255,9 +255,11 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [x] | M3-06 | Keep the CLI working. | Existing | M3 | `printf 'quit\n' \| python main.py` → exit 0 |
 | [x] | M3-07 | Add a React/TS shell that talks to the existing API. | Existing | M3 | `frontend/`; lint + build pass; E-03 live turn and retry smoke |
 | [x] | M3-08 | Preserve the vanilla UI as fallback. | Existing | M3 | `web/` unchanged; `python web_app.py` remains the default UI |
-| [ ] | M3-09 | Pass G3 review. | Missing | G3 | E-03 + M3 evidence ready; owner G3 review pending before M4 |
+| [x] | M3-09 | Pass G3 review. | Existing | G3 | **G3 approved by owner 2026-12-12**; E-03 partial scope accepted |
 
 ### M4 — RAG Fundamentals and Document Ingestion
+
+> **Design draft:** [`docs/M4_RAG_DESIGN.md`](docs/M4_RAG_DESIGN.md) — awaiting owner approval. No M4 implementation, schema, compose service, dependency, or corpus file has been added.
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |

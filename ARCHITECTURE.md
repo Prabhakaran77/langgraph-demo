@@ -440,7 +440,7 @@ Local development uses Docker Compose once M11 introduces it. Before that, the e
 
 ### ADR-003 — Postgres + pgvector for RAG
 
-**Status:** proposed.
+**Status:** proposed (M4 design drafted in `docs/M4_RAG_DESIGN.md`; acceptance at G4).
 **Context:** Need relational metadata, ACLs, and vectors.
 **Decision:** Adopt at M4; keep FAISS fallback during migration.
 **Consequences:** One datastore; index tuning; migration work.

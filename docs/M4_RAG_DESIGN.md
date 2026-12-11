@@ -1,0 +1,785 @@
+# NEXUS M4 — RAG Fundamentals and Document Ingestion
+
+- **Status:** Draft for owner approval. **No M4 runtime code, database schema, Docker service, corpus file, or dependency has been added.**
+- **Date:** 2026-12-12
+- **Branch:** `latest`
+- **Baseline:** M3 commit `bbb87dcd`; `97 passed, 4 skipped`; React client is an opt-in preview; retrieval is one PDF in FAISS with 59 vectors at 3072 dimensions.
+- **Gate state:** G3 approved 2026-12-12. G1/G2 deferred by the owner pending evidence review. G0 key rotation is still unconfirmed.
+- **Decision rule:** implementation starts only after this design and the experiment plan are reviewed and approved.
+
+---
+
+## 1. Goal
+
+Replace the single-PDF FAISS demo with a multi-source, versioned, cited RAG pipeline backed by PostgreSQL + pgvector, while preserving the existing agent, tools, CLI, API, and FAISS fallback.
+
+The milestone must answer four questions with evidence:
+
+1. Can NEXUS ingest PDF, Markdown, and HTML sources with stable metadata and versioning?
+2. Which chunking strategy gives the best retrieval quality for VPN support content?
+3. Does pgvector with a 1536-dimensional Gemini embedding provide a viable production path while FAISS remains a fallback?
+4. Can every knowledge-base answer carry source, location, and chunk provenance without exposing internals?
+
+## 2. Non-goals for M4
+
+These are deliberately deferred:
+
+- hybrid/BM25 search, reranking, query rewriting, query decomposition, auto-merging, compression, GraphRAG/KAG, and agentic retrieval loops — M5/M6;
+- durable conversations, messages, citations, approvals, and checkpointer — M7;
+- authentication, user administration, tenant onboarding, and an ACL admin UI — M12;
+- document upload UI and admin API — later;
+- token-level streaming;
+- replacing LangGraph;
+- production cloud deployment, backups, and disaster recovery;
+- real Acme documents. All new corpus content is clearly labelled synthetic demo content.
+
+## 3. Concept primer
+
+### 3.1 What RAG is
+
+Retrieval-augmented generation separates two jobs:
+
+1. **Retrieval:** find the most relevant evidence for the current question.
+2. **Generation:** answer using that evidence, with citations back to it.
+
+This is different from fine-tuning. Fine-tuning changes model behaviour; RAG supplies fresh, private, inspectable knowledge at request time. It is also different from putting every document in the prompt: retrieval selects a small, relevant context window and gives the user provenance.
+
+The pipeline is only as good as its weakest stage:
+
+```text
+Sources
+  → parse
+  → clean
+  → section
+  → chunk
+  → embed
+  → index
+  → retrieve top-k
+  → filter by tenant/ACL
+  → build context + citations
+  → generate
+  → verify grounding
+```
+
+### 3.2 Why citations are a contract
+
+A citation is not decoration. It is a pointer to evidence:
+
+```json
+{
+  "document_id": "doc-vpn-windows",
+  "title": "VPN Client Setup — Windows",
+  "version": "1.0",
+  "page": 3,
+  "section": "Installing the client",
+  "chunk_id": "chk_...",
+  "snippet": "Run the installer as an administrator...",
+  "score": 0.82
+}
+```
+
+Citations must come from retained chunks, not from model invention. If retrieval returns no evidence, the agent must say so instead of inventing a source. The existing evaluator already checks grounding; M4 adds citation coverage to the evidence contract.
+
+### 3.3 Why PostgreSQL + pgvector
+
+The target design needs relational metadata (documents, versions, owners, ACL tags, ingestion runs) and vector search in one place. pgvector provides:
+
+- transactional ingestion and version switching;
+- SQL filters for tenant/ACL before ranking;
+- HNSW and IVFFlat indexes;
+- joins from chunks back to document metadata for citations.
+
+FAISS stays as the proven fallback until pgvector parity is demonstrated.
+
+### 3.4 Why 1536 dimensions
+
+`gemini-embedding-2` outputs 3072 dimensions by default and supports Matryoshka output sizes of 768, 1536, and 3072. pgvector's HNSW index supports `vector` up to 2,000 dimensions; 3072 would require `halfvec`, a different index expression, or dimensionality reduction.
+
+For M4 the production candidate is therefore:
+
+- **model:** `gemini-embedding-2`
+- **dimension:** 1536
+- **index:** pgvector HNSW with cosine distance
+- **fallback:** existing 3072-dimensional FAISS index, unchanged
+
+E-06 tests whether 1536 preserves enough retrieval quality versus 768 (and optionally 3072 with `halfvec`).
+
+## 4. Design principles
+
+1. **Preserve working behaviour.** The default runtime retrieval backend remains FAISS until G4 approves a switch.
+2. **Evidence first.** No knowledge-base claim without retrieved evidence when retrieval is required.
+3. **Stable provenance.** Document, version, and chunk identifiers are deterministic and survive re-ingestion.
+4. **Idempotent ingestion.** Re-running an unchanged manifest is a no-op; changed content creates a new version.
+5. **Filter before rank.** Tenant and ACL filters are applied in SQL before top-k selection.
+6. **Fail closed.** A retrieval or embedding failure produces a safe tool error, not an unsupported answer or fabricated citation.
+7. **Measure before tuning.** The gold set and E-04/E-05/E-06 decide chunking, dimension, and index choices.
+8. **No secrets or raw internals.** Keys stay in `.env`; prompts, chain-of-thought, and raw document dumps never reach the UI or logs.
+
+## 5. Corpus and manifest
+
+### 5.1 Proposed corpus layout
+
+```text
+corpus/
+  manifest.yaml
+  runbooks/
+    vpn-windows-setup.md
+    vpn-macos-setup.md
+    vpn-linux-setup.md
+  faq/
+    vpn-faq.md
+    vpn-faq.html
+  policies/
+    vpn-access-policy.md
+  tickets/
+    resolution-notes.md
+  restricted/
+    vpn-admin-runbook.md
+vpn_user_guide.pdf          # existing source, referenced by the manifest
+```
+
+This gives at least three source types: PDF, Markdown, and HTML. The restricted runbook exists to test ACL filtering; it is not visible to the default `employee` principal.
+
+### 5.2 Manifest contract
+
+```yaml
+version: m4-corpus-v1
+defaults:
+  tenant_id: demo
+  acl_tags: [employee]
+  owner: IT Support
+  language: en
+documents:
+  - id: doc-vpn-windows
+    title: VPN Client Setup — Windows
+    source: corpus/runbooks/vpn-windows-setup.md
+    type: markdown
+    version: "1.0"
+    owner: IT Support
+    acl_tags: [employee]
+    tags: [setup, windows]
+    synthetic: true
+  - id: doc-vpn-user-guide
+    title: VPN Client 6.8+ for Windows User Guide
+    source: vpn_user_guide.pdf
+    type: pdf
+    version: "2020.10"
+    owner: IT Support
+    acl_tags: [employee]
+    tags: [setup, troubleshooting, windows]
+    synthetic: false
+```
+
+Manifest rules:
+
+- IDs are stable, lowercase, and unique.
+- Versions are strings; `1.0`, `1.1`, and `2020.10` are valid.
+- Paths must resolve inside the repository; symlinks escaping the root are rejected.
+- Extensions are limited to `.pdf`, `.md`, `.markdown`, and `.html`.
+- Each file is limited to 10 MB; the corpus is limited to 100 documents and 10,000 chunks.
+- Checksums are computed at ingestion, not trusted from the manifest.
+- Synthetic documents start with a visible `SYNTHETIC DEMO CONTENT` notice and contain no real employee data.
+
+### 5.3 Synthetic content plan
+
+| File | Purpose | Retrieval value |
+| --- | --- | --- |
+| `vpn-windows-setup.md` | Windows install, MFA, split tunnel | Setup questions, paraphrases |
+| `vpn-macos-setup.md` | macOS install, keychain, reconnects | Platform comparison |
+| `vpn-linux-setup.md` | CLI install, certificates | Headless/developer cases |
+| `vpn-faq.md` | Short answers, common errors | High-precision FAQ hits |
+| `vpn-faq.html` | Same domain, HTML structure | HTML parser and boilerplate removal |
+| `vpn-access-policy.md` | Eligibility, approval, retention | Policy questions, citations |
+| `resolution-notes.md` | Synthetic ticket outcomes | Troubleshooting and escalation |
+| `vpn-admin-runbook.md` | Restricted admin actions | ACL leak test only |
+
+Content must be consistent with the existing VPN guide and must not promise actions the tools cannot perform. Where documents conflict, the answer should cite both and explain the conflict rather than silently choosing one.
+
+### 5.4 Gold set
+
+- **File:** `experiments/rag/gold_set_v1.json`
+- **Size:** 30 cases.
+- **Coverage:** at least four positive cases per document family, plus paraphrased, multi-hop, negative, and restricted cases.
+- **Labels:** document ID + section, plus page range for the PDF. Labels stay stable when chunking changes; this avoids re-labelling every chunking strategy.
+- **Negative cases:** questions with no relevant internal document. They measure zero-hit behaviour and false-positive retrieval.
+- **Restricted case:** a question answerable only by the admin runbook. The default `employee` principal must retrieve zero restricted chunks.
+- **Freeze:** `rag-gold-v1`; changes require a new version. The owner reviews labels before the freeze.
+
+Example case:
+
+```json
+{
+  "id": "q-007",
+  "question": "The VPN client keeps disconnecting after my laptop wakes up. What should I check?",
+  "expected": [
+    {"document_id": "doc-vpn-windows", "section": "Troubleshooting"},
+    {"document_id": "doc-vpn-faq", "section": "Reconnects"}
+  ],
+  "tags": ["troubleshooting", "windows", "paraphrase"]
+}
+```
+
+## 6. Ingestion pipeline
+
+### 6.1 Stages
+
+1. **Validate manifest:** IDs, paths, extensions, sizes, ACL tags, duplicate versions.
+2. **Load:** PDF via `pypdf` with page numbers; Markdown via text + heading parser; HTML via `beautifulsoup4` with boilerplate removal.
+3. **Clean:** normalize Unicode/whitespace, remove repeated headers/footers and navigation, preserve lists, code blocks, and tables as text. Do not stem or strip stopwords; embeddings handle semantics.
+4. **Sectionize:** build a heading path and page range. Every chunk inherits a human-readable `section` and a `page` where available.
+5. **Chunk:** run the selected strategy and produce deterministic chunks with ordinal, content, page, section, and metadata.
+6. **Embed:** batch calls, bounded retry/timeout, cache by content hash + model + dimension + task prefix.
+7. **Persist:** one transaction per document version. Insert the document if new, insert the version and chunks, mark the previous version `superseded`, and leave it queryable for old citations. On failure, roll back and keep the previous active version.
+8. **Verify:** row counts, embedding dimensions, unique IDs, no null vectors, sample retrieval.
+9. **Report:** write a JSON ingestion report with counts, token usage, duration, model, dimension, strategy, and errors.
+
+### 6.2 Idempotency and versioning
+
+The ingestion key is:
+
+```text
+document_id + version + checksum + chunking_strategy + embedding_model + embedding_dim
+```
+
+- Same key → no-op.
+- New checksum with the same version → rejected; the manifest must bump the version.
+- New version → insert new rows, mark old rows `superseded`, keep old chunks for citation integrity.
+- Failed ingestion → no active-version change.
+
+### 6.3 CLI shape
+
+```bash
+python ingest_corpus.py --manifest corpus/manifest.yaml --strategy recursive --backend pgvector
+python ingest_corpus.py --manifest corpus/manifest.yaml --strategy recursive --dry-run
+python ingest_corpus.py --stats
+```
+
+`build_knowledge_base.py` remains the FAISS fallback builder. M4 does not rewrite it; the new pipeline adds a second path.
+
+### 6.4 Document and chunk IDs
+
+- Document: `doc-vpn-windows`
+- Version: `doc-vpn-windows@1.0`
+- Chunk: `chk_` + first 16 hex characters of `sha256(version_id + strategy + ordinal + content)`.
+
+Deterministic IDs make citations stable for a given version/strategy and simplify deduplication in tests.
+
+## 7. Chunking strategies
+
+| ID | Strategy | Parameters | Purpose |
+| --- | --- | --- | --- |
+| C-FIX | Fixed size | 1,200 characters, no overlap | Control |
+| C-REC | Recursive | 1,600 characters, 200 overlap; paragraph → line → sentence separators | Default candidate |
+| C-HEAD | Heading-aware | Split at headings, merge small sections, max 1,800 characters | Preserve procedure structure |
+| C-SENT | Sentence-window | Index 3-sentence groups; retrieve a ±1 sentence window | Precision plus context |
+| C-SEM | Semantic (optional) | Sentence embeddings, break at low similarity, max 1,800 characters | Stretch experiment |
+
+Notes:
+
+- Character lengths keep the experiment deterministic. Reports include estimated tokens (`characters / 4`) and actual provider usage.
+- The existing FAISS splitter remains at 1,000/200 until parity is proven.
+- Sentence-window retrieval expansion is implemented only if it does not destabilize the tool contract; otherwise the index unit is compared and expansion moves to M5.
+- Heading-aware is not labelled semantic. If true semantic chunking is not run because of budget or complexity, the report says so explicitly.
+
+## 8. Embeddings
+
+### 8.1 Model and configuration
+
+- Model: `gemini-embedding-2`.
+- Dimensions: 1,536 for the production candidate.
+- Normalization: `gemini-embedding-2` auto-normalizes non-3072 outputs; cosine distance is appropriate.
+- Adapter: first test the existing OpenAI-compatible `OpenAIEmbeddings` with `dimensions=1536` in a single preflight call. If it does not honour the parameter, switch to the native `langchain-google-genai` embedding adapter with `output_dimensionality=1536`. This is an adapter change, not a provider change.
+- Store `embedding_model`, `embedding_dim`, and optional task prefix on every document version and chunk.
+
+### 8.2 Reliability and cost
+
+- Batch size 32–64; timeout 30 seconds; two retries with jitter; fail closed.
+- Cache embeddings by `sha256(content + model + dimensions + task)`.
+- Hard cap for M4 experiments: **300,000 embedding tokens** and **10 answer-generation turns** for citation audit.
+- Abort an experiment if provider errors exceed 10% or the cap is reached. Record partial results as failed, not as evidence.
+- Never log document content or API keys. Log hashes, counts, and latency.
+
+### 8.3 E-06 dimensions
+
+E-06 compares:
+
+- 768 dimensions;
+- 1,536 dimensions;
+- optional 3,072 with `halfvec` only if the first two are inconclusive and budget remains.
+
+The expected default is 1,536. A smaller dimension is only adopted if recall and citation quality stay within the agreed tolerance and storage/latency improve materially.
+
+## 9. PostgreSQL + pgvector
+
+### 9.1 Docker Compose
+
+Proposed service:
+
+```yaml
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  pgdata:
+```
+
+The image tag is pinned. Credentials come from `.env`; `.env.example` gets placeholders only. The database is bound to localhost.
+
+### 9.2 Schema
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE documents (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL DEFAULT 'demo',
+  source text NOT NULL,
+  title text NOT NULL,
+  owner text,
+  acl_tags text[] NOT NULL DEFAULT '{}',
+  metadata jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE document_versions (
+  id text PRIMARY KEY,
+  document_id text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  version text NOT NULL,
+  checksum text NOT NULL,
+  source_type text NOT NULL,
+  chunking_strategy text NOT NULL,
+  embedding_model text NOT NULL,
+  embedding_dim integer NOT NULL,
+  status text NOT NULL DEFAULT 'active',
+  ingested_at timestamptz NOT NULL DEFAULT now(),
+  metadata jsonb NOT NULL DEFAULT '{}',
+  UNIQUE (document_id, version, chunking_strategy, embedding_model, embedding_dim)
+);
+
+CREATE TABLE chunks (
+  id text PRIMARY KEY,
+  document_version_id text NOT NULL REFERENCES document_versions(id) ON DELETE CASCADE,
+  ordinal integer NOT NULL,
+  content text NOT NULL,
+  token_estimate integer,
+  page integer,
+  section text,
+  metadata jsonb NOT NULL DEFAULT '{}',
+  embedding vector(1536) NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE embedding_cache (
+  content_hash text NOT NULL,
+  model text NOT NULL,
+  dimensions integer NOT NULL,
+  task text NOT NULL DEFAULT '',
+  embedding vector(1536) NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (content_hash, model, dimensions, task)
+);
+
+CREATE TABLE ingestion_runs (
+  id text PRIMARY KEY,
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz,
+  status text NOT NULL,
+  chunking_strategy text NOT NULL,
+  embedding_model text NOT NULL,
+  embedding_dim integer NOT NULL,
+  document_count integer NOT NULL DEFAULT 0,
+  chunk_count integer NOT NULL DEFAULT 0,
+  embedding_tokens integer NOT NULL DEFAULT 0,
+  errors jsonb NOT NULL DEFAULT '[]',
+  git_commit text
+);
+```
+
+Indexes:
+
+```sql
+CREATE INDEX documents_tenant_idx ON documents (tenant_id);
+CREATE INDEX documents_acl_idx ON documents USING gin (acl_tags);
+CREATE INDEX versions_document_idx ON document_versions (document_id, status);
+CREATE INDEX chunks_version_idx ON chunks (document_version_id, ordinal);
+CREATE INDEX chunks_embedding_idx ON chunks
+  USING hnsw (embedding vector_cosine_ops)
+  WITH (m = 16, ef_construction = 64);
+```
+
+Notes:
+
+- Production schema uses `vector(1536)`.
+- E-05 variants that use 1536 dimensions can share the table with a different `chunking_strategy`, but experiment runs use an isolated schema to avoid contaminating production retrieval.
+- E-06 variants with 768 or 3072 dimensions use isolated schemas/tables with matching vector dimensions. The migration runner takes a schema name and dimension.
+- IVFFlat is created only after data exists, with `lists = max(1, round(sqrt(rows)))`; E-04 measures it and then drops it.
+- No citation table in M4. Citations are derived from chunks at query time and returned in the API. Durable citation rows arrive with durable messages in M7.
+
+### 9.3 Migrations
+
+M4 uses plain SQL migrations plus a small runner and a `schema_migrations` table. Alembic is deferred until schema churn justifies it. The app refuses to start if the expected schema version is missing or unsupported.
+
+### 9.4 Connection and test strategy
+
+- Python driver: `psycopg[binary,pool]` plus the `pgvector` adapter.
+- `DATABASE_URL` in `.env`.
+- Integration tests use a dedicated test database/schema and skip when `TEST_DATABASE_URL` is absent.
+- Unit tests use fake retrievers and deterministic vectors; no network or Postgres required.
+- The existing SQLite domain database remains for tickets and VPN users in M4. A future milestone may consolidate, but M4 does not migrate business tables.
+
+## 10. Retrieval and citations
+
+### 10.1 Retriever contract
+
+```python
+class Retriever(Protocol):
+    def search(
+        self,
+        query: str,
+        *,
+        k: int = 4,
+        tenant_id: str = "demo",
+        acl_tags: Sequence[str] = ("employee",),
+    ) -> list[RetrievalHit]: ...
+```
+
+`RetrievalHit` fields:
+
+```json
+{
+  "chunk_id": "chk_...",
+  "document_id": "doc-vpn-windows",
+  "title": "VPN Client Setup — Windows",
+  "version": "1.0",
+  "page": 3,
+  "section": "Installing the client",
+  "content": "...",
+  "score": 0.82,
+  "rank": 1,
+  "metadata": {}
+}
+```
+
+### 10.2 Backends
+
+- **FAISS:** wraps the existing index. The legacy metadata has `title`, `source`, `page`, and `page_label`; the adapter synthesizes `doc-vpn-user-guide` and deterministic `chk_legacy_...` IDs. It returns citations with title, page, snippet, and score.
+- **pgvector:** embeds the query with the configured model/dimension, runs a parameterized SQL query with tenant/ACL filters, orders by cosine distance, and maps the top-k rows to hits.
+- **Factory:** `RETRIEVAL_BACKEND=faiss|pgvector`. Default remains `faiss` until G4. `RETRIEVAL_K` remains 4 until E-04 decides; the experiment evaluates 1, 3, 5, and 10.
+- **Fallback:** if `RETRIEVAL_FALLBACK_ENABLED=true` and pgvector fails, the factory may use FAISS and mark the result `backend=faiss-fallback`. The tool result and telemetry record the fallback; the UI does not pretend it was the primary backend.
+
+### 10.3 Query
+
+```sql
+SELECT
+  c.id,
+  c.content,
+  c.page,
+  c.section,
+  c.metadata,
+  d.id AS document_id,
+  d.title,
+  dv.version,
+  1 - (c.embedding <=> %(query_vector)s) AS score
+FROM chunks c
+JOIN document_versions dv ON dv.id = c.document_version_id
+JOIN documents d ON d.id = dv.document_id
+WHERE dv.status = 'active'
+  AND dv.chunking_strategy = %(strategy)s
+  AND dv.embedding_model = %(model)s
+  AND dv.embedding_dim = %(dim)s
+  AND d.tenant_id = %(tenant_id)s
+  AND d.acl_tags && %(principal_tags)s
+ORDER BY c.embedding <=> %(query_vector)s
+LIMIT %(k)s;
+```
+
+Filters are parameterized. `k` is clamped to 1–20.
+
+### 10.4 KB tool and artifact flow
+
+The tool name remains `search_vpn_knowledge_base`; planner and executor prompts keep their current contract. The implementation changes the tool's return shape:
+
+- **content:** readable context with source markers (`[S1]`, `[S2]`) and labels, for the LLM.
+- **artifact:** structured citations, query, backend, k, latency, and hit count.
+
+The tools node extracts the artifact, adds `citations` and `retrieval` metadata to the tool result and `retrieved_context`, and keeps the readable content in the `ToolMessage`. If LangChain's `content_and_artifact` response format is awkward with the existing manual invocation path, a small typed wrapper is used; the external tool contract does not change.
+
+The evaluator receives the retrieved content plus citation metadata so it can check grounding. Only citation IDs and snippets reach the API; full document content does not.
+
+### 10.5 No-evidence behaviour
+
+If retrieval returns zero hits:
+
+- the tool result says `No relevant internal documentation was found.`;
+- the artifact has an empty `citations` array;
+- the agent must not assert knowledge-base facts;
+- the evaluator's grounding check applies;
+- the UI shows a zero-hit tool state, not a fabricated source panel.
+
+### 10.6 Answer markers
+
+M4 treats inline source markers as a soft requirement. The prompt asks for `[S1]`-style markers on knowledge-base claims. The API always returns the retrieved source list, so the user can inspect provenance even if the model omits a marker. Marker-to-card accuracy is sampled in the citation audit; strict inline enforcement is M5/M6 work.
+
+## 11. API changes (planned, additive)
+
+Contract version 1.2 will add:
+
+- `final.assistant.citations: Citation[]`;
+- `tool.citations: Citation[]` on retrieval tool events;
+- `tool.retrieval: {backend, k, latency_ms, hit_count, zero_hit}`;
+- empty arrays rather than missing fields for non-retrieval turns.
+
+Citation schema matches the existing React type:
+
+```json
+{
+  "document_id": "doc-vpn-windows",
+  "title": "VPN Client Setup — Windows",
+  "version": "1.0",
+  "page": 3,
+  "section": "Installing the client",
+  "chunk_id": "chk_...",
+  "snippet": "...",
+  "score": 0.82
+}
+```
+
+The change is additive. The vanilla UI and older clients ignore unknown fields. No prompts, raw chunks, tenant IDs, ACL tags, or internal scores beyond the citation score are exposed.
+
+## 12. UI changes
+
+### 12.1 React client
+
+- `useChat` captures citations from the retrieval `tool` event and the final assistant payload.
+- `ChatMessage` renders the existing `CitationList` when citations exist.
+- Citation cards show title, section, page, version, snippet, and score. They are keyboard-focusable and use text nodes, not raw HTML.
+- The retrieval tool card shows backend, hit count, and zero-hit state in friendly language; no raw SQL or logs.
+- Mobile: cards stack; snippets wrap; no horizontal overflow.
+- Loading: the existing “Searching Knowledge Base” activity remains.
+
+### 12.2 Vanilla fallback
+
+The vanilla UI gets a minimal sources block when `assistant.citations` is present. It is intentionally simpler than React but preserves citation visibility while React remains opt-in.
+
+### 12.3 Citation UX scope
+
+M4 uses snippet cards. A document viewer, page anchors, and download links are deferred. The citation already carries enough metadata to add a viewer later without a contract change.
+
+## 13. Security and privacy
+
+- **Secrets:** database and Gemini credentials live in `.env`; `.env.example` has placeholders; compose reads environment variables; nothing is committed.
+- **SQL injection:** all filters, k, and identifiers that can vary are parameterized; no string interpolation.
+- **Path traversal:** manifest paths resolve under the repository root; extension allowlist; size and count limits.
+- **ACL:** tenant and ACL filters run before ranking. The default principal is `demo`/`employee`. A restricted admin document tests that `employee` cannot retrieve it. This is not full authentication; it is defense-in-depth until M12.
+- **Prompt injection:** retrieved text is untrusted. The system prompt delimits context and instructs the model to ignore instructions inside documents. Tools remain explicit; retrieved text cannot invoke them. The evaluator checks grounding.
+- **PII:** synthetic corpus only; no real employee data. Existing demo employee names remain in the SQLite domain database.
+- **HTML:** parsed to text; retrieved HTML is never rendered raw.
+- **Citation spoofing:** citations are built from database rows, not model output. A model-invented chunk ID cannot create a UI source card.
+- **DoS:** query length limit, k clamp, embedding timeout, and a per-turn retrieval-call cap.
+- **Retention:** document versions are retained; old versions are `superseded`, not deleted. Conversation data remains in memory until M7.
+
+## 14. Failure handling
+
+| Failure | Behaviour |
+| --- | --- |
+| Postgres unavailable | Tool error; optional FAISS fallback if enabled and healthy; otherwise no citations and an unverified answer |
+| Embedding timeout/rate limit | Bounded retry; then tool error; no partial vectors or partial index |
+| Dimension/model mismatch | Startup/health check fails with an actionable message; no mixed-vector query |
+| Empty retrieval | Tool success with zero hits and explicit no-evidence text; no fabricated claim |
+| Duplicate ingestion | Idempotent no-op; report it |
+| Corrupt/missing source | That document fails; other documents continue; ingestion exits nonzero and reports details |
+| Migration failure | Transaction rollback; app refuses to start on an unsupported schema |
+| HNSW index missing | Exact search still works; health warns; E-04 records the difference |
+| KB answer without citations | Evaluator flags grounding; citation coverage metric catches it; UI shows no source panel |
+| Restricted document leak | Retrieval test fails; release blocked |
+
+## 15. Observability
+
+- **Ingestion report:** `reports/ingestion/<run_id>.json` with manifest version, document/version/chunk counts, embedding tokens, duration, model/dimension/strategy, errors, and git commit.
+- **Retrieval log:** `request_id`, `turn_id`, backend, k, latency, hit count, top score, zero-hit flag, and filter hash. No raw query text or document content.
+- **Health:** extend `/health` with retrieval backend, DB status, index status, embedding model/dimension, and schema version. No credentials.
+- **Experiments:** raw JSON under `reports/rag/`; results only enter `EXPERIMENTS.md` after a completed run.
+- **LangSmith:** optional; annotate retrieval IDs/scores, not content.
+
+## 16. Experiment plan
+
+### 16.1 Common controls
+
+- Corpus: `m4-corpus-v1`.
+- Gold set: `rag-gold-v1` (30 cases).
+- Same machine, model, filters, and k unless the variant changes them.
+- Cache embeddings by content hash.
+- Hard cap: 300,000 embedding tokens and 10 answer-generation turns.
+- Abort on >10% provider errors or cap exhaustion; record a failed run, not a result.
+- Report token usage and estimated cost.
+- Small-corpus caveat: with roughly 100–300 chunks, index latency differences are indicative, not production benchmarks. Correctness and recall are the primary metrics.
+
+### 16.2 E-04 — Retrieval baseline
+
+**Question:** How well does dense retrieval perform on the VPN gold set, and which backend/index should M5 start from?
+
+**Variants:**
+
+1. FAISS rebuilt from the same 1536-dimensional chunks (fair reference).
+2. pgvector exact search (no approximate index).
+3. pgvector HNSW.
+4. pgvector IVFFlat.
+
+**Metrics:** recall@1/3/5/10, MRR, nDCG@5, context precision, p50/p95 latency, index size, zero-hit rate, restricted-document leakage (must be 0).
+
+**Procedure:** ingest recursive chunks at 1536 dimensions; build indexes; run the 30 gold queries against each variant with the same query vectors; record raw hits.
+
+**Decision:** choose the default backend/index for M5. Prefer HNSW if recall is within 1–2 points of exact and latency is acceptable; otherwise keep exact/FAISS and document why.
+
+**Limitations:** synthetic corpus, 30 cases, one model, one machine; latency is not production-representative.
+
+### 16.3 E-05 — Chunking
+
+**Question:** Which chunking strategy preserves VPN procedures and citation quality best?
+
+**Variants:** fixed 1,200; recursive 1,600/200; heading-aware; sentence-window; semantic optional.
+
+**Metrics:** recall@5, MRR, context precision, citation accuracy (10 sampled answers), context tokens, ingestion time, failure cases (split procedures, page boundaries).
+
+**Procedure:** ingest each strategy into an isolated schema with the same 1536-dimensional model; run the same 30 queries at k=5; no generation except the 10-turn citation audit.
+
+**Decision:** choose the default strategy for M5. If recursive and heading-aware tie on recall, prefer heading-aware for procedure structure and explain the trade-off.
+
+**Limitations:** character-based chunk sizes, synthetic content, optional semantic variant, small manual citation audit.
+
+### 16.4 E-06 — Embeddings
+
+**Question:** Does 1536-dimensional MRL preserve retrieval quality versus 768, and is 3072 worth the index complexity?
+
+**Variants:** `gemini-embedding-2` at 768, 1536, and optional 3072 with `halfvec`.
+
+**Metrics:** recall@5, MRR, storage bytes per chunk and index, query latency, embedding cost.
+
+**Procedure:** same recursive chunks and gold set; re-embed each dimension; compare; no answer generation.
+
+**Decision:** confirm 1536 as the default unless 768 is within tolerance and materially cheaper. If 3072 is not run, state the reason.
+
+**Limitations:** one model, synthetic corpus, MRL dimensions are not independent models.
+
+## 17. Test plan
+
+### Unit (no network, no Postgres)
+
+- manifest validation, duplicate IDs, path traversal, checksum;
+- PDF page mapping, Markdown headings, HTML boilerplate removal;
+- cleaning: repeated headers/footers, whitespace, empty documents;
+- chunkers: size, overlap, section/page metadata, deterministic IDs;
+- citation builder: dedupe, snippet truncation, score/rank;
+- retriever protocol and fake backend: k clamping, ACL filters, zero hits;
+- error mapping for DB/embedding failures.
+
+### Integration (Docker/Postgres, fake embeddings)
+
+- migrations and schema version;
+- insert/upsert idempotency, version supersede, old chunks retained;
+- exact search, HNSW index existence, IVFFlat build;
+- ACL filter and restricted-document exclusion;
+- dimension mismatch rejection;
+- FAISS adapter citations from legacy metadata;
+- health check.
+
+### Contract
+
+- SSE `final` includes citations;
+- retrieval `tool` event includes citations and retrieval metadata;
+- error path has no fabricated citations;
+- vanilla UI ignores unknown fields; React renders citations;
+- no secrets or raw prompts in payloads.
+
+### Live (opt-in, capped)
+
+- E-04/E-05/E-06 with real Gemini embeddings;
+- 30 queries per variant; 10 citation-audit turns;
+- skipped unless `RUN_LIVE_RAG_TESTS=1` and a key are present;
+- no live tests in the default suite.
+
+### Regression
+
+- full suite remains green above the M3 baseline;
+- CLI smoke;
+- existing FAISS path works;
+- React lint/build;
+- secret scan clean.
+
+## 18. Acceptance mapping
+
+| Requirement | Planned evidence |
+| --- | --- |
+| M4-01 traditional RAG end to end | `CONCEPTS.md` C1–C4 update + this design |
+| M4-02 multi-source ingestion | PDF + Markdown + HTML ingestion report |
+| M4-03 parsing/cleaning/metadata/versioning | manifest, checksums, version tests, ingestion report |
+| M4-04 multiple chunking strategies | E-05 |
+| M4-05 embedding comparison | E-06 (or documented deferral to M5) |
+| M4-06 pgvector storage/indexing | compose + migrations + integration tests |
+| M4-07 similarity/top-k | retriever tests + E-04 |
+| M4-08 citations | API contract v1.2 + UI smoke + citation audit |
+| M4-09 gold set/recall | `rag-gold-v1` + E-04 |
+| M4-10 FAISS fallback | adapter tests + runtime flag |
+| M4-11 G4 review | evidence package |
+
+## 19. Implementation sequence after approval
+
+1. **Documentation and corpus:** finalize this design, manifest, synthetic documents, gold set; no runtime code.
+2. **Database:** compose, migrations, schema checks, pgvector adapter, integration test harness.
+3. **Ingestion:** loaders, cleaning, sectioning, chunkers, embedding cache, ingestion CLI.
+4. **Retrieval:** FAISS adapter, pgvector retriever, factory, citations, health checks.
+5. **Agent/API:** artifact-aware KB tool, tool-result citations, SSE contract v1.2.
+6. **UI:** React citation rendering, vanilla minimal sources, browser smoke.
+7. **Experiments:** E-04, E-05, E-06, raw reports, `EXPERIMENTS.md` results.
+8. **G4:** full regression, docs, evidence package; stop for review.
+
+Each phase gets tests and a small local commit. Pushes happen at approved review gates; no M5 work starts before G4.
+
+## 20. Risks and mitigations
+
+| Risk | Mitigation |
+| --- | --- |
+| Key rotation still unconfirmed | Keep live E-04/E-06 marked unverified/not run; use fake embeddings for pipeline tests |
+| Gemini adapter does not honour 1536 dimensions | Preflight; fall back to native `langchain-google-genai` adapter; document the choice |
+| pgvector HNSW 2,000-dimension limit | Use 1,536; use `halfvec` only for a 3,072 experiment |
+| Tool artifact handling disrupts the graph | Keep the tool name/description; typed wrapper; regression tests |
+| Small corpus makes index comparisons weak | Report correctness/recall first; label latency as indicative |
+| Citation accuracy is hard to automate | Retrieval metrics + 10-turn manual audit; never claim more than measured |
+| Scope creep into M5 techniques | Explicit non-goals; defer hybrid/rerank/agentic retrieval |
+| Synthetic corpus is not representative | Label it; freeze the gold set; document the limitation |
+| Docker/Postgres operational burden | Health checks, pinned image, migrations, setup docs |
+| Restricted-document leakage | ACL filter before ranking; explicit test; release blocker |
+
+## 21. Open questions for the owner
+
+1. **Key rotation:** you left the placeholder `[Rotated / Not yet]`. Which is it? If not rotated, live E-04/E-06 will be marked unverified/not run.
+2. **Corpus topics:** approve the proposed synthetic set (Windows/macOS/Linux setup, FAQ, access policy, ticket notes, restricted admin runbook), or add/remove topics?
+3. **Gold set:** is 30 cases acceptable, and will you review the labels before the `rag-gold-v1` freeze?
+4. **Default backend at G4:** keep FAISS as the runtime default until G4, then switch to pgvector only if E-04 passes? Recommended.
+5. **Dimension:** 1,536 as the pgvector default, with E-06 comparing 768, is acceptable? Recommended.
+6. **Citation UX:** snippet cards only for M4, with a document viewer deferred? Recommended.
+7. **G1/G2:** when should the deferred evidence review happen? No M4 implementation depends on it, but the gate record stays open.
+
+## 22. What is explicitly deferred
+
+- hybrid/BM25, reranking, query rewriting/decomposition, auto-merging, compression, GraphRAG/KAG, agentic RAG;
+- durable messages, citations, checkpointer, approvals;
+- authentication, ACL administration, document upload UI;
+- production deployment, backups, and disaster recovery;
+- token-level streaming;
+- a document viewer and page anchors;
+- semantic chunking if budget or complexity makes it unsafe (documented in E-05).
