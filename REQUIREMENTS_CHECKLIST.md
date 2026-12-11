@@ -3,7 +3,7 @@
 - **Version:** 1.0 (review draft)
 - **Date:** 2026-12-11
 - **Scope:** every requirement in the NEXUS specification, from governance through final benchmarking
-- **Implementation status:** **in progress** — M0 implementation started 2026-12-11
+- **Implementation status:** **in progress** — M3 agent hardening and React shell implemented 2026-12-11; G3 review pending
 - **Source of truth:** the original NEXUS brief plus verified repository evidence in `REPOSITORY_AUDIT.md`
 
 ## How to use this checklist
@@ -241,21 +241,21 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [x] | M2-05 | Measure setup effort, lines of code, latency, and failure modes. | Missing | M2 | E-02: runtime, LOC, install footprint, failure notes |
 | [x] | M2-06 | Document strengths, limitations, and fit for NEXUS. | Missing | M2 | Strengths/limitations in E-02 and framework README |
 | [x] | M2-07 | Do not replace LangGraph without an approved ADR. | Existing | M2 | ADR-010 keeps LangGraph; rewrite requires a new ADR |
-| [ ] | M2-08 | Pass G2 review. | Missing | G2 | E-02 + ADR-010 ready; owner G2 review pending before M3 |
+| [ ] | M2-08 | Pass G2 review. | Missing | G2 | E-02 + ADR-010 ready; owner G2 review pending |
 
 ### M3 — First Working Tool-Using Agent (Baseline Consolidation)
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | M3-01 | Preserve the existing planner/executor/tools/evaluator/correction graph. | Existing | M3 | Regression suite |
-| [ ] | M3-02 | Add a clear tool contract and typed tool results. | Partial | M3 | Schemas + tests |
-| [ ] | M3-03 | Enforce tool permissions and side-effect idempotency durably. | Partial | M3/M7 | Tests |
-| [ ] | M3-04 | Add tool retry/timeout/error taxonomy. | Missing | M3 | Failure tests |
-| [ ] | M3-05 | Add a machine-readable activity event for every step. | Partial | M3 | Event schema |
-| [ ] | M3-06 | Keep the CLI working. | Existing | M3 | CLI smoke test |
-| [ ] | M3-07 | Add a React/TS shell that talks to the existing API. | Missing | M3 | Typecheck + build |
-| [ ] | M3-08 | Preserve the vanilla UI as fallback. | Existing | M3 | Fallback route |
-| [ ] | M3-09 | Pass G3 review. | Missing | G3 | Sign-off |
+| [x] | M3-01 | Preserve the existing planner/executor/tools/evaluator/correction graph. | Existing | M3 | Full suite green (`97 passed, 4 skipped`); graph behavior unchanged |
+| [x] | M3-02 | Add a clear tool contract and typed tool results. | Existing | M3 | `support_agent/tool_contract.py`; `tests/test_tool_contract.py` |
+| [~] | M3-03 | Enforce tool permissions and side-effect idempotency durably. | Partial | M3/M7 | In-process ledger + policy now; durable ledger moves to M7 checkpointer |
+| [x] | M3-04 | Add tool retry/timeout/error taxonomy. | Existing | M3 | Bounded read-only retry, timeout, and stable `ErrorCategory` tests |
+| [x] | M3-05 | Add a machine-readable activity event for every step. | Existing | M3 | `support_agent/activity.py`; SSE `activity`; `tests/test_activity.py` |
+| [x] | M3-06 | Keep the CLI working. | Existing | M3 | `printf 'quit\n' \| python main.py` → exit 0 |
+| [x] | M3-07 | Add a React/TS shell that talks to the existing API. | Existing | M3 | `frontend/`; lint + build pass; E-03 live turn and retry smoke |
+| [x] | M3-08 | Preserve the vanilla UI as fallback. | Existing | M3 | `web/` unchanged; `python web_app.py` remains the default UI |
+| [ ] | M3-09 | Pass G3 review. | Missing | G3 | E-03 + M3 evidence ready; owner G3 review pending before M4 |
 
 ### M4 — RAG Fundamentals and Document Ingestion
 
@@ -478,21 +478,21 @@ Every listed resource must be used for the relevant topics. Additional links are
 | ✔ | ID | Topic | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
 | [ ] | AGT-01 | Deterministic vs autonomous agents | Partial | M1 | Decision matrix |
-| [ ] | AGT-02 | Tool calling / function calling | Existing | M3 | Typed contracts |
+| [x] | AGT-02 | Tool calling / function calling | Existing | M3 | `support_agent/tool_contract.py`; graph integration + tests |
 | [ ] | AGT-03 | MCP and tool integration protocols | Missing | M7 | MCP demo |
-| [ ] | AGT-04 | ReAct loops | Existing | M1/M3 | Trace |
-| [ ] | AGT-05 | Planning and execution | Existing | M3 | Plan tests |
+| [x] | AGT-04 | ReAct loops | Existing | M1/M3 | Existing executor/tool loop preserved |
+| [x] | AGT-05 | Planning and execution | Existing | M3 | Planner/executor tests preserved |
 | [ ] | AGT-06 | Memory management | Partial | M7 | Durable memory |
 | [ ] | AGT-07 | Human-in-the-loop | Partial | M7 | Approval interrupts |
-| [ ] | AGT-08 | Decision-making and routing | Partial | M3/M6 | Routing tests |
+| [~] | AGT-08 | Decision-making and routing | Partial | M3/M6 | Existing routing tests; advanced routing M6 |
 | [ ] | AGT-09 | Multi-agent architectures | Missing | M8 | E-18 |
 | [ ] | AGT-10 | Collaboration and delegation | Missing | M8 | Delegation demo |
-| [ ] | AGT-11 | Reflection and self-correction | Existing | M3 | Existing + improved judge |
+| [x] | AGT-11 | Reflection and self-correction | Existing | M3 | Judge + bounded correction preserved |
 | [ ] | AGT-12 | Autonomous improvement | Partial | M9 | Feedback loop |
-| [ ] | AGT-13 | Workflow orchestration | Existing | M3 | Graph map |
+| [x] | AGT-13 | Workflow orchestration | Existing | M3 | Compiled graph + SSE event mapping |
 | [ ] | AGT-14 | Reliability and stopping conditions | Partial | M7/M8 | Failure tests |
 | [ ] | AGT-15 | Agent permissions and boundaries | Missing | M7/M12 | Policy tests |
-| [ ] | AGT-16 | Error recovery and retries | Partial | M3/M11 | Chaos tests |
+| [~] | AGT-16 | Error recovery and retries | Partial | M3/M11 | Tool-level retry/timeout now; chaos tests M11 |
 | [ ] | AGT-17 | Agent state and checkpoints | Partial | M7 | Resume test |
 | [ ] | AGT-18 | Agent evaluation | Partial | M9 | Eval suite |
 
@@ -602,41 +602,41 @@ Every listed resource must be used for the relevant topics. Additional links are
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | UI-01 | Responsive web application using React and TypeScript. | Missing | U1/M3 | Build + typecheck |
-| [ ] | UI-02 | Modern, clean, professional enterprise design. | Partial | U3/M13 | Design review |
-| [ ] | UI-03 | Visually distinct user and assistant chat bubbles. | Existing | U1 | Screenshot |
-| [ ] | UI-04 | Streaming AI responses where supported. | Partial | U1 | Network + UI test |
-| [ ] | UI-05 | Typing/thinking indicators during processing. | Existing | U1 | UI test |
-| [ ] | UI-06 | Friendly tool/retrieval activity without raw logs. | Partial | U2 | UI test |
-| [ ] | UI-07 | Source citations and referenced documents with answers. | Missing | U2/M4 | Citation panel |
-| [ ] | UI-08 | Conversation history. | Partial | U1/M7 | Refresh + restart test |
-| [ ] | UI-09 | Start a new conversation. | Existing | U1 | UI test |
-| [ ] | UI-10 | Clear error messages and retry. | Partial | U1 | Error-state test |
-| [ ] | UI-11 | Timestamps and loading states. | Partial | U1 | UI test |
-| [ ] | UI-12 | Polished welcome screen with example VPN questions. | Partial | U3 | Screenshot |
-| [ ] | UI-13 | Responsive desktop and mobile layouts. | Partial | U3 | Viewport tests |
-| [ ] | UI-14 | Keyboard navigation and screen-reader labels. | Missing | U3 | A11y audit |
-| [ ] | UI-15 | Accessible contrast and focus states. | Partial | U3 | Audit |
-| [ ] | UI-16 | No API keys or internal credentials in frontend. | Existing | All | Bundle scan |
-| [ ] | UI-17 | No raw LangGraph/API/terminal output in UI. | Partial | U2 | UI review |
-| [ ] | UI-18 | Citations link to the correct document/page/chunk. | Missing | U2/M4 | Citation accuracy test |
-| [ ] | UI-19 | Approval cards for sensitive actions. | Missing | U2/M7 | Demo |
-| [ ] | UI-20 | Streaming reconnect / graceful interruption. | Missing | U1 | Failure test |
-| [ ] | UI-21 | Session expiry handling. | Missing | U1/M7 | Test |
-| [ ] | UI-22 | Multi-tab/session isolation. | Missing | M7 | Test |
-| [ ] | UI-23 | Mobile-friendly tool activity and citations. | Missing | U3 | Screenshot |
-| [ ] | UI-24 | Empty, loading, error, and offline states. | Partial | U1 | State matrix |
-| [ ] | UI-25 | Demo mode is clearly separated from production behavior. | Partial | U3 | UI copy + test |
-| [ ] | UI-26 | No mock answers in the demo path. | Existing | All | Code review |
-| [ ] | UI-27 | Frontend/backend cleanly separated. | Partial | M11 | Architecture review |
-| [ ] | UI-28 | Backend-only agent, tool, retrieval, and business logic. | Existing | All | Code review |
-| [ ] | UI-29 | Appropriate real-time transport (SSE/WebSocket). | Existing | U1 | Contract test |
-| [ ] | UI-30 | Conversation state and session continuity. | Partial | M7 | Durable session test |
-| [ ] | UI-31 | Developer logs available in backend observability only. | Partial | M9 | Trace/log review |
-| [ ] | UI-32 | Enterprise-ready visual polish for stakeholders. | Partial | U3/M13 | Demo review |
-| [ ] | UI-33 | Reduced-motion support. | Missing | U3 | A11y test |
-| [ ] | UI-34 | Internationalization-ready copy (if in scope). | Missing | U3 | Review |
-| [ ] | UI-35 | Safe rendering of markdown and citations (XSS-safe). | Partial | U1 | Security test |
+| [x] | UI-01 | Responsive web application using React and TypeScript. | Existing | U1/M3 | `frontend/`; `npm run lint` + `npm run build`; 390/1440 smoke |
+| [~] | UI-02 | Modern, clean, professional enterprise design. | Partial | U3/M13 | M3 visual shell implemented; stakeholder review at M13 |
+| [x] | UI-03 | Visually distinct user and assistant chat bubbles. | Existing | U1 | User bubble vs assistant card in `ChatMessage`; screenshots |
+| [~] | UI-04 | Streaming AI responses where supported. | Partial | U1 | Event-level SSE streaming verified; API has no token-level stream |
+| [x] | UI-05 | Typing/thinking indicators during processing. | Existing | U1 | Pending activity timeline, spinner, and skeleton |
+| [x] | UI-06 | Friendly tool/retrieval activity without raw logs. | Existing | U2 | `ActivityTimeline` + `ToolActivity`; E-03 live turn |
+| [ ] | UI-07 | Source citations and referenced documents with answers. | Missing | U2/M4 | Citation components ready; API emits none until M4 |
+| [~] | UI-08 | Conversation history. | Partial | U1/M7 | Reload restored 2 messages/1 conversation; durable server history M7 |
+| [x] | UI-09 | Start a new conversation. | Existing | U1 | New-conversation smoke reset welcome and title |
+| [x] | UI-10 | Clear error messages and retry. | Existing | U1 | Abort produced friendly banner; retry succeeded |
+| [x] | UI-11 | Timestamps and loading states. | Existing | U1 | Message times, pending skeleton, status text |
+| [x] | UI-12 | Polished welcome screen with example VPN questions. | Existing | U3 | `WelcomeState` with backend examples and fallback prompts |
+| [x] | UI-13 | Responsive desktop and mobile layouts. | Existing | U3 | 390×844 and 1440×900; no horizontal overflow |
+| [~] | UI-14 | Keyboard navigation and screen-reader labels. | Partial | U3 | Labels, ⌘K, Escape, focus management; full audit remains |
+| [~] | UI-15 | Accessible contrast and focus states. | Partial | U3 | Focus rings and reduced motion; contrast audit remains |
+| [x] | UI-16 | No API keys or internal credentials in frontend. | Existing | All | Secret scan of `frontend/src` and `dist`: clean |
+| [x] | UI-17 | No raw LangGraph/API/terminal output in UI. | Existing | U2 | Friendly labels; no prompts/CoT/stack traces in the client |
+| [ ] | UI-18 | Citations link to the correct document/page/chunk. | Missing | U2/M4 | Depends on M4 citation model |
+| [ ] | UI-19 | Approval cards for sensitive actions. | Missing | U2/M7 | Depends on M7 interrupts |
+| [~] | UI-20 | Streaming reconnect / graceful interruption. | Partial | U1 | Abort/retry works; automatic SSE resume not implemented |
+| [ ] | UI-21 | Session expiry handling. | Missing | U1/M7 | Stale ID falls back to a new backend session; no explicit notice/test |
+| [ ] | UI-22 | Multi-tab/session isolation. | Missing | M7 | Not tested |
+| [~] | UI-23 | Mobile-friendly tool activity and citations. | Partial | U3 | Tool cards responsive; citations pending M4 |
+| [x] | UI-24 | Empty, loading, error, and offline states. | Existing | U1 | Welcome/loading/error/offline components implemented |
+| [x] | UI-25 | Demo mode is clearly separated from production behavior. | Existing | U3 | Demo badge + toggle; backend demo session; smoke verified |
+| [x] | UI-26 | No mock answers in the demo path. | Existing | All | Same compiled agent; demo graph is a separate real graph |
+| [~] | UI-27 | Frontend/backend cleanly separated. | Partial | M11 | Vite proxy and typed API boundary; container/deploy split M11 |
+| [x] | UI-28 | Backend-only agent, tool, retrieval, and business logic. | Existing | All | No agent/tool/retrieval logic in `frontend/` |
+| [x] | UI-29 | Appropriate real-time transport (SSE/WebSocket). | Existing | U1 | SSE contract tests + live browser turn |
+| [~] | UI-30 | Conversation state and session continuity. | Partial | M7 | In-memory server + localStorage ID; durable state M7 |
+| [~] | UI-31 | Developer logs available in backend observability only. | Partial | M9 | UI consumes friendly events only; trace links M9 |
+| [~] | UI-32 | Enterprise-ready visual polish for stakeholders. | Partial | U3/M13 | M3 shell is polished; final stakeholder review M13 |
+| [x] | UI-33 | Reduced-motion support. | Existing | U3 | `prefers-reduced-motion` CSS block |
+| [ ] | UI-34 | Internationalization-ready copy (if in scope). | Missing | U3 | No i18n layer yet |
+| [x] | UI-35 | Safe rendering of markdown and citations (XSS-safe). | Existing | U1 | No raw HTML; safe URL allowlist; React text escaping |
 | [ ] | UI-36 | File/attachment UX only if approved. | N/A | Deferred | Decision record |
 | [ ] | UI-37 | Feedback mechanism (helpful/not helpful) with audit. | Missing | U3/M9 | UI + log |
 | [ ] | UI-38 | Conversation export or transcript (if approved). | N/A | Deferred | Decision record |
@@ -649,16 +649,16 @@ Every listed resource must be used for the relevant topics. Additional links are
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | ACT-01 | Show "understanding the issue" activity. | Partial | U2 | UI event |
-| [ ] | ACT-02 | Show "searching internal VPN documentation". | Existing | U2 | UI event |
-| [ ] | ACT-03 | Show "analyzing troubleshooting steps". | Partial | U2 | UI event |
-| [ ] | ACT-04 | Show "preparing a response". | Partial | U2 | UI event |
-| [ ] | ACT-05 | Show "creating a support ticket". | Partial | U2 | UI event |
-| [ ] | ACT-06 | Show retrieval source names without technical noise. | Missing | U2 | UI event |
-| [ ] | ACT-07 | Show tool success/failure in friendly language. | Partial | U2 | UI test |
-| [ ] | ACT-08 | Show approval waiting state. | Missing | U2/M7 | UI test |
-| [ ] | ACT-09 | Never expose chain-of-thought or raw prompts. | Partial | All | Security review |
-| [ ] | ACT-10 | Activity events are derived from real backend execution. | Existing | All | Contract test |
+| [~] | ACT-01 | Show "understanding the issue" activity. | Partial | U2 | Timeline starts with Planning; explicit issue-understanding copy remains |
+| [x] | ACT-02 | Show "searching internal VPN documentation". | Existing | U2 | Tool/activity events verified in E-03 |
+| [~] | ACT-03 | Show "analyzing troubleshooting steps". | Partial | U2 | Evaluation step exists; dedicated analysis label remains |
+| [~] | ACT-04 | Show "preparing a response". | Partial | U2 | Pending indicators and final status exist; dedicated copy remains |
+| [x] | ACT-05 | Show "creating a support ticket". | Existing | U2 | Tool card labels ticket calls |
+| [~] | ACT-06 | Show retrieval source names without technical noise. | Partial | U2 | Query is shown; document titles arrive with M4 citations |
+| [x] | ACT-07 | Show tool success/failure in friendly language. | Existing | U2 | Tool cards show Completed/Failed/Needs consent |
+| [ ] | ACT-08 | Show approval waiting state. | Missing | U2/M7 | Depends on M7 interrupts |
+| [x] | ACT-09 | Never expose chain-of-thought or raw prompts. | Existing | All | Client renders events, answer, and tool results only |
+| [x] | ACT-10 | Activity events are derived from real backend execution. | Existing | All | `activity` built from recorder timeline; SSE test |
 
 ---
 
@@ -669,13 +669,13 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [ ] | DEMO-01 | User reports a VPN connectivity issue. | Existing | M13 | Demo script |
 | [ ] | DEMO-02 | Agent understands and analyzes the problem. | Partial | M13 | Activity trace |
 | [ ] | DEMO-03 | Retrieval returns relevant internal knowledge with citations. | Missing | M13 | Citations visible |
-| [ ] | DEMO-04 | Step-by-step troubleshooting recommendations. | Existing | M13 | Transcript |
-| [ ] | DEMO-05 | Follow-up conversation uses contextual memory. | Partial | M13 | Multi-turn demo |
-| [ ] | DEMO-06 | Ticket creation when required. | Existing | M13 | Ticket ID |
+| [x] | DEMO-04 | Step-by-step troubleshooting recommendations. | Existing | M13 | Transcript |
+| [x] | DEMO-05 | Follow-up conversation uses contextual memory. | Existing | M13 | Multi-turn consent/state tests |
+| [x] | DEMO-06 | Ticket creation when required. | Existing | M13 | Ticket ID |
 | [ ] | DEMO-07 | Human approval for sensitive actions. | Partial | M13 | Approval card + resume |
-| [ ] | DEMO-08 | Error path and retry shown gracefully. | Partial | M13 | Failure demo |
-| [ ] | DEMO-09 | Demo works on desktop and mobile. | Partial | M13 | Device check |
-| [ ] | DEMO-10 | Demo can run end-to-end without terminal commands. | Partial | M13 | Live run |
+| [x] | DEMO-08 | Error path and retry shown gracefully. | Existing | M13 | E-03 abort/retry smoke |
+| [x] | DEMO-09 | Demo works on desktop and mobile. | Existing | M13 | 390/1440 browser smoke |
+| [~] | DEMO-10 | Demo can run end-to-end without terminal commands. | Partial | M13 | Live run |
 
 ---
 

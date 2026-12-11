@@ -27,6 +27,7 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
 
+from .activity import activity_from_timeline
 from .graph import DEFAULT_EVALUATION_THRESHOLD, DEFAULT_MAX_CORRECTION_ATTEMPTS
 from .observability import (
     TurnTimer,
@@ -433,12 +434,22 @@ class TurnRecorder:
                 return entry
         return None
 
+    def activity(self) -> List[Dict[str, Any]]:
+        """Return the public, versioned activity contract for this turn."""
+
+        return activity_from_timeline(
+            self.assistant["timeline"],
+            request_id=self.request_id,
+            turn_id=self.turn_id,
+        )
+
     def _event(self, event_type: str, **data: Any) -> Tuple[str, Dict[str, Any]]:
         return event_type, {
             **data,
             "request_id": self.request_id,
             "turn_id": self.turn_id,
             "timeline": self.assistant["timeline"],
+            "activity": self.activity(),
             "current_status": self.current_status,
         }
 
@@ -752,6 +763,7 @@ def _stream_turn(
             "assistant_start",
             {
                 "assistant": recorder.assistant,
+                "activity": recorder.activity(),
                 "request_id": request_id,
                 "turn_id": turn_id,
             },
@@ -763,6 +775,7 @@ def _stream_turn(
                 "request_id": request_id,
                 "turn_id": turn_id,
                 "timeline": recorder.assistant["timeline"],
+                "activity": recorder.activity(),
                 "current_status": recorder.current_status,
             },
         )
@@ -837,6 +850,11 @@ def _stream_turn(
                 "session_id": session.id,
                 "request_id": request_id,
                 "turn_id": turn_id,
+                "activity": activity_from_timeline(
+                    assistant["timeline"],
+                    request_id=request_id,
+                    turn_id=turn_id,
+                ),
             },
         )
 
@@ -889,6 +907,11 @@ def _stream_turn(
                 "request_id": request_id,
                 "turn_id": turn_id,
                 "timeline": assistant["timeline"],
+                "activity": activity_from_timeline(
+                    assistant["timeline"],
+                    request_id=request_id,
+                    turn_id=turn_id,
+                ),
                 "current_status": assistant["verification_label"],
             },
         )

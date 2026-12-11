@@ -1,0 +1,150 @@
+import { useEffect, useRef, useState } from 'react'
+
+import './App.css'
+import ChatComposer from './components/ChatComposer'
+import ChatHeader from './components/ChatHeader'
+import ErrorBanner from './components/ErrorBanner'
+import MessageList from './components/MessageList'
+import Sidebar from './components/Sidebar'
+import { useChat } from './hooks/useChat'
+import { classNames, titleFromMessage } from './lib/format'
+
+export default function App() {
+  const chat = useChat()
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const chatRef = useRef(chat)
+
+  useEffect(() => {
+    chatRef.current = chat
+  }, [chat])
+
+  const activeTitle =
+    chat.conversations.find((item) => item.id === chat.sessionId)?.title ||
+    (chat.messages.find((item) => item.role === 'user')
+      ? titleFromMessage(
+          chat.messages.find((item) => item.role === 'user')?.content || '',
+        )
+      : 'New conversation')
+
+  useEffect(() => {
+    document.title = `${activeTitle} · NEXUS`
+  }, [activeTitle])
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === 'k'
+      ) {
+        event.preventDefault()
+        if (!chatRef.current.streaming) {
+          chatRef.current.newConversation()
+          setSidebarOpen(false)
+        }
+      }
+      if (event.key === 'Escape') setSidebarOpen(false)
+    }
+
+    function handleOnline(): void {
+      if (chatRef.current.connection === 'offline') {
+        chatRef.current.reconnect()
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('online', handleOnline)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('online', handleOnline)
+    }
+  }, [])
+
+  function handleNewConversation(): void {
+    chat.newConversation()
+    setSidebarOpen(false)
+  }
+
+  function handleSelectConversation(id: string): void {
+    chat.selectConversation(id)
+    setSidebarOpen(false)
+  }
+
+  return (
+    <div
+      className={classNames(
+        'app-shell',
+        sidebarOpen && 'app-shell--sidebar-open',
+      )}
+    >
+      <Sidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        conversations={chat.conversations}
+        activeId={chat.sessionId}
+        onNew={handleNewConversation}
+        onSelect={handleSelectConversation}
+        onDelete={chat.deleteConversation}
+        demoMode={chat.demoMode}
+        demoAvailable={chat.demoAvailable}
+        onToggleDemo={chat.toggleDemoMode}
+        model={chat.model}
+        connection={chat.connection}
+        busy={chat.streaming || chat.switching}
+      />
+
+      <button
+        type="button"
+        className="sidebar-backdrop"
+        onClick={() => setSidebarOpen(false)}
+        aria-label="Close conversation history"
+        tabIndex={sidebarOpen ? 0 : -1}
+      />
+
+      <main className="workspace">
+        <ChatHeader
+          title={activeTitle}
+          model={chat.model}
+          connection={chat.connection}
+          streaming={chat.streaming}
+          demoMode={chat.demoMode}
+          onMenu={() => setSidebarOpen(true)}
+          onNew={handleNewConversation}
+        />
+
+        <MessageList
+          key={chat.sessionId ?? 'welcome'}
+          messages={chat.messages}
+          currentStatus={chat.currentStatus}
+          examples={chat.examples}
+          onExample={chat.send}
+          ready={chat.ready}
+          switching={chat.switching}
+          streaming={chat.streaming}
+        />
+
+        <div className="composer-dock">
+          {chat.error ? (
+            <ErrorBanner
+              message={chat.error}
+              onRetry={chat.retry}
+              onDismiss={chat.dismissError}
+              retryDisabled={chat.streaming || chat.switching}
+            />
+          ) : null}
+          <ChatComposer
+            disabled={!chat.ready || chat.switching}
+            streaming={chat.streaming}
+            currentStatus={chat.currentStatus}
+            model={chat.model}
+            onSend={chat.send}
+            onStop={chat.stop}
+          />
+        </div>
+
+        <div className="visually-hidden" aria-live="polite">
+          {chat.streaming ? chat.currentStatus : ''}
+        </div>
+      </main>
+    </div>
+  )
+}

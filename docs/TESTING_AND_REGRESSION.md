@@ -32,11 +32,11 @@ markers = [
 Current result in the repository environment:
 
 ```text
-82 passed, 4 skipped
+97 passed, 4 skipped
 ```
 
 The two opt-in live tests and two optional-framework tests are skipped. There
-are 86 collected tests total.
+are 101 collected tests total.
 
 ## Test categories
 

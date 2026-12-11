@@ -293,13 +293,13 @@
 ## 9. UI and Product
 
 82. **Why React + TypeScript?**
-    Component maintainability, type safety, ecosystem, accessibility tooling, and enterprise polish.
+    Component maintainability, type safety, ecosystem, accessibility tooling, and enterprise polish. In NEXUS the typed client consumes the frozen SSE contract and the vanilla UI stays as fallback until parity.
 
 83. **How do you stream safely?**
-    SSE with ordered events, abort/retry, no secrets/prompts, sanitized markdown, and a terminal event exactly once.
+    SSE with ordered events, abort/retry, no secrets/prompts, sanitized markdown, and a terminal event exactly once. NEXUS also normalizes unknown payloads defensively and keeps the last user turn for retry.
 
 84. **How do you show agent activity without chain-of-thought?**
-    Emit semantic activity events (searching docs, creating ticket), not raw reasoning or logs.
+    Emit semantic activity events (searching docs, creating ticket), not raw reasoning or logs. NEXUS versions the activity array and keeps timeline/activity derived from backend execution.
 
 85. **How do you design citations?**
     Source cards with document/page/section/snippet, linked to the claim, and a clear “unverified” state.

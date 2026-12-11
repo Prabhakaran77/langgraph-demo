@@ -1,8 +1,8 @@
 # NEXUS Hands-On Guide
 
-- **Version:** 0.1 (roadmap-stage walkthroughs)
-- **Date:** 2026-12-11
-- **Status:** setup commands reflect the current baseline; milestone labs are planned and must not be started before approval.
+- **Version:** 0.2 (roadmap-stage walkthroughs + M3 UI)
+- **Date:** 2026-12-12
+- **Status:** setup commands reflect the current baseline; M3 agent hardening and the React shell are implemented. Later labs are planned and must not be started before approval.
 
 > Rule: understand the concept and design first, then run the lab. Every lab ends with an experiment record and a short explanation in your own words.
 
@@ -43,7 +43,7 @@ pytest -o addopts='' -q
 Expected baseline:
 
 ```text
-82 passed, 4 skipped
+97 passed, 4 skipped
 ```
 
 ### Run the CLI
@@ -60,6 +60,43 @@ python web_app.py
 ```
 
 The current web adapter is single-worker and keeps sessions in memory. Do not run multiple Uvicorn workers.
+
+### Run the React client (M3 preview)
+
+Keep the backend running in the first terminal, then:
+
+```bash
+cd frontend
+npm install
+npm run dev
+# open http://localhost:5173
+```
+
+Vite proxies `/api`, `/health`, and `/static` to `http://127.0.0.1:8000`, so
+the browser never needs an API key. The React client is an opt-in preview; the
+vanilla UI at port 8000 remains the default fallback until G3 sign-off.
+
+Quality checks:
+
+```bash
+cd frontend
+npm run lint
+npm run build
+npm run preview   # production build at http://localhost:4173
+```
+
+React smoke checklist:
+
+- [ ] Send a VPN question; verify the answer, verification badge, activity steps, and tool card.
+- [ ] Abort the network request, confirm the friendly error card, then Retry.
+- [ ] Reload; confirm session history and the conversation list restore.
+- [ ] Start a new conversation; confirm the welcome screen returns.
+- [ ] Toggle demo mode; confirm the Demo badge and a new session.
+- [ ] Check 390 px and 1440 px widths; no horizontal scrolling.
+- [ ] Open the legacy UI link and confirm the vanilla UI still works.
+
+Known gaps: citations (M4), approval cards (M7), durable history (M7), automatic
+stream resume, and a full accessibility audit.
 
 ### Run live integration tests (opt-in, costs tokens)
 
@@ -222,6 +259,12 @@ before any switch. Full matrix, runtime, LOC, and footprints are in
 5. Keep the vanilla UI at `/legacy`.
 6. Run all tests and a browser smoke test.
 
+**Status:** implemented. `support_agent/tool_contract.py` covers typed results,
+policy, timeout, retry, and error categories. `support_agent/activity.py` backs
+the `activity` field on every SSE event. The React client lives in `frontend/`
+and the vanilla UI is unchanged. Evidence: `97 passed, 4 skipped`, lint/build
+clean, E-03 partial smoke.
+
 **Experiment:** E-03 (UI/stream parity).
 
 ### M4 — Ingestion and pgvector
@@ -345,7 +388,11 @@ For each: record quality, latency, tokens, cost, and failure cases. Keep only te
 - Error card with safe retry.
 - Responsive layout.
 
-**Done when:** the shell streams a real turn from the existing API and preserves the vanilla UI as fallback.
+**Status:** implemented in `frontend/` and smoke-tested against the live SSE API.
+Custom CSS design tokens are used; Tailwind remains deferred. See E-03 and
+`reports/m3_ui_parity_2026-12-11.json`.
+
+**Done when:** the shell streams a real turn from the existing API and preserves the vanilla UI as fallback. **Evidence:** live turn verified 100/100 with 4 activity steps and 1 tool card; abort/retry, reload history, new conversation, demo toggle, and 390/1440 layouts passed; vanilla `web/` unchanged.
 
 ### U2 — Trust and control
 

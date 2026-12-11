@@ -1,7 +1,7 @@
 # NEXUS API and SSE Event Contract
 
-- **Version:** 1.0 (M0 compatibility baseline)
-- **Date:** 2026-12-11
+- **Version:** 1.1 (additive activity events; 1.0 remains compatible)
+- **Date:** 2026-12-12
 - **Source of truth:** `support_agent/web.py`
 - **Status:** frozen for the React/TypeScript migration; additive changes only unless an ADR approves a breaking change
 
@@ -123,21 +123,22 @@ data: <single-line JSON>
 
 ```
 
-The JSON `data` object always includes `request_id` and `turn_id` for this
-contract version.
+The JSON `data` object always includes `request_id`, `turn_id`, and
+`activity` for this contract version. `activity` is an additive, versioned view
+of the same execution steps as `timeline`; clients may use either.
 
 ### 3.1 Event types
 
 | Event | When | Key fields |
 | --- | --- | --- |
-| `assistant_start` | Immediately after the stream opens | `assistant`, `request_id`, `turn_id` |
-| `status` | Planning/execution status changed | `timeline`, `current_status`, `request_id`, `turn_id` |
-| `plan` | Planner produced or revised a plan | `plan`, `timeline`, `current_status` |
-| `tool` | A tool call finished | `tool`, `timeline`, `current_status` |
-| `evaluation` | The judge returned a result | `evaluation`, `timeline`, `current_status` |
-| `correction` | A failed draft is being corrected | `correction`, `timeline`, `current_status` |
-| `final` | Terminal success path | `assistant`, `session_id`, `request_id`, `turn_id` |
-| `error` | Terminal failure, busy session, or internal error | `message`, optional `assistant`/`timeline`, `request_id`, `turn_id` |
+| `assistant_start` | Immediately after the stream opens | `assistant`, `activity`, `request_id`, `turn_id` |
+| `status` | Planning/execution status changed | `timeline`, `activity`, `current_status`, `request_id`, `turn_id` |
+| `plan` | Planner produced or revised a plan | `plan`, `timeline`, `activity`, `current_status` |
+| `tool` | A tool call finished | `tool`, `timeline`, `activity`, `current_status` |
+| `evaluation` | The judge returned a result | `evaluation`, `timeline`, `activity`, `current_status` |
+| `correction` | A failed draft is being corrected | `correction`, `timeline`, `activity`, `current_status` |
+| `final` | Terminal success path | `assistant`, `session_id`, `activity`, `request_id`, `turn_id` |
+| `error` | Terminal failure, busy session, or internal error | `message`, optional `assistant`/`timeline`, `activity`, `request_id`, `turn_id` |
 
 ### 3.2 `assistant` object
 
@@ -257,6 +258,34 @@ the turn is running. `execution_status` values include `completed`, `unverified`
 `unverified`, or `verified`. `kind` values: `status`, `tool`, `evaluation`,
 `correction`, or `verification`.
 
+### 3.8 Activity events
+
+`activity` is the versioned, machine-readable form of the timeline. It is
+derived from the same backend execution steps; it is not a second source of
+truth.
+
+```json
+[
+  {
+    "schema_version": "1.0",
+    "id": "tl-1",
+    "request_id": "req_...",
+    "turn_id": "turn_...",
+    "phase": "tool",
+    "label": "Searching Knowledge Base",
+    "detail": "Query: install VPN",
+    "status": "success",
+    "kind": "tool",
+    "timestamp": "2026-12-11T12:00:01+00:00",
+    "metadata": {"tool": "search_vpn_knowledge_base"}
+  }
+]
+```
+
+Unknown timeline fields are retained in `metadata`, so adding a field does not
+break older clients. Activity never contains prompts, chain-of-thought, tool
+secrets, or raw LangGraph state.
+
 ---
 
 ## 4. Error behavior
@@ -274,10 +303,23 @@ the turn is running. `execution_status` values include `completed`, `unverified`
 
 ## 5. Compatibility test references
 
-- `tests/test_web_ui.py` asserts event ordering, payload fields, history,
-  busy-session behavior, error handling, and correlation IDs.
+- `tests/test_web_ui.py` asserts event ordering, payload fields, activity
+  correlation, history, busy-session behavior, error handling, and correlation
+  IDs.
+- `tests/test_activity.py` covers the versioned activity contract.
+- `tests/test_tool_contract.py` covers policy, retry, timeout, and error
+  taxonomy.
 - `tests/test_observability.py` covers structured telemetry helpers.
 - `support_agent/regression.py` runs the fixed evaluation dataset.
 
 Any breaking change to this contract requires an ADR in `ARCHITECTURE.md` and a
 parallel-run period for the legacy UI.
+
+---
+
+## 6. Version history
+
+| Version | Date | Change |
+| --- | --- | --- |
+| 1.0 | 2026-12-11 | Frozen M0 compatibility baseline |
+| 1.1 | 2026-12-12 | Additive versioned `activity` arrays on every SSE event; activity tests |

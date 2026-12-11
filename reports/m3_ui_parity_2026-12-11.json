@@ -1,0 +1,81 @@
+{
+  "experiment": "E-03",
+  "title": "UI/stream parity",
+  "status": "partial",
+  "run_date": "2026-12-11",
+  "branch": "latest",
+  "environment": {
+    "backend": "python web_app.py (single worker)",
+    "frontend": "Vite 8.4.2 dev server with /api, /health, /static proxy to 127.0.0.1:8000",
+    "browser": "Google Chrome 159.0.8154.58 (headless, Playwright Core driver)",
+    "node": "24.1.0",
+    "python": "3.12.15"
+  },
+  "build": {
+    "lint": "clean (oxlint)",
+    "typecheck_and_build": "pass",
+    "modules": 35,
+    "js_bytes": 267560,
+    "js_gzip_bytes": 82080,
+    "css_bytes": 34690,
+    "css_gzip_bytes": 7550
+  },
+  "checks": [
+    {
+      "name": "mobile layout 390x844",
+      "result": "pass",
+      "detail": "document scrollWidth 390; no horizontal overflow; composer placeholder fits"
+    },
+    {
+      "name": "mobile sidebar",
+      "result": "pass",
+      "detail": "overlay opens and closes; backdrop visible"
+    },
+    {
+      "name": "live streamed turn",
+      "result": "pass",
+      "detail": "verified 100/100; 4 activity steps; 1 tool card; no browser errors"
+    },
+    {
+      "name": "network failure and retry",
+      "result": "pass",
+      "detail": "aborted /api/chat produced a friendly error banner and failed assistant card; retry succeeded"
+    },
+    {
+      "name": "history restore",
+      "result": "pass",
+      "detail": "reload restored 2 messages and 1 conversation"
+    },
+    {
+      "name": "new conversation",
+      "result": "pass",
+      "detail": "welcome state and title reset"
+    },
+    {
+      "name": "demo toggle",
+      "result": "pass",
+      "detail": "Demo badge toggled on and off; a demo-mode session was created"
+    },
+    {
+      "name": "secret scan",
+      "result": "pass",
+      "detail": "no API key identifiers in frontend/src or the production bundle"
+    },
+    {
+      "name": "backend contract tests",
+      "result": "pass",
+      "detail": "97 passed, 4 skipped; includes tool contract, activity, and web SSE tests"
+    }
+  ],
+  "not_verified": [
+    "full accessibility audit",
+    "citation rendering (the API emits no citations until M4)",
+    "approval cards (M7)",
+    "durable history across a backend restart (M7)",
+    "automatic SSE reconnect/resume",
+    "cross-browser matrix",
+    "long-conversation performance",
+    "token-level streaming"
+  ],
+  "decision": "The React shell is viable as an opt-in preview. Keep the vanilla UI as the default fallback until G3 review and the remaining parity items are complete."
+}

@@ -1,11 +1,12 @@
 # NEXUS Progress Dashboard
 
-- **Last updated:** 2026-12-11
-- **Current phase:** Phase 0/M2 — framework comparison (G2 review pending)
-- **Implementation status:** **in progress** (M2 evidence complete; G2 review pending)
-- **Current milestone:** M2 (complete, awaiting G2 review); G0 conditional on user key rotation, G1 review pending
+- **Last updated:** 2026-12-12
+- **Current phase:** Phase 0/M3 — agent hardening + React shell (G3 review pending)
+- **Implementation status:** **in progress** (M3 code and UI evidence complete; G0/G1/G2/G3 reviews pending)
+- **Current milestone:** M3 (complete, awaiting G3 review); G0 conditional on owner key rotation, G1/G2 reviews pending
 - **Branch:** `latest`
-- **Baseline tests:** `82 passed, 4 skipped`
+- **Baseline tests:** `97 passed, 4 skipped`
+- **Frontend checks:** `npm run lint` clean; `npm run build` passed
 - **Repository cleanup commit:** `adfe2478` (pushed to `origin/latest`)
 - **Approval:** user requested implementation start on 2026-12-11; M0 scope approved
 
@@ -29,24 +30,32 @@
 | Live Gemini verification | Complete (current credentials) | `2 passed` live integration run; see E-00 |
 | LangSmith verification | Deferred to M9 | No live key/project |
 | API/SSE contract | Complete | `docs/API_CONTRACT.md` |
-| Structured turn telemetry | Complete | `support_agent/observability.py`; `82 passed, 4 skipped` |
+| Structured turn telemetry | Complete | `support_agent/observability.py`; `97 passed, 4 skipped` |
 | Framework comparison | Complete (G2 review pending) | E-02; `experiments/frameworks/`; ADR-010 |
+| Typed tool contract | Complete | `support_agent/tool_contract.py`; retry/timeout/error taxonomy tests |
+| Activity event contract | Complete | `support_agent/activity.py`; SSE `activity`; contract tests |
+| React/TypeScript shell | Complete (G3 review pending) | `frontend/`; lint/build clean; E-03 partial browser smoke |
+| UI stream/history/error parity | Partial | Stream, history, retry, responsive verified; citations/approvals durable history remain |
 
 ---
 
 ## 2. Baseline Evidence
 
 ```text
-Python: 3.12.16
+Python: 3.12.15
 Command: .venv/bin/pytest -o addopts='' -q
-Result: 82 passed, 4 skipped in 1.16s
+Result: 97 passed, 4 skipped in 1.24s
 Live integrations: RUN_LIVE_TESTS=1 ... tests/test_live_integrations.py -> 2 passed
 Fresh copy (no .env/.venv/DB/.git): init_db.py OK; pytest -> 72 passed, 2 skipped
 Live E-00 regression: 1/3 passed; 415.7 s; 38,542 tokens (provider 503/504 affected)
+Frontend: npm run lint -> clean; npm run build -> 35 modules, 267.56 kB JS (82.08 kB gzip)
+CLI smoke: printf 'quit\n' | python main.py -> exit 0
 ```
 
-The two skipped tests are opt-in live integration tests. E-00's provider failures
-are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
+The four skipped tests are the two opt-in live integration tests and two
+optional-framework parity tests. E-00's provider failures are recorded in
+`EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`. E-03's partial UI
+evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 
 ### Repository state after cleanup
 
@@ -74,7 +83,7 @@ are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
 | M0 Baseline + hygiene | In progress | G0 | All work done except owner key rotation |
 | M1 Fundamentals | Lab complete | G1 | E-01 recorded; owner practice + G1 review remain |
 | M2 Framework comparison | Complete | G2 | E-02 + ADR-010; 3 frameworks task-runnable, all 7 smoke-tested |
-| M3 Harden agent + React shell | Not started | G3 | — |
+| M3 Harden agent + React shell | Complete (G3 review pending) | G3 | Typed tool/activity contracts + React shell; E-03 partial |
 | M4 RAG fundamentals + pgvector | Not started | G4 | — |
 | M5 Advanced RAG | Not started | G5 | — |
 | M6 Agentic RAG | Not started | G6 | — |
@@ -85,7 +94,7 @@ are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
 | M11 Backend + cloud | Not started | G11 | — |
 | M12 Security + readiness | Not started | G12 | — |
 | M13 Integration + benchmark | Not started | GF | — |
-| UI track U1–U3 | Not started | — | Parallel to M3–M13 |
+| UI track U1–U3 | U1 complete (G3 review pending) | — | Parallel to M3–M13; U2/U3 remain |
 
 ---
 
@@ -153,6 +162,34 @@ are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
 - [x] Recorded ADR-010: keep LangGraph; any switch requires task-level evidence and a new ADR.
 - [ ] G2 review remains with the owner.
 
+### M3 agent hardening + React shell
+
+- [x] Preserved the existing planner/executor/tools/evaluator/correction graph.
+- [x] Added a typed tool contract (`support_agent/tool_contract.py`):
+  read-only vs side-effect policy, bounded timeout, one retry for read-only
+  transient failures, and a stable error taxonomy.
+- [x] Recorded per-tool attempts, duration, kind, error category, and duplicate
+  status in tool results without changing consent or idempotency rules.
+- [x] Added a versioned machine-readable activity contract
+  (`support_agent/activity.py`) and emitted `activity` alongside `timeline` in
+  every SSE event.
+- [x] Added deterministic tests: `tests/test_tool_contract.py`,
+  `tests/test_activity.py`, and an SSE activity assertion in `tests/test_web_ui.py`.
+- [x] Kept the CLI working (`python main.py` exit 0) and the backend suite green
+  (`97 passed, 4 skipped`).
+- [x] Built the React/TypeScript client in `frontend/` against the frozen SSE API:
+  typed models/parser, session bootstrap and history, streaming turn state,
+  friendly activity and tool cards, safe Markdown, retry/stop, conversation list,
+  demo toggle, responsive layout, and welcome examples.
+- [x] Verified `npm run lint` clean and `npm run build` passing.
+- [x] Ran browser smoke checks for a live turn, network abort/retry, reload
+  history, new conversation, demo toggle, and 390/1440 layouts.
+- [x] Kept the vanilla `web/` UI unchanged as the fallback.
+- [x] Recorded E-03 partial parity results and limitations.
+- [ ] Owner reviews E-03 and signs G3.
+- [ ] Full accessibility audit, citations, approval cards, durable history, and
+  automatic stream resume remain for U2/U3/M4/M7.
+
 ---
 
 ## 5. Pending Actions
@@ -186,7 +223,17 @@ are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
 - [x] Run LangGraph plus two other frameworks against it.
 - [x] Score all seven frameworks and record E-02.
 - [x] Record ADR-010 (stay on LangGraph unless a blocker is proven).
-- [ ] Review the parity evidence and sign G2 before M3.
+- [ ] Review the parity evidence and sign G2.
+
+### M3 closeout
+
+- [x] Keep the existing graph and CLI behavior.
+- [x] Add typed tool contract, retry/timeout policy, and error taxonomy.
+- [x] Emit machine-readable activity events on the SSE stream.
+- [x] Build and smoke-test the React/TypeScript shell against the frozen API.
+- [x] Preserve the vanilla UI as the fallback.
+- [x] Record E-03 partial parity evidence.
+- [ ] Owner reviews the UI, E-03, and evidence, then signs G3 before M4.
 
 ### Remaining documentation polish
 
@@ -231,6 +278,7 @@ are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
 | Cost/latency surprises | Medium | Open | Baseline + budgets |
 | Documentation drift | Medium | Mitigated | M0 reconciliation; doc health table |
 | Framework churn | Medium | Mitigated | E-02 evidence + ADR-010 keep LangGraph |
+| Review-gate backlog (G0–G3) | Medium | Open | Owner reviews E-00–E-03; no M4 work until G3 |
 
 ---
 
@@ -257,13 +305,13 @@ are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
 | `LEARNING_ROADMAP.md` | Approved | After G0 sign-off |
 | `REQUIREMENTS_CHECKLIST.md` | Living | Every milestone |
 | `CONCEPTS.md` | Baseline | After each experiment |
-| `ARCHITECTURE.md` | Draft + ADR-008/009/010 | After M4/M7/M11 decisions |
-| `HANDS_ON.md` | Draft | After each lab |
-| `EXPERIMENTS.md` | E-00/E-01/E-02 recorded | After every experiment |
+| `ARCHITECTURE.md` | Draft + ADR-008/009/010; frontend section updated | After M4/M7/M11 decisions |
+| `HANDS_ON.md` | Draft + M3 run/smoke instructions | After each lab |
+| `EXPERIMENTS.md` | E-00–E-03 recorded | After every experiment |
 | `DEBUGGING.md` | Baseline | After every fixed bug |
 | `INTERVIEW_QUESTIONS.md` | Baseline | After each milestone |
 | `PROGRESS.md` | Living | Every session |
-| `docs/API_CONTRACT.md` | Frozen v1.0 | Additive changes only |
+| `docs/API_CONTRACT.md` | Frozen v1.1 (activity additive) | Additive changes only |
 
 ---
 
@@ -325,6 +373,33 @@ are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
 - Deterministic suite: `82 passed, 4 skipped`; `ruff check .` clean.
 - Remaining: G2 review, plus the still-open G0 key rotation and G1 review.
 
+### 2026-12-11 — M3 agent hardening + React shell
+
+- Added `support_agent/tool_contract.py`: typed tool results, read-only vs
+  side-effect policy, bounded timeouts, one retry for transient read-only
+  failures, and a stable error taxonomy.
+- Kept the existing consent, duplicate-prevention, and graph behavior unchanged.
+- Added `support_agent/activity.py` and emitted versioned `activity` arrays on
+  every SSE event alongside the existing `timeline`.
+- Added `tests/test_tool_contract.py`, `tests/test_activity.py`, and an SSE
+  activity contract test. Full suite: `97 passed, 4 skipped`; ruff clean.
+- Built the React 19 + TypeScript + Vite client in `frontend/`:
+  - typed API models, SSE parser, and defensive normalization;
+  - `useChat` session bootstrap, history restore, streaming state, abort/retry,
+    conversation list, demo mode, and error handling;
+  - safe Markdown, friendly activity timeline, tool cards, plan view, citation
+    placeholders, verification badges, responsive sidebar/composer, and welcome
+    examples;
+  - custom design tokens and responsive CSS; no Tailwind dependency.
+- `npm run lint` clean; `npm run build` passed (35 modules; 82.08 kB gzip JS).
+- Browser smoke: 390/1440 layouts, live turn verified 100/100, 4 activity steps,
+  1 tool card, network abort + retry, reload history, new conversation, and demo
+  toggle; no browser errors.
+- Kept the vanilla `web/` UI unchanged as the fallback and recorded E-03 partial
+  parity in `EXPERIMENTS.md` plus `reports/m3_ui_parity_2026-12-11.json`.
+- Remaining: G3 review; citations/approvals/durable history/accessibility audit
+  are later milestones. G0 key rotation, G1, and G2 reviews are still pending.
+
 ---
 
 ## 11. Approval
@@ -339,9 +414,11 @@ are recorded in `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`.
 | G0 sign-off | Conditional: all M0 work complete except owner key rotation |
 | M1 lab continuation | Authorized 2026-12-11 (practice remains optional) |
 | M2 start | Authorized 2026-12-11 (“proceed”) |
+| M3 implementation | React shell + agent hardening implemented 2026-12-11 |
 | G2 sign-off | Pending owner review of E-02/ADR-010 |
+| G3 sign-off | Pending owner review of E-03 and M3 evidence |
 
-**Stop point:** M2 evidence is complete and the work stops at G2 pending owner
-review before M3. G0 remains conditionally open until the repository owner
-rotates the exposed keys and re-runs the live checks. No secret values are
-recorded here.
+**Stop point:** M3 code and UI evidence are complete. The work stops at G3
+pending owner review before M4. G0 remains conditionally open until the
+repository owner rotates the exposed keys and re-runs the live checks; G1 and G2
+reviews are also still pending. No secret values are recorded here.

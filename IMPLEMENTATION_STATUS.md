@@ -1,8 +1,9 @@
 # Implementation Status
 
-> **Current verified baseline (2026-12-11):** branch `latest`, Python 3.12.16,
-> `82 passed, 4 skipped` with `.venv/bin/pytest -o addopts='' -q`. The M0
-> baseline refresh and API contract are recorded in `PROGRESS.md` and
+> **Current verified baseline (2026-12-12):** branch `latest`, Python 3.12.15,
+> `97 passed, 4 skipped` with `.venv/bin/pytest -o addopts='' -q`. The M0
+> baseline refresh, API contract, M3 tool/activity contracts, and React shell
+> evidence are recorded in `PROGRESS.md`, `EXPERIMENTS.md`, and
 > `docs/API_CONTRACT.md`. The narrative below retains its original audit date
 > and is updated where a claim is still used as evidence.
 
@@ -130,7 +131,7 @@ Status legend:
 
 | Command | Result |
 | --- | --- |
-| `pytest -o addopts='' -q` | **82 passed, 4 skipped** (skips are opt-in live and optional-framework tests) |
+| `pytest -o addopts='' -q` | **97 passed, 4 skipped** (skips are opt-in live and optional-framework tests) |
 | `ruff check . --exclude .venv` | **All checks passed** |
 | `python -m compileall -q support_agent tests tech_support_agent.py main.py init_db.py build_knowledge_base.py` | **OK** |
 | `printf 'quit\n' \| python main.py` | CLI started, model reported, exited **0** |

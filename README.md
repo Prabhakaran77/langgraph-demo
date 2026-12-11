@@ -224,6 +224,28 @@ python web_app.py --demo-self-correction
 `WEB_HOST` and `WEB_PORT` override the defaults (`127.0.0.1:8000`). For
 development, `uvicorn web_app:app --reload` also works.
 
+### React client (M3 preview)
+
+A React + TypeScript + Vite client lives in [`frontend/`](frontend/). It uses the
+same backend and SSE contract; the vanilla UI remains the default fallback until
+parity and G3 approval.
+
+```bash
+# terminal 1: backend
+source .venv/bin/activate
+python web_app.py
+
+# terminal 2: React client
+cd frontend
+npm install
+npm run dev
+# http://localhost:5173
+```
+
+Vite proxies `/api`, `/health`, and `/static` to `http://127.0.0.1:8000`, so no
+API key or base URL is needed in the browser. See `frontend/README.md` for
+lint/build commands and known gaps (citations, approvals, durable history).
+
 What the UI shows per turn:
 
 - **Workflow timeline** — Planning, Searching Knowledge Base, Checking VPN
@@ -248,8 +270,9 @@ How it is wired:
   `graph.stream(state, config=run_config(...), stream_mode=["updates", "values"])`,
   translates node updates into SSE events, then persists the turn with
   `carry_state()`.
-- The frontend is vanilla HTML/CSS/JS in `web/`; there is no build step and no
-  external CDN dependency.
+- The default frontend is vanilla HTML/CSS/JS in `web/`; there is no build step
+  and no external CDN dependency. The opt-in React client is in `frontend/` and
+  talks to the same API through the Vite proxy.
 
 HTTP/SSE endpoints:
 

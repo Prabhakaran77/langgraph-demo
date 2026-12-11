@@ -1,8 +1,8 @@
 # NEXUS Experiments Register
 
-- **Version:** 0.2
-- **Date:** 2026-12-11
-- **Status:** E-00 baseline, E-01 prompting, and E-02 framework parity recorded; results are added only after a reproducible run
+- **Version:** 0.3
+- **Date:** 2026-12-12
+- **Status:** E-00 baseline, E-01 prompting, E-02 framework parity, and E-03 partial UI/stream parity recorded; results are added only after a reproducible run
 - **Rule:** every comparison uses the same dataset, model, hardware, and metrics unless the experiment explicitly studies one of those variables.
 
 ---
@@ -104,7 +104,7 @@
 | E-00 | M0 | What is the reproducible baseline? | Current agent | Complete |
 | E-01 | M1 | How do prompt strategies affect quality/tokens? | zero-shot, few-shot, schema | Complete (small sample) |
 | E-02 | M2 | Which framework fits NEXUS? | 7 frameworks | Complete (3 task-runnable) |
-| E-03 | M3 | Does the React shell preserve API behavior? | vanilla vs React | Planned |
+| E-03 | M3 | Does the React shell preserve API behavior? | vanilla vs React | Partial (event parity, history, errors, mobile) |
 | E-04 | M4 | What is retrieval quality on the VPN corpus? | dense baseline | Planned |
 | E-05 | M4 | Which chunking strategy is best? | fixed, recursive, semantic, sentence-window | Planned |
 | E-06 | M4 | Which embedding model is best? | 2+ models | Planned |
@@ -158,8 +158,10 @@
 
 **Question:** Can the React client replace the vanilla UI without behavior loss?
 **Variants:** vanilla, React.
+**Procedure:** run the same backend, exercise a live VPN turn, abort/retry, reload history, switch conversations, and check mobile/desktop layouts.
 **Metrics:** event parity, history restore, error/retry, mobile, accessibility.
 **Decision:** switch default only after parity and approval.
+**Status:** partial — the React shell passes event, history, error/retry, and responsive checks; citations, approvals, durable history, and the full accessibility audit remain.
 
 ### E-04 — Retrieval baseline
 
@@ -481,6 +483,55 @@ No rewrite is approved. Revisit only with a concrete M4–M7 blocker and a new A
 **Limitations:** Three runnable implementations, seven scores, one machine, warm
 package cache, deterministic fixtures, and author-assigned criterion scores.
 The scores are decision support, not a benchmark.
+
+---
+
+### E-03 — UI/stream parity (partial, React shell vs vanilla)
+
+- **Date:** 2026-12-11
+- **Branch:** `latest`
+- **Backend:** `python web_app.py`, single worker, in-memory sessions
+- **Frontend:** Vite 8.4.2 dev server with `/api`, `/health`, and `/static` proxied to `http://127.0.0.1:8000`
+- **Browser:** Google Chrome 159 headless via Playwright Core
+- **Artifact:** `reports/m3_ui_parity_2026-12-11.json`
+- **Build:** `npm run lint` clean; `npm run build` passed (35 modules; 267.56 kB JS / 82.08 kB gzip; 34.69 kB CSS / 7.55 kB gzip)
+- **Contract tests:** `.venv/bin/pytest -o addopts='' -q` → 97 passed, 4 skipped
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| SSE turn parity | Pass | Live turn rendered `Verified 100/100`, 4 activity steps, and 1 tool card |
+| API error path | Pass | Aborted `/api/chat` showed a friendly banner and failed assistant card |
+| Retry | Pass | Retry after the abort completed and replaced the failed card |
+| History restore | Pass | Reload restored 2 messages and 1 conversation from the session |
+| New conversation | Pass | Welcome state and title reset; backend session created |
+| Responsive layout | Pass | 390×844 and 1440×900; no horizontal overflow; mobile sidebar opens/closes |
+| Demo mode | Pass | Toggle switched the badge and created a demo-mode session |
+| Secret scan | Pass | No API-key identifiers in `frontend/src` or the production bundle |
+| Accessibility | Partial | Labels, focus styles, reduced motion, and keyboard send exist; no full audit yet |
+| Citations | Not tested | The API emits no citations until M4 |
+| Durable history | Not tested | Sessions are in memory until M7 |
+
+**Findings**
+
+1. The React client can consume the frozen SSE contract without backend changes;
+   event ordering, terminal states, and correlation IDs match the vanilla UI.
+2. Streaming is event-level, not token-level. The UI shows progress during
+   planning/tools/evaluation and the final answer when the turn completes.
+3. Abort/retry works, but a dropped stream is not resumed automatically; the
+   user retries the last turn and the backend state remains authoritative.
+4. Browser history is a local convenience. Reload works because the session ID
+   is stored and `POST /api/session` returns display history; a backend restart
+   still loses the conversation.
+5. The citation components and types are ready, but no source data is fabricated
+   until M4 returns real citations.
+
+**Decision:** Keep the React shell as an opt-in preview. The vanilla UI remains
+the default fallback until G3 review and the remaining parity items are complete.
+No big-bang cutover and no backend rewrite.
+
+**Limitations:** One browser engine, two viewport sizes, one live provider turn,
+no committed browser-test harness, no accessibility audit, no citation or
+approval coverage, and no long-conversation/performance test.
 
 ---
 

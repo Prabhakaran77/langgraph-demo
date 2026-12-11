@@ -33,10 +33,10 @@ from .prompts import (
 from .state import AgentState
 from .tool_contract import (
     ErrorCategory,
-    ToolResult as ToolResultRecord,
     execute_tool,
     tool_policy,
 )
+from .tool_contract import ToolResult as ToolResultRecord
 from .tools import SIDE_EFFECT_TOOL_NAMES
 from .tracing import annotate_run
 

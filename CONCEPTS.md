@@ -1098,10 +1098,10 @@ See C18. Additional focus: separate retrieval quality from generation quality so
 6. **Use cases:** Support chat, citations, approvals, history, admin.
 7. **Alternatives:** Vanilla JS, Vue, Svelte, server-rendered UI.
 8. **Trade-offs:** Build complexity vs maintainability/type safety; bundle size; learning curve.
-9. **In NEXUS:** React + TypeScript + Vite + Tailwind; preserve vanilla UI as fallback until parity.
+9. **In NEXUS:** React + TypeScript + Vite with custom CSS design tokens; Tailwind deferred. Preserve vanilla UI as fallback until parity.
 10. **Test/evaluate:** Typecheck, unit/component tests, build size, accessibility, browser tests.
 11. **Failures:** State races, stale closures, XSS, hydration issues, bundle bloat.
-12. **Finding pending:** U1.
+12. **Finding (M3):** The shell builds cleanly (35 modules, 82.08 kB gzip JS) and passes live-turn, retry, history, and mobile smoke checks. Vanilla remains the fallback; a full accessibility audit is U3.
 
 ## H2. Streaming responses and activity events
 
@@ -1113,10 +1113,10 @@ See C18. Additional focus: separate retrieval quality from generation quality so
 6. **Use cases:** Token streaming, tool events, approval waits, progress.
 7. **Alternatives:** Polling, long polling, WebSocket, full-response JSON.
 8. **Trade-offs:** Complexity vs UX; proxy buffering; reconnect semantics; ordering.
-9. **In NEXUS:** Keep SSE; add true token streaming where the provider supports it; define a stable event schema.
+9. **In NEXUS:** Keep SSE; add true token streaming where the provider supports it; define a stable event schema. M3 emits `status`, `plan`, `tool`, `evaluation`, `correction`, and terminal events with a versioned `activity` array.
 10. **Test/evaluate:** Time-to-first-token, event ordering, reconnect, error handling, proxy compatibility.
 11. **Failures:** Buffered streams, lost events, duplicate messages, partial JSON.
-12. **Finding pending:** U1.
+12. **Finding (M3):** Event-level streaming works end to end; abort/retry is verified. Token-level streaming and automatic resume remain future work.
 
 ## H3. Citations and provenance UX
 
@@ -1143,10 +1143,10 @@ See C18. Additional focus: separate retrieval quality from generation quality so
 6. **Use cases:** “Searching internal VPN documentation”, “Creating a support ticket”.
 7. **Alternatives:** Spinner only, raw logs, no activity.
 8. **Trade-offs:** Transparency vs information overload; hiding too much vs exposing internals.
-9. **In NEXUS:** Use the existing event translation as a baseline; add citation/approval events.
+9. **In NEXUS:** Use the existing event translation as a baseline; add citation/approval events. M3 adds a versioned activity contract and friendly timeline/tool cards.
 10. **Test/evaluate:** Event accuracy, user comprehension, no sensitive leakage.
 11. **Failures:** Misleading labels, stuck indicators, duplicate events.
-12. **Finding pending:** U2.
+12. **Finding (M3):** Real backend steps render as Planning/Searching/Evaluating/Verified; raw prompts and chain-of-thought are not exposed. Source names and approval waits remain M4/M7.
 
 ## H5. Conversation history and session continuity
 
@@ -1161,7 +1161,7 @@ See C18. Additional focus: separate retrieval quality from generation quality so
 9. **In NEXUS:** In-memory now; durable checkpointer in M7; React history UI in U1.
 10. **Test/evaluate:** Refresh, restart, cross-device, isolation, retention.
 11. **Failures:** Lost history, cross-user leakage, stale state, orphaned approvals.
-12. **Finding pending:** M7/U1.
+12. **Finding (M3):** Browser reload restores conversation display through the session ID; backend restart still loses state. Durable history and multi-tab isolation are M7.
 
 ## H6. Error handling, retry, and accessibility
 

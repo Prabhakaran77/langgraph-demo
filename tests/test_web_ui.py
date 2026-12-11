@@ -464,6 +464,44 @@ def test_turn_events_carry_request_and_turn_ids(temp_db, support_tools):
         assert data.get("turn_id") == turn_id
 
 
+def test_streamed_events_include_versioned_activity(temp_db, support_tools):
+    planner = ScriptedStructuredLLM([plan_response(requires_tools=True)])
+    executor = ScriptedChatLLM(
+        [
+            tool_call(
+                "search_vpn_knowledge_base",
+                {"query": "install VPN on Windows"},
+                "call_search",
+            ),
+            "Install the client, sign in, and approve the MFA prompt.",
+        ]
+    )
+    judge = ScriptedStructuredLLM(
+        [evaluation_response(91, feedback="Grounded and complete.")]
+    )
+    graph = build_agent(executor, planner, judge, support_tools)
+    client = make_client(graph)
+    session = new_session(client)
+
+    events = chat(client, session["session_id"], "How do I install the VPN?")
+
+    for _name, data in events:
+        activity = data.get("activity")
+        assert isinstance(activity, list)
+        for entry in activity:
+            assert entry["schema_version"] == "1.0"
+            assert entry["request_id"] == data["request_id"]
+            assert entry["turn_id"] == data["turn_id"]
+        if "timeline" in data:
+            assert len(activity) == len(data["timeline"])
+
+    labels = [entry["label"] for entry in events[-1][1]["activity"]]
+    assert labels[0] == "Planning"
+    assert "Searching Knowledge Base" in labels
+    assert "Evaluating Response" in labels
+    assert labels[-1] == "Verified"
+
+
 def test_index_and_health_endpoints(temp_db, support_tools):
     planner = ScriptedStructuredLLM([])
     executor = ScriptedChatLLM([])

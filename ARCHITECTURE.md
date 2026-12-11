@@ -37,7 +37,8 @@ Web ─┘         │
                └──► optional LangSmith hooks
 
 FastAPI/SSE adapter ──► in-memory SessionStore
-Vanilla HTML/CSS/JS UI
+├── Vanilla HTML/CSS/JS UI (default fallback)
+└── React + TypeScript client (M3 preview, port 5173)
 ```
 
 **Verified properties**
@@ -45,8 +46,11 @@ Vanilla HTML/CSS/JS UI
 - `support_agent/graph.py::build_agent()` compiles planner → executor → tools → evaluator → correction → finalize.
 - `support_agent/state.py` defines `AgentState` and `carry_state()`; there is no checkpointer.
 - `support_agent/tools.py` exposes five tools; four mutate or read SQLite.
+- `support_agent/tool_contract.py` adds typed results, policy, timeout, retry, and error categories without changing graph permissions.
+- `support_agent/activity.py` emits a versioned activity contract; `support_agent/web.py` includes it on every SSE event.
 - `support_agent/web.py` translates graph updates into SSE events with an in-memory session store.
-- Tests: `82 passed, 4 skipped`.
+- `frontend/` contains the React/TS client; `npm run lint` and `npm run build` pass.
+- Tests: `97 passed, 4 skipped`.
 - No auth, ACL, pgvector, Redis, Neo4j, Docker, or cloud deployment.
 
 **Known constraints**
@@ -55,6 +59,7 @@ Vanilla HTML/CSS/JS UI
 - one knowledge source; no citation model;
 - no true token streaming;
 - no durable approvals or idempotency across restarts;
+- React client is opt-in until parity and G3 approval;
 - Gemini-specific wiring;
 - documentation drift in at least one existing file.
 
@@ -354,13 +359,26 @@ Current `/api/session` and `/api/chat` remain as compatibility aliases until the
 
 ## 11. Frontend Architecture
 
-- **Stack:** React + TypeScript + Vite + Tailwind CSS.
-- **State:** local stream state + server-backed sessions; no secrets in localStorage.
-- **Streaming:** `fetch` + SSE parser; abort/retry; ordered events; reconnect strategy.
-- **Components:** chat shell, message bubbles, activity timeline, tool cards, citation panel, approval card, history sidebar, error/retry, welcome examples.
-- **Accessibility:** keyboard navigation, ARIA labels, focus management, contrast, reduced motion.
-- **Security:** render markdown safely (sanitize), never inject raw HTML, never expose prompts/tokens, CSP.
-- **Fallback:** current vanilla UI remains at a fallback route until parity.
+- **Stack:** React + TypeScript + Vite. Styling uses custom CSS design tokens in
+  M3; Tailwind remains deferred until component volume or team workflow justifies
+  it.
+- **Status:** M3 React shell implemented in `frontend/` as an opt-in preview.
+  The vanilla UI remains the default fallback until parity and G3 approval.
+- **State:** local stream state + server-backed in-memory sessions; the browser
+  stores only session/conversation identifiers and display metadata, never
+  secrets or model credentials.
+- **Streaming:** `fetch` + an incremental SSE parser; ordered events; abort and
+  retry. Automatic stream resume is not implemented yet; the user retries the
+  last turn after a transport failure.
+- **Components:** chat shell, message bubbles, safe Markdown, ActivityTimeline,
+  ToolActivity, PlanView, verification badges, CitationList (ready for M4),
+  history sidebar, error/retry, welcome examples, and responsive composer.
+- **Accessibility:** semantic labels, keyboard send, Escape/⌘K handling, focus
+  styles, reduced-motion support. A full audit remains in U3.
+- **Security:** no raw HTML injection; safe URL allowlist; markdown rendered as
+  React text nodes; no prompts, tokens, or chain-of-thought in the client.
+- **Fallback:** `web/` remains unchanged at port 8000; Vite proxies `/api`,
+  `/health`, and `/static` so both clients share one backend.
 
 ---
 
@@ -450,10 +468,11 @@ Local development uses Docker Compose once M11 introduces it. Before that, the e
 
 ### ADR-007 — React/TypeScript replaces vanilla UI after parity
 
-**Status:** proposed.
+**Status:** accepted (2026-12-11; shell implemented, cutover pending).
 **Context:** Enterprise UI requirements.
 **Decision:** Build React client against existing SSE API; keep vanilla fallback.
-**Consequences:** Two UIs temporarily; parity tests; no big-bang rewrite.
+**Consequences:** Two UIs temporarily; parity tests; no big-bang rewrite. The
+React shell is opt-in until G3 and remaining parity items are approved.
 
 ### ADR-008 — Do not rewrite Git history in M0; rotate credentials instead
 
