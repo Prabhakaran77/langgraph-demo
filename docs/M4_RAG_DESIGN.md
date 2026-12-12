@@ -3,7 +3,7 @@
 - **Status:** **Approved 2026-12-12; implemented and offline-validated.** G4 review pending.
 - **Date:** 2026-12-12 (design approved and implemented the same day)
 - **Branch:** `latest`
-- **Implementation:** M4 code in commit `4402783e` plus the pgvector first-run bootstrap fixes described below.
+- **Implementation:** M4 code in commit `4402783e`, pgvector bootstrap fix `05417945`, and G4 evidence package `45bdea8b`.
 - **Baseline:** M3 commit `bbb87dcd`; `97 passed, 4 skipped`; React client was an opt-in preview; retrieval was one PDF in FAISS with 59 vectors at 3072 dimensions.
 - **Current validation:** `129 passed, 6 skipped` without a test database; `131 passed, 4 skipped` with `TEST_DATABASE_URL`; ruff clean; React lint/build clean.
 - **Gate state:** G3 approved 2026-12-12. G1/G2 deferred by the owner pending evidence review. G0 key rotation is still unconfirmed. G4 is pending this evidence review.

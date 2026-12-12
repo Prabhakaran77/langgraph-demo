@@ -9,7 +9,7 @@
 - **Current tests:** `129 passed, 6 skipped` default; `131 passed, 4 skipped` with `TEST_DATABASE_URL`
 - **Frontend checks:** `npm run lint` clean; `npm run build` passed
 - **Repository cleanup commit:** `adfe2478` (pushed to `origin/latest`)
-- **M4 implementation commit:** `4402783e` (pushed to `origin/latest`) plus pgvector bootstrap fixes
+- **M4 implementation commits:** `4402783e` (implementation), `05417945` (pgvector bootstrap fix), `45bdea8b` (G4 evidence package); all pushed to `origin/latest`
 - **Approval:** M4 design and experiment plan approved 2026-12-12; M0–M3 scope approved earlier
 
 ---
