@@ -38,23 +38,29 @@ def activity_from_timeline(
 ) -> List[Dict[str, Any]]:
     """Convert recorder timeline entries into public activity events.
 
-    Unknown fields are retained as metadata rather than dropped, so future
-    timeline additions stay compatible with older clients.
+    Only the documented public timeline fields are exposed.  Arbitrary entries
+    added to the internal timeline are never copied into public metadata.
     """
 
     events: List[Dict[str, Any]] = []
-    known = {"id", "phase", "label", "detail", "status", "kind", "timestamp"}
     for entry in timeline:
-        metadata = {
-            key: value for key, value in entry.items() if key not in known
-        }
+        metadata: Dict[str, Any] = {}
+        tool = entry.get("tool")
+        if isinstance(tool, str) and tool:
+            metadata["tool"] = tool
+        attempt = entry.get("attempt")
+        if attempt is not None:
+            try:
+                metadata["attempt"] = max(0, int(attempt))
+            except (TypeError, ValueError):
+                pass
         event = ActivityEvent(
             id=str(entry.get("id") or ""),
             request_id=request_id,
             turn_id=turn_id,
             phase=str(entry.get("phase") or "status"),
             label=str(entry.get("label") or ""),
-            detail=str(entry.get("detail") or ""),
+            detail=str(entry.get("detail") or "")[:500],
             status=str(entry.get("status") or "running"),
             kind=str(entry.get("kind") or "status"),
             timestamp=str(entry.get("timestamp") or ""),

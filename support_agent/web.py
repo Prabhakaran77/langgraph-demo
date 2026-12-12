@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.callbacks import UsageMetadataCallbackHandler
@@ -37,6 +37,19 @@ from .observability import (
     summarize_tool_records,
     usage_totals,
 )
+from .public_payloads import (
+    CONTRACT_VERSION,
+    CONTENT_CHARS,
+    PublicContext,
+    project_assistant,
+    project_citations,
+    project_evaluation,
+    project_history_turn,
+    project_plan,
+    project_tool,
+    project_tool_timeline,
+    protect_text,
+)
 from .rag.access import (
     AccessContextError,
     RetrievalAccess,
@@ -51,22 +64,6 @@ LOGGER = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 SESSION_TTL_SECONDS = 6 * 60 * 60
 MAX_SESSIONS = 200
-
-TOOL_LABELS = {
-    "search_vpn_knowledge_base": "Searching Knowledge Base",
-    "check_vpn_user": "Checking VPN Account",
-    "create_support_ticket": "Creating Support Ticket",
-    "provision_vpn_user": "Provisioning VPN Account",
-    "update_ticket": "Updating Support Ticket",
-}
-
-TOOL_PHASES = {
-    "search_vpn_knowledge_base": "searching_knowledge_base",
-    "check_vpn_user": "checking_vpn_account",
-    "create_support_ticket": "creating_support_ticket",
-    "provision_vpn_user": "provisioning_vpn_account",
-    "update_ticket": "updating_support_ticket",
-}
 
 DEFAULT_EXAMPLES = [
     "My VPN stopped working. My name is Bob Smith.",
@@ -264,107 +261,9 @@ def _last_ai_text(state: Dict[str, Any]) -> str:
     return ""
 
 
-def _tool_status(record: Dict[str, Any]) -> str:
-    if record.get("blocked"):
-        return "blocked"
-    if record.get("success"):
-        return "success"
-    return "failed"
-
-
-def _tool_detail(record: Dict[str, Any]) -> str:
-    tool_name = str(record.get("tool") or "")
-    args = record.get("args") or {}
-    if record.get("blocked"):
-        return str(record.get("result") or "").removeprefix("BLOCKED: ")[:240]
-    if not record.get("success"):
-        return str(record.get("result") or "").removeprefix("ERROR: ")[:240]
-    if tool_name == "search_vpn_knowledge_base":
-        query = args.get("query") or args.get("input") or ""
-        detail = f"Query: {query}" if query else "Knowledge base searched"
-        retrieval = record.get("retrieval") or {}
-        if retrieval:
-            hits = int(retrieval.get("hit_count") or 0)
-            detail += f" · {hits} source{'s' if hits != 1 else ''}"
-            if retrieval.get("zero_hit"):
-                detail += " · no evidence"
-        return detail
-    if tool_name in {"check_vpn_user", "provision_vpn_user"}:
-        employee = args.get("employee_name") or ""
-        return f"Employee: {employee}" if employee else ""
-    if tool_name == "create_support_ticket":
-        issue = args.get("issue_type") or ""
-        return f"Issue: {issue}" if issue else ""
-    if tool_name == "update_ticket":
-        ticket_id = args.get("ticket_id") or ""
-        status = args.get("status") or ""
-        return f"Ticket {ticket_id} → {status}".strip()
-    return ""
-
-
-def _public_tool(record: Dict[str, Any], index: int) -> Dict[str, Any]:
-    tool_name = str(record.get("tool") or "tool")
-    payload = {
-        "id": f"tool-{index}-{record.get('timestamp') or uuid.uuid4().hex[:8]}",
-        "tool": tool_name,
-        "label": TOOL_LABELS.get(tool_name, tool_name.replace("_", " ").title()),
-        "args": _json_safe(record.get("args") or {}),
-        "result": str(record.get("result") or ""),
-        "success": bool(record.get("success")),
-        "blocked": bool(record.get("blocked")),
-        "duplicate": bool(record.get("skipped_duplicate")),
-        "timestamp": str(record.get("timestamp") or ""),
-    }
-    if tool_name == "search_vpn_knowledge_base":
-        payload["citations"] = _json_safe(record.get("citations") or [])
-        payload["retrieval"] = _json_safe(record.get("retrieval") or {})
-    return payload
-
-
-def _public_evaluation(
-    evaluation: Dict[str, Any],
-    score: int,
-    threshold: int,
-    attempt: int,
-) -> Dict[str, Any]:
-    dimensions = {
-        "Factual correctness": int(evaluation.get("factual_correctness") or 0),
-        "Relevance": int(evaluation.get("relevance") or 0),
-        "RAG grounding": int(evaluation.get("rag_grounding") or 0),
-        "Tool selection": int(evaluation.get("tool_selection") or 0),
-        "Instruction compliance": int(
-            evaluation.get("instruction_compliance") or 0
-        ),
-        "Response completeness": int(evaluation.get("response_completeness") or 0),
-    }
-    return {
-        "score": int(score),
-        "passed": bool(evaluation.get("passed")),
-        "verification_status": str(
-            evaluation.get("verification_status") or "unknown"
-        ),
-        "threshold": int(threshold),
-        "issues": [str(item) for item in evaluation.get("issues") or []],
-        "feedback": str(
-            evaluation.get("feedback")
-            or evaluation.get("evaluation_reason")
-            or ""
-        ),
-        "evaluation_reason": str(evaluation.get("evaluation_reason") or ""),
-        "judge_fallback": bool(evaluation.get("judge_fallback")),
-        "needs_replan": bool(evaluation.get("needs_replan")),
-        "failed_criteria": _json_safe(evaluation.get("failed_criteria") or []),
-        "suggested_correction": str(
-            evaluation.get("suggested_correction") or ""
-        ),
-        "dimensions": dimensions,
-        "attempt": int(attempt),
-    }
-
-
 def _sse(event: str, data: Dict[str, Any]) -> str:
     payload = json.dumps(
-        _json_safe(data),
+        _json_safe({**data, "contract_version": CONTRACT_VERSION}),
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -392,6 +291,9 @@ class TurnRecorder:
         self.evaluation_threshold = evaluation_threshold
         self.request_id = request_id
         self.turn_id = turn_id
+        self.public_context = PublicContext(
+            request_id=request_id, turn_id=turn_id
+        )
         self._counter = 0
         self._evaluating_entry_id: Optional[str] = None
         self.citations: List[Dict[str, Any]] = []
@@ -429,9 +331,7 @@ class TurnRecorder:
         return f"tl-{self._counter}"
 
     def _add_citations(self, citations: List[Dict[str, Any]]) -> None:
-        for citation in citations:
-            if not isinstance(citation, dict):
-                continue
+        for citation in project_citations(citations, self.public_context):
             chunk_id = str(citation.get("chunk_id") or "")
             key = chunk_id or (
                 f"{citation.get('document_id')}|{citation.get('page')}|"
@@ -500,6 +400,7 @@ class TurnRecorder:
     def _event(self, event_type: str, **data: Any) -> Tuple[str, Dict[str, Any]]:
         return event_type, {
             **data,
+            "contract_version": CONTRACT_VERSION,
             "request_id": self.request_id,
             "turn_id": self.turn_id,
             "timeline": self.assistant["timeline"],
@@ -536,13 +437,7 @@ class TurnRecorder:
                     "Revising the plan after evaluation feedback",
                     status="running",
                 )
-            plan = {
-                "goal": str(update.get("user_goal") or ""),
-                "tasks": _json_safe(update.get("execution_plan") or []),
-                "summary": str(update.get("plan_summary") or ""),
-                "requires_tools": bool(update.get("plan_requires_tools")),
-                "status": str(update.get("plan_status") or "planned"),
-            }
+            plan = project_plan(update, self.public_context)
             self.assistant["plan"] = plan
             task_count = len(plan["tasks"])
             detail = (
@@ -575,19 +470,21 @@ class TurnRecorder:
 
         elif node == "tools":
             for index, record in enumerate(update.get("tool_results") or []):
-                tool_name = str(record.get("tool") or "tool")
-                label = TOOL_LABELS.get(
-                    tool_name, tool_name.replace("_", " ").title()
+                tool_name = str(record.get("tool") or "")
+                if tool_name == "search_vpn_knowledge_base":
+                    self.public_context.note_sensitive(record.get("result"))
+                timeline_entry = project_tool_timeline(
+                    record, index, self.public_context
                 )
                 self._add_timeline(
-                    TOOL_PHASES.get(tool_name, "tool"),
-                    label,
-                    _tool_detail(record),
-                    status=_tool_status(record),
-                    kind="tool",
-                    tool=tool_name,
+                    timeline_entry["phase"],
+                    timeline_entry["label"],
+                    timeline_entry["detail"],
+                    status=timeline_entry["status"],
+                    kind=timeline_entry["kind"],
+                    tool=timeline_entry["tool"],
                 )
-                public_tool = _public_tool(record, index)
+                public_tool = project_tool(record, index, self.public_context)
                 self.assistant["tools"].append(public_tool)
                 self._add_citations(public_tool.get("citations") or [])
                 events.append(self._event("tool", tool=public_tool))
@@ -607,8 +504,8 @@ class TurnRecorder:
                 evaluation.get("verification_status") or "unknown"
             )
             attempt = int(self.assistant.get("correction_attempts") or 0)
-            public_eval = _public_evaluation(
-                evaluation, score, threshold, attempt
+            public_eval = project_evaluation(
+                evaluation, score, threshold, attempt, self.public_context
             )
             self.assistant["evaluations"].append(public_eval)
             self.assistant["score"] = score
@@ -708,9 +605,22 @@ class TurnRecorder:
         else:
             verification, label = "failed", "Failed"
 
-        final_text = str(
-            state.get("final_response") or _last_ai_text(state) or ""
-        ).strip()
+        for record in state.get("tool_results") or []:
+            if (
+                isinstance(record, dict)
+                and record.get("tool") == "search_vpn_knowledge_base"
+            ):
+                self.public_context.note_sensitive(record.get("result"))
+        for record in state.get("retrieved_context") or []:
+            if isinstance(record, dict):
+                self.public_context.note_sensitive(record.get("content"))
+
+        final_text = protect_text(
+            state.get("final_response") or _last_ai_text(state) or "",
+            self.public_context,
+            max_chars=CONTENT_CHARS,
+            collapse=False,
+        )
         if not final_text:
             final_text = (
                 "I could not complete this request. Please try again or ask "
@@ -718,6 +628,13 @@ class TurnRecorder:
             )
             verification, label = "failed", "Failed"
 
+        public_eval = project_evaluation(
+            evaluation,
+            score,
+            threshold,
+            int(state.get("correction_attempts") or 0),
+            self.public_context,
+        )
         self.assistant.update(
             {
                 "content": final_text,
@@ -728,16 +645,9 @@ class TurnRecorder:
                 "best_score": best_score,
                 "threshold": threshold,
                 "execution_status": execution_status,
-                "issues": [
-                    str(item) for item in evaluation.get("issues") or []
-                ],
-                "feedback": str(evaluation.get("feedback") or ""),
-                "evaluation": _public_evaluation(
-                    evaluation,
-                    score,
-                    threshold,
-                    int(state.get("correction_attempts") or 0),
-                ),
+                "issues": public_eval["issues"],
+                "feedback": public_eval["feedback"],
+                "evaluation": public_eval,
                 "correction_attempts": int(
                     state.get("correction_attempts") or 0
                 ),
@@ -763,6 +673,9 @@ class TurnRecorder:
             kind="verification",
         )
         self.current_status = label
+        self.assistant = project_assistant(
+            self.assistant, self.public_context
+        )
         return self.assistant
 
 
