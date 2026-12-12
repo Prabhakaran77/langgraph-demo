@@ -54,6 +54,7 @@ def apply_migrations(
         raise MigrationError("no migration files found")
     applied: List[str] = []
     with conn.cursor() as cursor:
+        cursor.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
         cursor.execute(
             sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(
                 sql.Identifier(schema)

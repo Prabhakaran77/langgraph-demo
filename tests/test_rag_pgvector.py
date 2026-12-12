@@ -174,9 +174,19 @@ def test_ingestion_search_and_acl_filtering_round_trip(store: PgVectorStore) -> 
         model=MODEL,
         dimension=DIMENSION,
     )
+    both_hits = store.search(
+        query,
+        k=4,
+        tenant_id="demo",
+        acl_tags=["employee", "admin"],
+        strategy=STRATEGY,
+        model=MODEL,
+        dimension=DIMENSION,
+    )
 
     assert [hit.document_id for hit in employee_hits] == ["doc-vpn-windows"]
-    assert {hit.document_id for hit in admin_hits} == {
+    assert [hit.document_id for hit in admin_hits] == ["doc-vpn-admin-runbook"]
+    assert {hit.document_id for hit in both_hits} == {
         "doc-vpn-windows",
         "doc-vpn-admin-runbook",
     }

@@ -26,6 +26,14 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _as_floats(value: Any) -> List[float]:
+    """Convert pgvector/numpy/list values into plain floats for the protocol."""
+
+    if hasattr(value, "to_list"):
+        value = value.to_list()
+    return [float(item) for item in value]
+
+
 def _version_row_id(spec: DocumentSpec, strategy: str, model: str, dim: int) -> str:
     return f"{spec.id}@{spec.version}::{strategy}::{model}::{dim}"
 
@@ -62,11 +70,22 @@ class PgVectorStore:
             ) from exc
         with conn.cursor() as cursor:
             cursor.execute(
-                sql.SQL("SET search_path TO {}").format(
+                sql.SQL("SET search_path TO {}, public").format(
                     sql.Identifier(self.schema)
                 )
             )
-        register_vector(conn)
+        try:
+            register_vector(conn)
+        except psycopg.ProgrammingError:
+            # The vector extension is created by the first migration. Until
+            # then, this connection can still run the migration itself.
+            conn.rollback()
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    sql.SQL("SET search_path TO {}, public").format(
+                        sql.Identifier(self.schema)
+                    )
+                )
         return conn
 
     def migrate(self) -> List[str]:
@@ -219,7 +238,7 @@ class PgVectorStore:
                     (provider.model, provider.dimensions, hashes),
                 )
                 cached = {
-                    row[0]: [float(value) for value in row[1]]
+                    row[0]: _as_floats(row[1])
                     for row in cursor.fetchall()
                 }
         missing = [

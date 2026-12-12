@@ -3,10 +3,10 @@
 -- this file. Vector columns are intentionally fixed to the configured
 -- dimension so a mismatch fails loudly instead of mixing vector spaces.
 
-CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 
 CREATE SCHEMA IF NOT EXISTS __SCHEMA__;
-SET search_path TO __SCHEMA__;
+SET search_path TO __SCHEMA__, public;
 
 CREATE TABLE IF NOT EXISTS documents (
   id text PRIMARY KEY,
