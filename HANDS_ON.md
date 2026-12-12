@@ -43,8 +43,10 @@ pytest -o addopts='' -q
 Expected baseline:
 
 ```text
-97 passed, 4 skipped
+129 passed, 6 skipped
 ```
+
+With a local pgvector test database (`TEST_DATABASE_URL`): `131 passed, 4 skipped`.
 
 ### Run the CLI
 
@@ -61,7 +63,7 @@ python web_app.py
 
 The current web adapter is single-worker and keeps sessions in memory. Do not run multiple Uvicorn workers.
 
-### Run the React client (M3 preview)
+### Run the React client (opt-in preview)
 
 Keep the backend running in the first terminal, then:
 
@@ -269,15 +271,42 @@ clean, E-03 partial smoke.
 
 ### M4 — Ingestion and pgvector
 
+**Status:** implemented and offline-validated 2026-12-12. Live E-04/E-05/E-06
+remain blocked until key rotation. FAISS is still the runtime default.
+
 1. Create a document manifest (source, version, owner, ACL, checksum).
-2. Ingest the VPN guide plus two other source types.
-3. Implement fixed, recursive, semantic, and sentence-window chunkers.
-4. Compare two embedding models on the same gold set.
+2. Ingest the VPN guide plus Markdown and HTML sources.
+3. Implement fixed, recursive, heading, and sentence chunkers; semantic is
+   deferred and fails closed.
+4. Configure 1,536-dimensional embeddings as the pgvector candidate.
 5. Load chunks into pgvector with HNSW.
 6. Return citations with document/page/section/chunk IDs.
-7. Measure recall@5 and citation accuracy.
+7. Measure recall@5 and citation accuracy after live embeddings are enabled.
 
-**Experiments:** E-04, E-05, E-06.
+Commands (use a local password; never commit it):
+
+```bash
+export POSTGRES_DB=nexus POSTGRES_USER=nexus POSTGRES_PASSWORD='...'
+docker compose up -d
+docker compose exec postgres createdb -U "$POSTGRES_USER" nexus_test  # once
+
+export DATABASE_URL="postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:5432/nexus"
+export TEST_DATABASE_URL="postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:5432/nexus_test"
+export EMBEDDING_PROVIDER=fake EMBEDDING_DIM=1536 RETRIEVAL_BACKEND=pgvector
+
+.venv/bin/python ingest_corpus.py --dry-run
+.venv/bin/python ingest_corpus.py --embedding-provider fake
+.venv/bin/python ingest_corpus.py --stats
+.venv/bin/pytest -o addopts='' -q tests/test_rag_pgvector.py
+.venv/bin/pytest -o addopts='' -q
+```
+
+Offline result: 9 documents, 96 chunks, 14,523 estimated tokens, 0 errors;
+`131 passed, 4 skipped` with the test database. The fake-embedding rankings are
+pipeline proof only. Do **not** run live ingestion until the owner confirms key
+rotation and `--allow-live` is used deliberately.
+
+**Experiments:** E-04, E-05, E-06 (blocked, not run).
 
 ### M5 — Advanced retrieval
 

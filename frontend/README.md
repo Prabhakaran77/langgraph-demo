@@ -47,8 +47,8 @@ link opens the vanilla client on port 8000 for parity checks.
 - local conversation list with restore and delete
 - responsive sidebar and mobile layout
 - backend demo-mode switch
-- citation-ready message types and components (no sources are fabricated; the
-  current API does not emit citations yet)
+- source citation cards from retrieved chunks (document, section, page, snippet,
+  score) and retrieval metadata in tool cards; no sources are fabricated
 
 ## Parity status (E-03, partial)
 
@@ -58,16 +58,16 @@ network abort + retry, reload history, new conversation, demo toggle, and
 [`../reports/m3_ui_parity_2026-12-11.json`](../reports/m3_ui_parity_2026-12-11.json)
 and [`../EXPERIMENTS.md`](../EXPERIMENTS.md).
 
-Not yet verified: full accessibility audit, citations, approvals, durable
-history across restarts, automatic stream resume, cross-browser matrix, and
-long-conversation performance.
+Not yet verified: full accessibility audit, M4 citation cards in a browser smoke
+(contract/build only), approvals, durable history across restarts, automatic
+stream resume, cross-browser matrix, and long-conversation performance.
 
 ## Not yet implemented
 
 - authentication/authorization (M12)
 - durable server-side conversation history (M7)
 - token-level streaming (the API emits terminal and activity events only)
-- document citations and approval cards (M4/M7)
+- approval cards (M7)
 
 ## Checks
 

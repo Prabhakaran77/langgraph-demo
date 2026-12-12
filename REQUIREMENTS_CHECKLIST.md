@@ -1,9 +1,9 @@
 # NEXUS Requirements Checklist
 
-- **Version:** 1.0 (review draft)
-- **Date:** 2026-12-11
+- **Version:** 1.1 (M4 implementation evidence)
+- **Date:** 2026-12-12
 - **Scope:** every requirement in the NEXUS specification, from governance through final benchmarking
-- **Implementation status:** **in progress** — M3 approved at G3 on 2026-12-12; M4 design drafted for approval; no M4 implementation
+- **Implementation status:** **in progress** — M3 approved at G3 on 2026-12-12; M4 implemented and offline-validated, with live E-04/E-05/E-06 blocked on key rotation; G4 review pending
 - **Source of truth:** the original NEXUS brief plus verified repository evidence in `REPOSITORY_AUDIT.md`
 
 ## How to use this checklist
@@ -120,7 +120,7 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [ ] | ARC-03 | Keep LangGraph as the orchestration foundation. | Existing | All | Compiled graph |
 | [ ] | ARC-04 | Start with Gemini but design a provider abstraction. | Partial | M2/M11 | `ChatModel` provider interface |
 | [ ] | ARC-05 | Experiment with suitable embedding models. | Partial | M4/M5 | Embedding benchmark |
-| [ ] | ARC-06 | Adopt PostgreSQL + pgvector when RAG requires it. | Missing | M4 | Migration + retrieval tests |
+| [x] | ARC-06 | Adopt PostgreSQL + pgvector when RAG requires it. | Missing | M4 | `migrations/001_initial.sql`; pgvector integration tests; opt-in backend |
 | [ ] | ARC-07 | Use Neo4j only where GraphRAG/KAG experiments require it. | Missing | M5/M6 | Experiment-only deployment |
 | [ ] | ARC-08 | Introduce Redis only when caching/session needs justify it. | Missing | M6/M11 | ADR with measured need |
 | [ ] | ARC-09 | Use React + TypeScript for the frontend. | Missing | U1/M3 | React app + typecheck |
@@ -142,9 +142,9 @@ Every listed resource must be used for the relevant topics. Additional links are
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | USE-01 | Search internal support documentation. | Existing | M4 | Retrieval test + citation |
-| [ ] | USE-02 | Answer questions with source citations. | Missing | M4 | Citation rendering + groundedness eval |
-| [ ] | USE-03 | Retrieve from multiple knowledge sources. | Missing | M4/M5 | Multi-source ingestion test |
+| [x] | USE-01 | Search internal support documentation. | Existing | M4 | Retriever tests + citations + offline ACL smoke |
+| [x] | USE-02 | Answer questions with source citations. | Missing | M4 | API v1.2 citation payload + vanilla/React cards; live groundedness audit blocked |
+| [x] | USE-03 | Retrieve from multiple knowledge sources. | Missing | M4/M5 | PDF + Markdown + HTML corpus ingestion (9 documents) |
 | [ ] | USE-04 | Troubleshoot complex VPN issues. | Partial | M5/M6 | Multi-step scenario suite |
 | [ ] | USE-05 | Decompose complex support queries. | Missing | M6 | Decomposition trace |
 | [ ] | USE-06 | Select the appropriate retrieval tool dynamically. | Partial | M6 | Router accuracy experiment |
@@ -259,21 +259,21 @@ Every listed resource must be used for the relevant topics. Additional links are
 
 ### M4 — RAG Fundamentals and Document Ingestion
 
-> **Design draft:** [`docs/M4_RAG_DESIGN.md`](docs/M4_RAG_DESIGN.md) — awaiting owner approval. No M4 implementation, schema, compose service, dependency, or corpus file has been added.
+> **Implementation status:** design approved and implemented 2026-12-12. Offline pipeline validation and tests pass; live E-04/E-05/E-06 and the gold-label freeze remain blocked on key rotation/owner review. FAISS is still the runtime default.
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | M4-01 | Explain traditional RAG end to end. | Partial | M4 | Concept card |
-| [ ] | M4-02 | Build a multi-source ingestion pipeline. | Partial | M4 | Ingest logs |
-| [ ] | M4-03 | Implement document parsing, cleaning, metadata, and versioning. | Partial | M4 | Dataset manifest |
-| [ ] | M4-04 | Implement multiple chunking strategies. | Missing | M4 | E-05 |
-| [ ] | M4-05 | Compare embedding models on the same corpus. | Missing | M4/M5 | E-06 |
-| [ ] | M4-06 | Implement pgvector storage and indexing. | Missing | M4 | Migration + tests |
-| [ ] | M4-07 | Implement similarity search and top-k retrieval. | Existing | M4 | Retrieval tests |
-| [ ] | M4-08 | Return source citations with document, section, page, and chunk IDs. | Missing | M4 | Citation contract |
-| [ ] | M4-09 | Build a retrieval gold set and baseline recall@k. | Missing | M4 | E-04 |
-| [ ] | M4-10 | Preserve FAISS as a fallback during migration. | Existing | M4 | Adapter test |
-| [ ] | M4-11 | Pass G4 review. | Missing | G4 | Sign-off |
+| [x] | M4-01 | Explain traditional RAG end to end. | Partial | M4 | `CONCEPTS.md` C1–C5 updated with M4 pipeline findings |
+| [x] | M4-02 | Build a multi-source ingestion pipeline. | Partial | M4 | `ingest_corpus.py`; 9-document ingestion report `reports/ingestion/ing_20261212T062209Z_77d2499c.json` |
+| [x] | M4-03 | Implement document parsing, cleaning, metadata, and versioning. | Partial | M4 | `corpus/manifest.yaml`; `support_agent/rag/{loaders,manifest,ingest}.py`; ingestion/version tests |
+| [x] | M4-04 | Implement multiple chunking strategies. | Missing | M4 | Fixed/recursive/heading/sentence in `support_agent/rag/chunking.py`; semantic deferred and fail-closed; E-05 comparison blocked |
+| [~] | M4-05 | Compare embedding models on the same corpus. | Missing | M4/M5 | 1,536-dim candidate configured; E-06 blocked until key rotation |
+| [x] | M4-06 | Implement pgvector storage and indexing. | Missing | M4 | `migrations/001_initial.sql`; HNSW index; Compose; `tests/test_rag_pgvector.py` |
+| [x] | M4-07 | Implement similarity search and top-k retrieval. | Existing | M4 | `support_agent/rag/retrieval.py`; FAISS/pgvector/in-memory tests; offline smoke |
+| [x] | M4-08 | Return source citations with document, section, page, and chunk IDs. | Missing | M4 | API v1.2 citations; vanilla/React source cards; `tests/test_web_citations.py` |
+| [~] | M4-09 | Build a retrieval gold set and baseline recall@k. | Missing | M4 | 30-case provisional gold set + metrics code; `labels_reviewed: false`; E-04 blocked |
+| [x] | M4-10 | Preserve FAISS as a fallback during migration. | Existing | M4 | `FaissRetriever`/`FallbackRetriever`; `RETRIEVAL_BACKEND` defaults to `faiss`; fallback tests |
+| [ ] | M4-11 | Pass G4 review. | Missing | G4 | Evidence package ready; owner review pending |
 
 ### M5 — Advanced RAG and Retrieval Optimization
 
@@ -447,12 +447,12 @@ Every listed resource must be used for the relevant topics. Additional links are
 
 | ✔ | ID | Topic | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [ ] | RAG-01 | Traditional RAG architecture | Partial | M4 | Concept + implementation |
-| [ ] | RAG-02 | Document ingestion and preprocessing | Partial | M4 | Pipeline |
-| [ ] | RAG-03 | Chunking strategies | Partial | M4 | E-05 comparison |
-| [ ] | RAG-04 | Embeddings and embedding models | Existing | M4/M5 | E-06 comparison |
-| [ ] | RAG-05 | Vector databases and indexing | Existing | M4 | pgvector + HNSW/IVF |
-| [ ] | RAG-06 | Similarity search | Existing | M4 | Retrieval tests |
+| [x] | RAG-01 | Traditional RAG architecture | Partial | M4 | Concept C1 + implemented pipeline |
+| [x] | RAG-02 | Document ingestion and preprocessing | Partial | M4 | Manifest/loaders/cleaning; ingestion report |
+| [~] | RAG-03 | Chunking strategies | Partial | M4 | Four chunkers implemented; E-05 comparison blocked |
+| [~] | RAG-04 | Embeddings and embedding models | Existing | M4/M5 | 1,536 candidate configured; E-06 comparison blocked |
+| [x] | RAG-05 | Vector databases and indexing | Existing | M4 | pgvector store + HNSW; IVFFlat benchmark deferred |
+| [x] | RAG-06 | Similarity search | Existing | M4 | Cosine top-k + ACL filters; retriever tests |
 | [ ] | RAG-07 | Hybrid search and BM25 | Missing | M5 | E-07 |
 | [ ] | RAG-08 | Reranking | Missing | M5 | E-08 |
 | [ ] | RAG-09 | Query rewriting | Missing | M5 | E-09 |
@@ -467,7 +467,7 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [ ] | RAG-18 | Knowledge-Augmented Generation (KAG) | Missing | M5/M6 | E-15 |
 | [ ] | RAG-19 | Agentic RAG and dynamic retrieval | Missing | M6 | E-16 |
 | [ ] | RAG-20 | RAG evaluation and optimization | Partial | M9 | RAG eval suite |
-| [ ] | RAG-21 | Multi-source retrieval | Missing | M4/M6 | Scenario test |
+| [x] | RAG-21 | Multi-source retrieval | Missing | M4/M6 | PDF/Markdown/HTML corpus retrieved through one index |
 | [ ] | RAG-22 | Citations and provenance | Missing | M4 | Citation contract |
 | [ ] | RAG-23 | Retrieval security and ACL filtering | Missing | M12 | Leak test |
 | [ ] | RAG-24 | Index freshness and versioning | Missing | M4/M11 | Reindex runbook |

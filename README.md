@@ -6,7 +6,9 @@ keeps the original LangGraph/LangChain/Gemini/FAISS/SQLite demo capabilities
 account provisioning, ticket updates) and adds structured planning, dynamic
 tool execution, LLM-as-a-Judge evaluation, bounded self-correction and
 replanning, optional LangSmith tracing, and a human-reviewed continuous
-improvement pipeline.
+improvement pipeline. M4 adds an opt-in multi-source RAG path (PDF, Markdown,
+HTML), PostgreSQL + pgvector storage, and structured source citations while
+keeping the existing FAISS index as the default runtime retrieval backend.
 
 ## Documentation
 
@@ -33,7 +35,7 @@ The implementation roadmap and living evidence live at the repository root:
 - [Learning Roadmap](LEARNING_ROADMAP.md) — topic order, dependencies, and topic-to-feature mapping.
 - [Concepts](CONCEPTS.md) — concept cards answering the 12 required questions.
 - [Target Architecture](ARCHITECTURE.md) — ADRs and the incremental migration path.
-- [M4 RAG Design](docs/M4_RAG_DESIGN.md) — draft design and E-04/E-05/E-06 plan for review.
+- [M4 RAG Design](docs/M4_RAG_DESIGN.md) — approved design, implementation evidence, and E-04/E-05/E-06 plan.
 - [Hands-On Labs](HANDS_ON.md) — walkthroughs and review checkpoints.
 - [Experiments](EXPERIMENTS.md) — experiment protocol, registry, and results.
 - [Debugging](DEBUGGING.md) — failure taxonomy and runbooks.
@@ -117,6 +119,7 @@ support_agent/
   state.py         Typed LangGraph state + carry_state() multi-turn helper
   prompts.py       Versioned planner/executor/judge prompts and business rules
   tools.py         SQLite tools and knowledge-base retriever tool
+  rag/             M4 ingestion, chunking, embeddings, pgvector, retrieval, citations
   db.py            SQLite connection/schema helpers
   improvement.py   Evaluation history, failure analysis, suggestions
   regression.py    Fixed-dataset regression harness
@@ -128,6 +131,11 @@ web/                    Dependency-free HTML/CSS/JS chat client
 main.py                 Convenience entry point (`python main.py`)
 init_db.py              Additive SQLite schema setup
 build_knowledge_base.py Rebuilds the FAISS index from vpn_user_guide.pdf
+ingest_corpus.py        M4 corpus ingestion into PostgreSQL + pgvector
+compose.yaml            Local pgvector/pg17 Docker Compose service
+migrations/            Plain-SQL pgvector schema migrations
+corpus/                m4-corpus-v1 manifest + synthetic Markdown/HTML docs
+experiments/rag/       Gold set and deterministic retrieval metrics
 eval_dataset.json       Fixed regression scenarios
 tests/                  Deterministic tests + opt-in live integration tests
 ```
@@ -138,6 +146,8 @@ tests/                  Deterministic tests + opt-in live integration tests
 - A Gemini API key.
 - The committed `faiss_index/` directory, or the ability to rebuild it from
   `vpn_user_guide.pdf`.
+- Optional for M4 pgvector work: Docker Desktop/Compose (or an existing
+  PostgreSQL instance with pgvector).
 
 ## Setup
 
@@ -168,6 +178,31 @@ without rebuilding embeddings. Rebuild it only when the source PDF changes:
 python build_knowledge_base.py
 ```
 
+### Optional M4 pgvector setup
+
+FAISS remains the default. To exercise the M4 PostgreSQL + pgvector path
+locally, put a local database password in `.env` (never commit it), then:
+
+```bash
+docker compose up -d
+# once:
+docker compose exec postgres createdb -U nexus nexus_test
+
+export DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus"
+export TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test"
+export EMBEDDING_PROVIDER=fake EMBEDDING_DIM=1536 RETRIEVAL_BACKEND=pgvector
+
+python ingest_corpus.py --dry-run
+python ingest_corpus.py --embedding-provider fake
+python ingest_corpus.py --stats
+pytest -o addopts='' -q tests/test_rag_pgvector.py
+```
+
+The fake provider is for plumbing tests only. Live Gemini ingestion requires
+rotated keys and explicit `--allow-live`; E-04/E-05/E-06 remain blocked until
+then. Set `RETRIEVAL_BACKEND=faiss` (the default) to keep the original runtime
+path.
+
 ## Environment configuration
 
 Copy `.env.example` to `.env`. Never commit `.env`.
@@ -180,6 +215,20 @@ GEMINI_API_KEY=your-gemini-api-key
 # GEMINI_THINKING_LEVEL=minimal
 # SUPPORT_DB_PATH=./support_demo.db
 # LOG_LEVEL=INFO
+
+# Optional M4 RAG/pgvector (FAISS remains the default)
+# DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus
+# TEST_DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test
+# RETRIEVAL_BACKEND=faiss
+# RETRIEVAL_FALLBACK_ENABLED=1
+# RETRIEVAL_K=4
+# RETRIEVAL_ACL_TAGS=employee
+# RAG_SCHEMA=nexus
+# RAG_CHUNK_STRATEGY=recursive
+# EMBEDDING_PROVIDER=gemini
+# EMBEDDING_ADAPTER=google
+# EMBEDDING_MODEL=gemini-embedding-2
+# EMBEDDING_DIM=1536
 ```
 
 The default chat model is `gemini-3.1-flash-lite`; it was verified end-to-end
@@ -225,11 +274,11 @@ python web_app.py --demo-self-correction
 `WEB_HOST` and `WEB_PORT` override the defaults (`127.0.0.1:8000`). For
 development, `uvicorn web_app:app --reload` also works.
 
-### React client (M3 preview)
+### React client (opt-in preview)
 
 A React + TypeScript + Vite client lives in [`frontend/`](frontend/). It uses the
-same backend and SSE contract; the vanilla UI remains the default fallback until
-parity and G3 approval.
+same backend and SSE contract; G3 approved it as an opt-in preview, and the
+vanilla UI remains the default until full parity/U3.
 
 ```bash
 # terminal 1: backend
@@ -245,7 +294,7 @@ npm run dev
 
 Vite proxies `/api`, `/health`, and `/static` to `http://127.0.0.1:8000`, so no
 API key or base URL is needed in the browser. See `frontend/README.md` for
-lint/build commands and known gaps (citations, approvals, durable history).
+lint/build commands and known gaps (approvals, durable history).
 
 What the UI shows per turn:
 
@@ -253,6 +302,9 @@ What the UI shows per turn:
   Account, Evaluating Response, Correcting Response, and the final status.
 - **Collapsible plan and tool activity** — every tool call, its arguments, its
   result, and whether it succeeded, failed, or was blocked.
+- **Source citations** — knowledge-base answers show document title, section,
+  page when available, snippet, and score. Citations come from retrieved chunks,
+  not from the model.
 - **Verification badge** — **Verified** (judge passed at/above threshold),
   **Unverified** (judge unavailable), or **Failed** (evaluation failed or the
   turn escalated after retries).
@@ -294,7 +346,7 @@ for the demo.
 
 | Tool | Purpose | Safety rule |
 | --- | --- | --- |
-| `search_vpn_knowledge_base` | RAG search over the VPN user guide. | Read-only. |
+| `search_vpn_knowledge_base` | RAG search over the VPN user guide and M4 corpus, returning cited context. | Read-only. |
 | `create_support_ticket` | Create a ticket. | Requires the employee's real name supplied by the user; placeholder names are blocked. |
 | `check_vpn_user` | Check status and reactivate inactive users. | Requires an existing ticket and explicit consent recorded in a later turn. |
 | `provision_vpn_user` | Create a VPN account for a missing employee. | Requires a prior check that found no account plus explicit consent in a later turn. |
@@ -505,6 +557,27 @@ databases. It covers:
 - FastAPI/SSE chat adapter: streamed workflow events, tool cards,
   Verified/Unverified/Failed mapping, demo correction retry, empty-message and
   busy-session handling, and history restoration after refresh.
+- M4 RAG: manifest validation, PDF/Markdown/HTML loaders, cleaning, chunking,
+  deterministic IDs, citation dedupe/snippets, FAISS adapter/fallback, retrieval
+  ACL filters, zero-hit behavior, and SSE citation/history payloads.
+
+### M4 RAG and pgvector tests
+
+```bash
+# default: fake embeddings, no database required
+pytest -q
+
+# opt-in PostgreSQL integration tests (schema fixtures isolate themselves)
+TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test" \
+  pytest -q tests/test_rag_pgvector.py
+```
+
+Current results: `129 passed, 6 skipped` without `TEST_DATABASE_URL`;
+`131 passed, 4 skipped` with it. The M4 offline ingestion produced 9 documents,
+96 chunks, 14,523 estimated tokens, and 0 errors with `fake-hash-v1`; the report
+is `reports/ingestion/ing_20261212T062209Z_77d2499c.json`. Fake-embedding
+rankings are not retrieval-quality evidence. Live E-04/E-05/E-06 are blocked
+until keys are rotated.
 
 ### Live Gemini/FAISS checks
 
@@ -525,7 +598,9 @@ During implementation `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.p
 reported **2 passed**. The live one-turn knowledge-base scenario completed with
 `gemini-3.1-flash-lite` (verified evaluation, score 100, RAG tool used). If the
 model is overloaded or unavailable, the test reports the API error; it is not
-counted as a pass.
+counted as a pass. **This is pre-rotation evidence only:** the exposed keys have
+not been rotated, so live-provider results are marked unverified and must be
+re-run after rotation.
 
 ## Repository hygiene and security
 

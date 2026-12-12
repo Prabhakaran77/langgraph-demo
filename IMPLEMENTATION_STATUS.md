@@ -1,11 +1,13 @@
 # Implementation Status
 
 > **Current verified baseline (2026-12-12):** branch `latest`, Python 3.12.15,
-> `97 passed, 4 skipped` with `.venv/bin/pytest -o addopts='' -q`. The M0
-> baseline refresh, API contract, M3 tool/activity contracts, and React shell
-> evidence are recorded in `PROGRESS.md`, `EXPERIMENTS.md`, and
-> `docs/API_CONTRACT.md`. The narrative below retains its original audit date
-> and is updated where a claim is still used as evidence.
+> `129 passed, 6 skipped` with `.venv/bin/pytest -o addopts='' -q`; `131 passed,
+> 4 skipped` when `TEST_DATABASE_URL` points at the local pgvector test database.
+> The M0 baseline refresh, API contract, M3 tool/activity contracts, React shell,
+> and M4 RAG/pgvector implementation are recorded in `PROGRESS.md`,
+> `EXPERIMENTS.md`, and `docs/API_CONTRACT.md`. Live-provider evidence remains
+> **unverified** until the exposed keys are rotated. The narrative below retains
+> its original audit date and is updated where a claim is still used as evidence.
 
 Audit date: 2026-12-01  
 Branch audited/completed: `enhancements` (working tree; no commit or push performed)  
@@ -122,8 +124,12 @@ Status legend:
 | Empty and invalid user requests | COMPLETE | Empty-request test, `test_invalid_user_request_is_answered_gracefully` |
 | Graceful API errors/timeouts | COMPLETE | `test_executor_api_errors_retry_then_escalate` |
 | Secret redaction | COMPLETE | `test_error_descriptions_redact_secret_like_values` |
-| Live Gemini chat + FAISS retrieval | COMPLETE | `RUN_LIVE_TESTS=1 pytest ... tests/test_live_integrations.py` → 2 passed |
-| Live full agent run | COMPLETE | Live suite passed with `gemini-3.1-flash-lite`: `completed`, `verified`, score 100, RAG tool used |
+| Live Gemini chat + FAISS retrieval | UNVERIFIED (pre-rotation) | `RUN_LIVE_TESTS=1 pytest ... tests/test_live_integrations.py` previously reported 2 passed; re-run required after key rotation |
+| Live full agent run | UNVERIFIED (pre-rotation) | Earlier run completed with `gemini-3.1-flash-lite`, verified, score 100; not valid current evidence |
+| M4 multi-source ingestion (offline) | COMPLETE | Fake embeddings: 9 documents, 96 chunks, 0 errors; report `reports/ingestion/ing_20261212T062209Z_77d2499c.json` |
+| M4 pgvector storage/migrations/ACL | COMPLETE | `tests/test_rag_pgvector.py` 2 passed with `TEST_DATABASE_URL` |
+| M4 citations in SSE/history/UI | COMPLETE | `tests/test_web_citations.py`; API contract v1.2 |
+| M4 live retrieval quality (E-04/E-05/E-06) | BLOCKED | Keys not rotated; no live calls made |
 | Live LangSmith trace | UNVERIFIED | No LangSmith key |
 | Live regression dataset | NOT RUN (optional) | `python -m support_agent.regression` requires live API calls; deterministic harness tested |
 
@@ -131,7 +137,9 @@ Status legend:
 
 | Command | Result |
 | --- | --- |
-| `pytest -o addopts='' -q` | **97 passed, 4 skipped** (skips are opt-in live and optional-framework tests) |
+| `pytest -o addopts='' -q` (M4 current) | **129 passed, 6 skipped** (skips include live/optional-framework and pgvector integration tests) |
+| `TEST_DATABASE_URL=... pytest -o addopts='' -q` (M4 current) | **131 passed, 4 skipped** |
+| `pytest -o addopts='' -q` (M3 baseline) | **97 passed, 4 skipped** |
 | `ruff check . --exclude .venv` | **All checks passed** |
 | `python -m compileall -q support_agent tests tech_support_agent.py main.py init_db.py build_knowledge_base.py` | **OK** |
 | `printf 'quit\n' \| python main.py` | CLI started, model reported, exited **0** |
@@ -171,6 +179,11 @@ end-to-end run. `GEMINI_MODEL` and `GEMINI_THINKING_LEVEL` remain configurable.
 - **Judge fallibility.** The judge is an LLM; deterministic guards and the
   conservative unverified path mitigate but do not eliminate judge error.
 - **Live LangSmith tracing unverified** due to missing credentials.
+- **Live RAG experiments blocked.** E-04/E-05/E-06 require rotated Gemini keys;
+  the fake-embedding ingestion/smoke is plumbing evidence only.
+- **Gold-set labels provisional.** The 30 cases are not frozen until owner
+  review; `labels_reviewed` is `false`.
+- **pgvector is opt-in.** FAISS remains the runtime default until E-04 and G4.
 - **Model availability varies.** Newer Gemini models may reject
   `thinking_level="minimal"` or be overloaded.
 - **`langchain-community` is sunsetting.** The FAISS import emits a

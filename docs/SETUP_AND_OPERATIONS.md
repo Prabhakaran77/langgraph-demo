@@ -96,6 +96,15 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `LANGCHAIN_API_KEY` | Only for tracing | — | LangSmith API key. |
 | `LANGCHAIN_PROJECT` | No | `vpn-support-agent` | LangSmith project name. |
 | `RUN_LIVE_TESTS` | Only for live tests | — | Set `1` to run opt-in live tests. |
+| `DATABASE_URL` | Only for pgvector | — | PostgreSQL DSN for the opt-in M4 backend. |
+| `TEST_DATABASE_URL` | Only for pgvector tests | — | Test DSN; enables `tests/test_rag_pgvector.py`. |
+| `RETRIEVAL_BACKEND` | No | `faiss` | `faiss` (default) or `pgvector` (opt-in). |
+| `RETRIEVAL_FALLBACK_ENABLED` | No | `1` | Use FAISS only when pgvector fails; reported as `faiss-fallback`. |
+| `RETRIEVAL_ACL_TAGS` | No | `employee` | Comma-separated ACL tags for retrieval. |
+| `RAG_SCHEMA` | No | `nexus` | PostgreSQL schema for M4 tables. |
+| `RAG_CHUNK_STRATEGY` | No | `recursive` | `fixed`, `recursive`, `heading`, or `sentence`; `semantic` fails closed. |
+| `EMBEDDING_PROVIDER` | No | `gemini` | `gemini` or `fake` for offline pipeline tests. |
+| `EMBEDDING_DIM` | No | `1536` | pgvector candidate dimension (HNSW limit is 2,000). |
 
 The safe template (`.env.example`) contains placeholders only.
 
@@ -136,6 +145,29 @@ python build_knowledge_base.py
 ```
 
 This requires `GEMINI_API_KEY` and network access, and it overwrites the local index. The index must be built with the same embedding model used at runtime (`gemini-embedding-2`).
+
+### Optional M4 pgvector path
+
+FAISS remains the default. For the opt-in PostgreSQL + pgvector path:
+
+```bash
+# Set POSTGRES_DB/POSTGRES_USER/POSTGRES_PASSWORD in .env first.
+docker compose up -d
+docker compose exec postgres createdb -U nexus nexus_test   # once
+
+export DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus"
+export TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test"
+export EMBEDDING_PROVIDER=fake EMBEDDING_DIM=1536 RETRIEVAL_BACKEND=pgvector
+
+python ingest_corpus.py --dry-run
+python ingest_corpus.py --embedding-provider fake
+python ingest_corpus.py --stats
+pytest -o addopts='' -q tests/test_rag_pgvector.py
+```
+
+The fake provider is for plumbing/ACL tests only. Live Gemini ingestion and
+E-04/E-05/E-06 remain blocked until keys are rotated; use `--allow-live`
+deliberately only then.
 
 ## 8. Initialize the database
 
@@ -212,10 +244,17 @@ python -m pytest -o addopts='' -q
 Expected:
 
 ```text
-97 passed, 4 skipped
+129 passed, 6 skipped
 ```
 
-The two opt-in live tests and two optional-framework tests are skipped.
+With `TEST_DATABASE_URL` pointing at the local `nexus_test` database:
+
+```text
+131 passed, 4 skipped
+```
+
+The two opt-in live tests and two optional-framework tests are skipped; the two
+pgvector integration tests are skipped when no test database is configured.
 
 Specific files:
 
@@ -299,7 +338,9 @@ Tracing sends conversation content to LangSmith. Review retention/privacy before
 - **Live LangSmith tracing was not validated** in this environment.
 - **Model availability changes.** A default model can be deprecated or overloaded; override with `GEMINI_MODEL`.
 - **FAISS index deserialization is trusted-input only.** `allow_dangerous_deserialization=True` should only be used with repository-controlled index files.
-- **No migration framework.** Schema changes rely on `CREATE TABLE IF NOT EXISTS`.
+- **No migration framework.** SQLite schema changes rely on `CREATE TABLE IF NOT EXISTS`; M4 uses a small plain-SQL migration runner for pgvector.
+- **M4 pgvector is opt-in.** FAISS remains the default until E-04 and G4. Live E-04/E-05/E-06 are blocked on key rotation.
+- **M4 gold labels are provisional.** `rag-gold-v1` is not frozen.
 - **Empty-draft/executor-error pass guard is incomplete.** See `docs/PROMPTS_AND_EVALUATION.md`.
 
 ## 15. Operational checklist
@@ -312,8 +353,9 @@ For a new environment:
 4. `cp .env.example .env` and set `GEMINI_API_KEY`
 5. confirm `faiss_index/` exists
 6. `python init_db.py`
-7. `pytest -q` → 97 passed, 4 skipped
-8. `ruff check . --exclude .venv`
-9. `python main.py` → ask a VPN question
-10. optionally `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py`
-11. optionally enable LangSmith
+7. optional: `docker compose up -d`, set `TEST_DATABASE_URL`, and run the pgvector tests
+8. `pytest -q` → 129 passed, 6 skipped (131/4 with `TEST_DATABASE_URL`)
+9. `ruff check . --exclude .venv`
+10. `python main.py` → ask a VPN question
+11. optionally `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py` **only after key rotation**
+12. optionally enable LangSmith

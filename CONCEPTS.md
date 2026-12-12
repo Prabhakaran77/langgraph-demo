@@ -1,8 +1,8 @@
 # NEXUS Concept Book
 
-- **Version:** 0.1 (baseline concepts for roadmap review)
-- **Date:** 2026-12-11
-- **Status:** conceptual baseline; experiment findings are added as milestones are completed
+- **Version:** 0.2 (M4 RAG findings added)
+- **Date:** 2026-12-12
+- **Status:** conceptual baseline + M4 findings; live retrieval experiments remain pending
 - **Rule:** every concept must be understood before it is implemented.
 
 This book is organized as **concept cards**. Each card answers the same 12 questions so the learning is consistent and interview-ready. A card is not “complete” until it links to an implementation, an experiment, and a debugging note.
@@ -282,7 +282,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Replace the single PDF/FAISS demo with multi-source ingestion, pgvector, metadata, and citations in M4.
 10. **Test/evaluate:** Recall@k, context precision/recall, faithfulness, answer relevance, citation accuracy, latency.
 11. **Failures:** Missing documents, bad chunks, embedding mismatch, irrelevant context, lost-in-the-middle, stale index.
-12. **Finding pending:** E-04 baseline.
+12. **Finding (M4):** the end-to-end path now exists — manifest → parse → chunk → embed/cache → pgvector → ACL-filtered top-k → citations → SSE/UI. Offline fake embeddings proved plumbing (9 documents, 96 chunks, 0 errors), but there is no retrieval-quality result yet: E-04 is blocked on key rotation.
 
 ## C2. Document ingestion and preprocessing
 
@@ -297,7 +297,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Multi-source manifest with owner, version, ACL tags, page/section, checksum, and ingestion timestamp.
 10. **Test/evaluate:** Parse success, chunk integrity, metadata completeness, duplicate rate, reindex reproducibility.
 11. **Failures:** Scanned PDFs without OCR, broken tables, encoding issues, duplicate documents, stale versions, lost page numbers.
-12. **Finding pending:** M4 ingestion report.
+12. **Finding (M4):** the manifest-driven pipeline ingested the PDF plus 8 synthetic Markdown/HTML documents into 96 recursive chunks with 0 errors and 14,523 estimated tokens. PDF pages, Markdown headings, HTML boilerplate removal, checksums, versions, ACL tags, and deterministic chunk IDs are recorded. This is a pipeline result with fake embeddings, not a quality result; see `reports/ingestion/ing_20261212T062209Z_77d2499c.json`.
 
 ## C3. Chunking strategies
 
@@ -312,7 +312,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Compare at least fixed, recursive, semantic, and sentence-window on the same corpus and gold set.
 10. **Test/evaluate:** Recall@k, context precision, answer faithfulness, chunk size distribution, latency.
 11. **Failures:** Splitting procedures mid-step, orphaned headings, tables broken apart, excessive overlap.
-12. **Finding pending:** E-05.
+12. **Finding (M4):** fixed, recursive, heading, and sentence chunkers are implemented and covered by deterministic tests; semantic chunking is deliberately deferred and fails closed. The recursive strategy produced 96 chunks over the 9-document corpus. E-05 — the actual strategy comparison — is blocked until live embeddings are available.
 
 ## C4. Vector databases and indexing
 
@@ -327,7 +327,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Postgres + pgvector is the target because it co-locates relational metadata, ACLs, and vectors. Keep FAISS as a local fallback during migration.
 10. **Test/evaluate:** Recall@k, QPS, p95 latency, index build time, memory, filter correctness.
 11. **Failures:** Index drift, wrong distance metric, stale embeddings, filter leaks, recall collapse after parameter changes.
-12. **Finding pending:** M4 index benchmark.
+12. **Finding (M4):** PostgreSQL + pgvector 1.0.0 is running via Docker Compose with `documents`, `document_versions`, `chunks`, `embedding_cache`, and `ingestion_runs`; tenant/ACL indexes and an HNSW cosine index over `vector(1536)` exist. Migration/health and ingestion/search round-trip tests pass. No index benchmark or recall comparison has run; FAISS remains the runtime default.
 
 ## C5. Similarity search
 
@@ -342,7 +342,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Start with cosine top-k; add metadata filters and hybrid retrieval later.
 10. **Test/evaluate:** Recall@k, MRR, score separation, false-positive rate.
 11. **Failures:** Query/document embedding mismatch, unnormalized vectors, cutoff too high/low, ambiguous queries.
-12. **Finding pending:** E-04.
+12. **Finding (M4):** cosine top-k retrieval with tenant/ACL filters and an explicit zero-hit path is implemented for FAISS, pgvector, and an in-memory test backend. The offline pgvector smoke returned scored hits and correctly excluded the restricted admin document for employee-only ACL. Fake-hash scores prove wiring only; E-04 recall/MRR/nDCG are not measured yet.
 
 ## C6. Hybrid search and BM25
 
@@ -1128,10 +1128,10 @@ See C18. Additional focus: separate retrieval quality from generation quality so
 6. **Use cases:** Policy Q&A, troubleshooting, compliance.
 7. **Alternatives:** Inline footnotes, side panel, hover cards, downloadable evidence.
 8. **Trade-offs:** Transparency vs clutter; stale links; too many citations.
-9. **In NEXUS:** Citation contract in M4; UI in U2; verify citation accuracy in eval.
+9. **In NEXUS:** The M4 citation contract is implemented end to end; UI source cards exist in both clients; cite-accuracy evaluation follows with live E-04/E-05.
 10. **Test/evaluate:** Citation support rate, link correctness, user comprehension.
 11. **Failures:** Wrong source, dead link, citation without claim, over-citation.
-12. **Finding pending:** M4/U2.
+12. **Finding (M4):** citations are backend-derived from retrieved chunks and appear in tool results, the final SSE payload, and stored history; both UIs render title/section/page/snippet/score. Dedupe and zero-hit behavior are tested. Citation persistence is query-time only until M7, and live citation accuracy is not yet measured.
 
 ## H4. Friendly agent activity
 

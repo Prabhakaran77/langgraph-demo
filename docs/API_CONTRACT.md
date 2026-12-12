@@ -1,6 +1,6 @@
 # NEXUS API and SSE Event Contract
 
-- **Version:** 1.1 (additive activity events; 1.0 remains compatible)
+- **Version:** 1.2 (additive citations and retrieval metadata; 1.1 remains compatible)
 - **Date:** 2026-12-12
 - **Source of truth:** `support_agent/web.py`
 - **Status:** frozen for the React/TypeScript migration; additive changes only unless an ADR approves a breaking change
@@ -21,6 +21,9 @@ fallback.
 5. The frontend never receives API keys, prompts, chain-of-thought, or raw
    LangGraph state.
 6. Every chat turn carries a `request_id` and `turn_id` for log/trace joins.
+7. Version 1.2 adds `assistant.citations` and tool-level `citations`/`retrieval`
+   fields. Older clients must ignore these additive fields; the shape of the
+   existing fields did not change.
 
 ---
 
@@ -134,10 +137,10 @@ of the same execution steps as `timeline`; clients may use either.
 | `assistant_start` | Immediately after the stream opens | `assistant`, `activity`, `request_id`, `turn_id` |
 | `status` | Planning/execution status changed | `timeline`, `activity`, `current_status`, `request_id`, `turn_id` |
 | `plan` | Planner produced or revised a plan | `plan`, `timeline`, `activity`, `current_status` |
-| `tool` | A tool call finished | `tool`, `timeline`, `activity`, `current_status` |
+| `tool` | A tool call finished | `tool` (with `citations`/`retrieval` for the KB tool), `timeline`, `activity`, `current_status` |
 | `evaluation` | The judge returned a result | `evaluation`, `timeline`, `activity`, `current_status` |
 | `correction` | A failed draft is being corrected | `correction`, `timeline`, `activity`, `current_status` |
-| `final` | Terminal success path | `assistant`, `session_id`, `activity`, `request_id`, `turn_id` |
+| `final` | Terminal success path | `assistant` (including `citations`), `session_id`, `activity`, `request_id`, `turn_id` |
 | `error` | Terminal failure, busy session, or internal error | `message`, optional `assistant`/`timeline`, `activity`, `request_id`, `turn_id` |
 
 ### 3.2 `assistant` object
@@ -160,6 +163,7 @@ of the same execution steps as `timeline`; clients may use either.
   "feedback": "",
   "timeline": [],
   "tools": [],
+  "citations": [],
   "plan": {},
   "evaluations": [],
   "corrections": [],
@@ -198,9 +202,33 @@ the turn is running. `execution_status` values include `completed`, `unverified`
   "success": true,
   "blocked": false,
   "duplicate": false,
-  "timestamp": "2026-12-11T12:00:01+00:00"
+  "timestamp": "2026-12-11T12:00:01+00:00",
+  "citations": [
+    {
+      "document_id": "doc-vpn-windows",
+      "title": "VPN Client Setup — Windows",
+      "version": "1.0",
+      "chunk_id": "chk_...",
+      "section": "Installing the client",
+      "snippet": "Run the installer as an administrator...",
+      "score": 0.82
+    }
+  ],
+  "retrieval": {
+    "backend": "pgvector",
+    "k": 4,
+    "latency_ms": 12.4,
+    "hit_count": 1,
+    "zero_hit": false,
+    "top_score": 0.82
+  }
 }
 ```
+
+`citations` and `retrieval` are present on
+`search_vpn_knowledge_base` tool events. Non-retrieval tools do not include
+them. `retrieval.backend` may be `faiss`, `pgvector`, or `faiss-fallback` when
+the primary backend failed and the safe fallback was used.
 
 ### 3.5 `evaluation` object
 
@@ -286,6 +314,40 @@ Unknown timeline fields are retained in `metadata`, so adding a field does not
 break older clients. Activity never contains prompts, chain-of-thought, tool
 secrets, or raw LangGraph state.
 
+### 3.9 Citations and retrieval metadata
+
+Citations are derived by the backend from retrieved chunks at query time. They
+are not model-generated text and must never be fabricated.
+
+```json
+{
+  "document_id": "doc-vpn-windows",
+  "title": "VPN Client Setup — Windows",
+  "version": "1.0",
+  "page": 3,
+  "section": "Installing the client",
+  "chunk_id": "chk_...",
+  "snippet": "Run the installer as an administrator...",
+  "score": 0.82
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `document_id` | Stable manifest/document identifier |
+| `title` | Display title |
+| `version` | Document version string |
+| `page` | PDF page number; omitted when the source has no page |
+| `section` | Heading or section label; may be omitted |
+| `chunk_id` | Stable chunk identifier |
+| `snippet` | Bounded excerpt (up to 240 characters) |
+| `score` | Retrieval score when the backend provides one |
+
+`assistant.citations` is deduplicated by `chunk_id` (or document/page/section
+when no chunk ID is available) and is also returned in stored session history.
+A zero-hit retrieval returns an explicit no-evidence context, `citations: []`,
+and `retrieval.zero_hit: true`; it does not invent sources.
+
 ---
 
 ## 4. Error behavior
@@ -306,6 +368,13 @@ secrets, or raw LangGraph state.
 - `tests/test_web_ui.py` asserts event ordering, payload fields, activity
   correlation, history, busy-session behavior, error handling, and correlation
   IDs.
+- `tests/test_web_citations.py` asserts final-payload/history citations and the
+  zero-hit no-evidence path.
+- `tests/test_rag_retrieval.py` covers the retriever adapters, ACL filters,
+  citations, and FAISS fallback.
+- `tests/test_rag_pgvector.py` is the opt-in PostgreSQL integration test for
+  migrations, health, ingestion, search, and ACL exclusion (requires
+  `TEST_DATABASE_URL`).
 - `tests/test_activity.py` covers the versioned activity contract.
 - `tests/test_tool_contract.py` covers policy, retry, timeout, and error
   taxonomy.
@@ -323,3 +392,4 @@ parallel-run period for the legacy UI.
 | --- | --- | --- |
 | 1.0 | 2026-12-11 | Frozen M0 compatibility baseline |
 | 1.1 | 2026-12-12 | Additive versioned `activity` arrays on every SSE event; activity tests |
+| 1.2 | 2026-12-12 | Additive `assistant.citations`, KB tool `citations`/`retrieval`, zero-hit evidence path, and citation tests |

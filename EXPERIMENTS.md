@@ -165,9 +165,10 @@
 
 ### E-04 — Retrieval baseline
 
-**Status:** designed for M4; not run. Full plan: `docs/M4_RAG_DESIGN.md` §16.2.
+**Status:** implemented, **not run with live embeddings** — blocked until key rotation is confirmed. The offline pgvector smoke used fake hash embeddings and is pipeline proof only, not retrieval-quality evidence. Full plan: `docs/M4_RAG_DESIGN.md` §16.2.
 **Question:** How well does dense retrieval perform on the VPN gold set, and which backend/index should M5 start from?
-**Data:** `m4-corpus-v1`; `rag-gold-v1` (30 cases).
+**Data:** `m4-corpus-v1`; `rag-gold-v1` (30 provisional cases; labels not yet reviewed).
+**Code:** `experiments/rag/gold.py`; offline metric tests in `tests/test_rag_metrics.py`.
 **Variants:** FAISS rebuilt at 1536 dimensions; pgvector exact; pgvector HNSW; pgvector IVFFlat.
 **Metrics:** recall@1/3/5/10, MRR, nDCG@5, context precision, p50/p95 latency, index size, zero-hit rate, restricted-document leakage (must be 0).
 **Procedure:** ingest recursive chunks at 1536 dimensions; build each index; run the same 30 query vectors; record raw hits.
@@ -176,17 +177,17 @@
 
 ### E-05 — Chunking
 
-**Status:** designed for M4; not run. Full plan: `docs/M4_RAG_DESIGN.md` §16.3.
+**Status:** implementation complete for fixed, recursive, heading, and sentence strategies; **comparison not run** — blocked until key rotation. Semantic chunking is deliberately deferred and fails closed with `ChunkingError`. Full plan: `docs/M4_RAG_DESIGN.md` §16.3.
 **Question:** Which chunking strategy preserves VPN procedures and citation quality best?
-**Variants:** fixed 1,200; recursive 1,600/200; heading-aware; sentence-window; semantic optional.
+**Variants:** fixed 1,200; recursive 1,600/200; heading-aware; sentence-window; semantic deferred.
 **Metrics:** recall@5, MRR, context precision, citation accuracy (10 sampled answers), context tokens, ingestion time, split-procedure failures.
 **Procedure:** ingest each strategy into an isolated schema with the same 1536-dimensional model; run the same 30 queries at k=5; no generation except the 10-turn citation audit.
 **Decision:** choose the default strategy for M5; prefer heading-aware when recall ties and procedure structure is better.
-**Limitations:** character-based sizes, synthetic content, optional semantic variant, small manual citation audit.
+**Limitations:** character-based sizes, synthetic content, optional semantic variant not implemented, small manual citation audit.
 
 ### E-06 — Embeddings
 
-**Status:** designed for M4; not run. Full plan: `docs/M4_RAG_DESIGN.md` §16.4.
+**Status:** candidate configured as `gemini-embedding-2` at 1,536 dimensions; **not run** — blocked until key rotation. Full plan: `docs/M4_RAG_DESIGN.md` §16.4.
 **Question:** Does 1536-dimensional MRL preserve retrieval quality versus 768, and is 3072 worth the index complexity?
 **Variants:** `gemini-embedding-2` at 768, 1536, and optional 3072 with `halfvec`.
 **Metrics:** recall@5, MRR, storage bytes per chunk and index, query latency, embedding cost.
@@ -521,7 +522,7 @@ The scores are decision support, not a benchmark.
 | Demo mode | Pass | Toggle switched the badge and created a demo-mode session |
 | Secret scan | Pass | No API-key identifiers in `frontend/src` or the production bundle |
 | Accessibility | Partial | Labels, focus styles, reduced motion, and keyboard send exist; no full audit yet |
-| Citations | Not tested | The API emits no citations until M4 |
+| Citations | Not tested at E-03 | M4 later added citations and citation tests; see the M4 offline validation below |
 | Durable history | Not tested | Sessions are in memory until M7 |
 
 **Findings**
@@ -545,6 +546,36 @@ No big-bang cutover and no backend rewrite.
 **Limitations:** One browser engine, two viewport sizes, one live provider turn,
 no committed browser-test harness, no accessibility audit, no citation or
 approval coverage, and no long-conversation/performance test.
+
+---
+
+### M4 offline pipeline validation (non-evidence, 2026-12-12)
+
+This run proves the M4 pipeline is wired end to end. It is **not** an E-04/E-05/
+E-06 result and must not be cited as retrieval-quality evidence.
+
+- **Environment:** Docker Compose `pgvector/pgvector:pg17`; PostgreSQL on
+  `127.0.0.1:5432`; pgvector extension `1.0.0`; schema `nexus`.
+- **Embeddings:** `fake-hash-v1`, 1,536 dimensions. No live provider call.
+- **Corpus:** `m4-corpus-v1`; 9 documents (1 PDF, 7 Markdown, 1 HTML; 8
+  synthetic plus 1 restricted).
+- **Ingestion:** recursive strategy; 96 chunks; 14,523 estimated tokens;
+  0 errors; `reports/ingestion/ing_20261212T062209Z_77d2499c.json`.
+- **Store health:** migration `001_initial`; 9 documents; 96 chunks; HNSW index.
+- **ACL smoke:** employee-only retrieval returned no restricted admin document;
+  `employee,admin` retrieval found it.
+- **Artifact:** `reports/rag/m4_offline_pipeline_2026-12-12.json` explicitly sets
+  `not_quality_evidence: true` and `live_provider_calls: false`.
+- **Tests:** `131 passed, 4 skipped` with `TEST_DATABASE_URL`; `129 passed, 6
+  skipped` without it; `tests/test_rag_pgvector.py` 2 passed against Postgres.
+- **Citation contract:** `tests/test_web_citations.py` passed for final payload,
+  tool payload, timeline detail, and stored history, including the zero-hit
+  no-evidence path.
+
+**Decision:** accept the pipeline for G4 review, but keep FAISS as the runtime
+default and keep E-04/E-05/E-06 blocked until keys are rotated. The fake-hash
+rankings are meaningless for quality and are excluded from any model/default
+decision.
 
 ---
 

@@ -1,15 +1,16 @@
 # NEXUS Progress Dashboard
 
 - **Last updated:** 2026-12-12
-- **Current phase:** Phase 0/M4 — RAG design (design review pending)
-- **Implementation status:** **in progress** (M3 approved at G3; M4 design drafted; no M4 implementation)
-- **Current milestone:** M4 design review; G1/G2 deferred by owner; G0 key rotation unconfirmed
-- **M4 design:** `docs/M4_RAG_DESIGN.md` (draft for approval; no runtime changes)
+- **Current phase:** Phase 0/M4 — implementation complete (offline); G4 review pending
+- **Implementation status:** **M4 implemented and offline-validated** (M3 approved at G3; live E-04/E-05/E-06 blocked pending key rotation)
+- **Current milestone:** G4 evidence review; G1/G2 deferred by owner; G0 key rotation unconfirmed
+- **M4 design:** `docs/M4_RAG_DESIGN.md` (approved and implemented 2026-12-12)
 - **Branch:** `latest`
-- **Baseline tests:** `97 passed, 4 skipped`
+- **Current tests:** `129 passed, 6 skipped` default; `131 passed, 4 skipped` with `TEST_DATABASE_URL`
 - **Frontend checks:** `npm run lint` clean; `npm run build` passed
 - **Repository cleanup commit:** `adfe2478` (pushed to `origin/latest`)
-- **Approval:** user requested implementation start on 2026-12-11; M0 scope approved
+- **M4 implementation commit:** `4402783e` (pushed to `origin/latest`) plus pgvector bootstrap fixes
+- **Approval:** M4 design and experiment plan approved 2026-12-12; M0–M3 scope approved earlier
 
 ---
 
@@ -23,21 +24,25 @@
 | Concept book | Baseline complete | `CONCEPTS.md` |
 | Target architecture | Draft complete | `ARCHITECTURE.md` |
 | Hands-on guide | Draft complete | `HANDS_ON.md` |
-| Experiment register | Draft complete + E-00–E-03 results; M4 plan designed | `EXPERIMENTS.md` |
+| Experiment register | Draft complete + E-00–E-03 results; E-04–E-06 blocked | `EXPERIMENTS.md` |
 | Debugging runbooks | Draft complete | `DEBUGGING.md` |
 | Interview bank | Draft complete | `INTERVIEW_QUESTIONS.md` |
 | Git hygiene | Complete | Secrets/venv/caches/db untracked and ignored |
 | Secret rotation | **Blocked on user** | Keys were previously tracked; ADR-008 |
-| Live Gemini verification | Complete (current credentials) | `2 passed` live integration run; see E-00 |
+| Live Gemini verification | Unverified (pre-rotation evidence) | Earlier `2 passed` run; re-run required after rotation |
 | LangSmith verification | Deferred to M9 | No live key/project |
-| API/SSE contract | Complete | `docs/API_CONTRACT.md` |
-| Structured turn telemetry | Complete | `support_agent/observability.py`; `97 passed, 4 skipped` |
+| API/SSE contract | Complete | `docs/API_CONTRACT.md` v1.2 (citations/retrieval additive) |
+| Structured turn telemetry | Complete | `support_agent/observability.py` |
 | Framework comparison | Complete (G2 deferred) | E-02; `experiments/frameworks/`; ADR-010 |
 | Typed tool contract | Complete | `support_agent/tool_contract.py`; retry/timeout/error taxonomy tests |
 | Activity event contract | Complete | `support_agent/activity.py`; SSE `activity`; contract tests |
-| React/TypeScript shell | Complete (G3 approved) | `frontend/`; lint/build clean; E-03 partial browser smoke |
-| UI stream/history/error parity | Partial | Stream, history, retry, responsive verified; citations/approvals durable history remain |
-| M4 RAG design | Draft for approval | `docs/M4_RAG_DESIGN.md`; no implementation |
+| React/TypeScript shell | Complete (G3 approved) | `frontend/`; lint/build clean; citations added in M4 |
+| UI stream/history/error parity | Partial | Stream, history, retry, responsive, and citations verified; approvals/durable history remain |
+| M4 RAG design | Approved + implemented | `docs/M4_RAG_DESIGN.md` |
+| M4 ingestion + pgvector | Complete (offline) | 9 docs / 96 chunks / 0 errors; integration tests; Docker Compose |
+| M4 citations + API/UI | Complete | API v1.2; vanilla + React source cards; citation tests |
+| M4 gold set + metrics | Provisional | 30 cases; `labels_reviewed: false`; metrics code tested |
+| M4 live experiments | **Blocked** | E-04/E-05/E-06 need rotated keys; no live calls made |
 
 ---
 
@@ -58,6 +63,24 @@ The four skipped tests are the two opt-in live integration tests and two
 optional-framework parity tests. E-00's provider failures are recorded in
 `EXPERIMENTS.md` and `reports/baseline_eval_2026-12-11.json`. E-03's partial UI
 evidence is in `reports/m3_ui_parity_2026-12-11.json`.
+
+### M4 validation (2026-12-12)
+
+```text
+Command: .venv/bin/pytest -o addopts='' -q
+Default result: 129 passed, 6 skipped
+With TEST_DATABASE_URL: 131 passed, 4 skipped
+Ruff: All checks passed
+Frontend: npm run lint clean; npm run build passed
+Docker: pgvector/pgvector:pg17 healthy; vector 1.0.0
+Offline ingestion: 9 documents, 96 chunks, 14,523 tokens, 0 errors
+Ingestion report: reports/ingestion/ing_20261212T062209Z_77d2499c.json
+```
+
+The offline ingestion and retrieval smoke used `fake-hash-v1` embeddings. They
+prove plumbing and ACL filtering only; they are **not** retrieval-quality
+evidence. No live provider call was made. E-04/E-05/E-06 remain blocked until
+the owner rotates keys and confirms it.
 
 ### Repository state after cleanup
 
@@ -86,7 +109,7 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | M1 Fundamentals | Lab complete | G1 | E-01 recorded; owner practice + G1 review deferred |
 | M2 Framework comparison | Complete (G2 deferred) | G2 | E-02 + ADR-010; owner deferred evidence review |
 | M3 Harden agent + React shell | Complete (G3 approved) | G3 | Typed tool/activity contracts + React shell; E-03 partial |
-| M4 RAG fundamentals + pgvector | Design review pending | G4 | `docs/M4_RAG_DESIGN.md`; no implementation |
+| M4 RAG fundamentals + pgvector | Implementation complete (offline); G4 pending | G4 | Ingestion, pgvector, citations, UI, tests, gold set; live E-04–E-06 blocked |
 | M5 Advanced RAG | Not started | G5 | — |
 | M6 Agentic RAG | Not started | G6 | — |
 | M7 MCP + HITL + durable memory | Not started | G7 | — |
@@ -189,8 +212,40 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 - [x] Kept the vanilla `web/` UI unchanged as the fallback.
 - [x] Recorded E-03 partial parity results and limitations.
 - [x] Owner approved G3 on 2026-12-12 as recorded.
-- [ ] Full accessibility audit, citations, approval cards, durable history, and
-  automatic stream resume remain for U2/U3/M4/M7.
+- [ ] Full accessibility audit, approval cards, durable history, and automatic
+  stream resume remain for U2/U3/M7.
+
+### M4 RAG fundamentals + pgvector
+
+- [x] Owner approved the M4 design and E-04/E-05/E-06 plan on 2026-12-12.
+- [x] Added `support_agent/rag/` with settings, manifest validation, PDF/Markdown/
+  HTML loaders, cleaning/sectioning, chunkers, embedding cache, pgvector store,
+  migrations, retrieval adapters, citations, and the artifact-aware KB tool.
+- [x] Added Docker Compose `pgvector/pgvector:pg17`, `migrations/001_initial.sql`,
+  tenant/ACL indexes, and an HNSW cosine index over `vector(1536)`.
+- [x] Added the `m4-corpus-v1` manifest and 8 synthetic Markdown/HTML documents
+  plus the existing VPN PDF; one restricted admin runbook for ACL testing.
+- [x] Implemented fixed, recursive, heading, and sentence chunkers. Semantic
+  chunking is deferred and fails closed.
+- [x] Added the ingestion CLI with dry-run, fake-embedding mode, blocked-by-
+  default live mode, stats, and JSON reports.
+- [x] Added a 30-case provisional gold set and deterministic recall/MRR/nDCG/
+  precision/leakage metrics; labels still need owner review.
+- [x] Added FAISS adapter/fallback and kept FAISS as the runtime default.
+- [x] Returned structured citations in the KB tool artifact, final assistant
+  payload, timeline/tool details, and history; added vanilla and React source
+  cards.
+- [x] Published API contract v1.2 with additive `assistant.citations` and tool
+  `citations`/`retrieval` fields.
+- [x] Validated offline: 9 documents, 96 chunks, 14,523 estimated tokens,
+  0 errors; pgvector migration/health and ACL round-trip tests pass.
+- [x] Fixed first-run pgvector bootstrap issues (extension schema, search path,
+  cached-vector conversion, ACL assertion).
+- [x] Full suite green (`129 passed, 6 skipped`; `131 passed, 4 skipped` with
+  `TEST_DATABASE_URL`); ruff and React lint/build clean.
+- [ ] Owner reviews the gold-set labels and freezes `rag-gold-v1`.
+- [ ] After key rotation: run E-04/E-05/E-06 and record live quality evidence.
+- [ ] Review the M4 evidence package and sign G4.
 
 ---
 
@@ -237,14 +292,17 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 - [x] Record E-03 partial parity evidence.
 - [x] Owner approved G3 on 2026-12-12 as recorded.
 
-### M4 design review
+### M4 closeout
 
 - [x] Explain the M4 RAG concepts and constraints.
 - [x] Draft the architecture, data model, citation contract, and failure handling.
 - [x] Draft the E-04/E-05/E-06 experiment plan with a token/cost cap.
-- [ ] Owner reviews and approves `docs/M4_RAG_DESIGN.md`.
-- [ ] Resolve the key-rotation status and corpus/gold-set questions.
-- [ ] Only after approval: implement the M4 sequence in the design document.
+- [x] Owner approved `docs/M4_RAG_DESIGN.md` and the experiment plan on 2026-12-12.
+- [x] Implement the ingestion, pgvector, retrieval, citation, API, and UI sequence.
+- [x] Validate the pipeline offline with fake embeddings and integration tests.
+- [ ] Owner reviews the provisional gold-set labels and freezes `rag-gold-v1`.
+- [ ] After key rotation is confirmed: run E-04/E-05/E-06 with Gemini embeddings.
+- [ ] Review the evidence package and sign G4. **No M5 work starts before G4.**
 
 ### Remaining documentation polish
 
@@ -261,7 +319,7 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | D-001 | Preserve the existing agent and API | Accepted | Working behavior + tests; avoid rewrite risk |
 | D-002 | Build React/TS client against existing SSE API | Accepted | Incremental parity, fallback UI |
 | D-003 | Modular monolith first | Accepted | Small team/domain; avoid premature services |
-| D-004 | Postgres + pgvector at M4 | Proposed | Relational metadata + vectors + ACLs |
+| D-004 | Postgres + pgvector at M4 | Accepted | Relational metadata + vectors + ACLs; implemented, FAISS default until G4 |
 | D-005 | Durable checkpointer at M7 | Proposed | Restart-safe state and approvals |
 | D-006 | Redis only when measured | Proposed | Avoid complexity without evidence |
 | D-007 | Neo4j only for GraphRAG/KAG experiment | Proposed | Optional capability |
@@ -271,7 +329,9 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | D-011 | Rotate keys; do not rewrite Git history in M0 | Accepted | ADR-008; avoids uncoordinated force-push |
 | D-012 | Correlation IDs + JSON turn telemetry | Accepted | ADR-009; joins HTTP, trace, eval, and logs |
 | D-013 | Keep LangGraph after M2 comparison | Accepted | ADR-010; highest weighted score and existing graph investment |
-| D-014 | M4 uses 1,536-dim Gemini embeddings with pgvector, FAISS fallback | Proposed | HNSW `vector` limit is 2,000; E-06 must confirm quality; G4 decides default |
+| D-014 | M4 uses 1,536-dim Gemini embeddings with pgvector, FAISS fallback | Accepted (candidate) | HNSW `vector` limit is 2,000; E-06 must confirm quality; G4 decides default |
+| D-015 | Citations are derived from retrieved chunks at query time | Accepted | Durable citation/message persistence moves to M7 |
+| D-016 | Semantic chunking is deferred; unsupported strategies fail closed | Accepted | Avoid unmeasured complexity; E-05 covers implemented strategies |
 
 ---
 
@@ -291,8 +351,10 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | Documentation drift | Medium | Mitigated | M0 reconciliation; doc health table |
 | Framework churn | Medium | Mitigated | E-02 evidence + ADR-010 keep LangGraph |
 | Review-gate backlog (G0–G2) | Medium | Open | Owner deferred G1/G2 on 2026-12-12; G3 approved; G0 key rotation unconfirmed |
-| M4 design approval pending | Medium | Open | No implementation until design/experiment plan is approved |
-| Citation correctness | High | Open | M4 citation contract + manual audit; never fabricate sources |
+| M4 live evidence blocked | High | Open | Keys unrotated; E-04/E-05/E-06 not run; offline fake-embedding results excluded from quality claims |
+| Gold-set labels provisional | Medium | Open | Owner review required before `rag-gold-v1` freeze |
+| Citation correctness | High | Open | Citation contract + SSE tests; live citation audit blocked until rotation |
+| pgvector fallback hides primary failure | Medium | Mitigated | Fallback is explicit (`faiss-fallback`), never silent |
 
 ---
 
@@ -319,14 +381,14 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | `LEARNING_ROADMAP.md` | Approved | After G0 sign-off |
 | `REQUIREMENTS_CHECKLIST.md` | Living | Every milestone |
 | `CONCEPTS.md` | Baseline | After each experiment |
-| `ARCHITECTURE.md` | Draft + ADR-008/009/010; frontend section updated | After M4 design approval/M7/M11 decisions |
-| `HANDS_ON.md` | Draft + M3 run/smoke instructions | After each lab |
-| `EXPERIMENTS.md` | E-00–E-03 recorded; M4 plan designed | After every experiment |
-| `docs/M4_RAG_DESIGN.md` | Draft for owner approval | After design review |
+| `ARCHITECTURE.md` | Updated for M4 implemented path | After G4 default-backend decision |
+| `HANDS_ON.md` | Draft + M3/M4 run instructions | After each lab |
+| `EXPERIMENTS.md` | E-00–E-03 recorded; E-04–E-06 blocked; M4 offline validation noted | After live experiments |
+| `docs/M4_RAG_DESIGN.md` | Approved + implemented; G4 pending | After G4 review |
 | `DEBUGGING.md` | Baseline | After every fixed bug |
 | `INTERVIEW_QUESTIONS.md` | Baseline | After each milestone |
 | `PROGRESS.md` | Living | Every session |
-| `docs/API_CONTRACT.md` | Frozen v1.1 (activity additive) | Additive changes only |
+| `docs/API_CONTRACT.md` | Frozen v1.2 (citations/retrieval additive) | Additive changes only |
 
 ---
 
@@ -434,6 +496,29 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 - **No M4 implementation started.** No schema, compose service, dependency, or
   corpus file was added. Work stops for design approval.
 
+### 2026-12-12 — M4 implementation (offline)
+
+- Recorded owner approval of the M4 design, corpus, provisional 30-case gold
+  set, 1,536-dimensional candidate embeddings, citation cards, and FAISS default.
+- Implemented `support_agent/rag/`, the `m4-corpus-v1` manifest and 8 synthetic
+  Markdown/HTML documents, migrations, Docker Compose pgvector, ingestion CLI,
+  retrieval adapters with FAISS fallback, citations, and the artifact-aware KB
+  tool.
+- Added structured citations to the SSE tool/final payloads and stored history;
+  updated the vanilla and React clients to render source cards.
+- Extended the API contract additively to v1.2.
+- Started Docker Compose PostgreSQL + pgvector; created `nexus_test`; fixed
+  first-run extension-schema/search-path, cached-vector, and ACL test issues.
+- Ingested the corpus offline with fake embeddings: 9 documents, 96 chunks,
+  14,523 estimated tokens, 0 errors; report committed under `reports/ingestion/`.
+- Verified pgvector migration/health and ACL round trip; employee-only search
+  excluded the restricted admin runbook.
+- Full suite: `131 passed, 4 skipped` with `TEST_DATABASE_URL`;
+  `129 passed, 6 skipped` without it; ruff and React lint/build clean.
+- **No live provider calls.** E-04/E-05/E-06 remain blocked until key rotation;
+  gold labels remain provisional. Work stops for G4 evidence review; M5 not
+  started.
+
 ---
 
 ## 11. Approval
@@ -453,10 +538,13 @@ evidence is in `reports/m3_ui_parity_2026-12-11.json`.
 | G2 sign-off | **Deferred by owner 2026-12-12 pending evidence review** |
 | G3 sign-off | **Approved 2026-12-12 as recorded** |
 | M4 constraints | Approved 2026-12-12 (Compose/pgvector, corpus, embeddings, dependencies, secrets, design-first) |
-| M4 design approval | **Pending owner review of `docs/M4_RAG_DESIGN.md`** |
+| M4 design and experiment plan | **Approved 2026-12-12** |
+| M4 implementation | Completed offline 2026-12-12; live experiments blocked |
+| G4 sign-off | **Pending evidence review; no M5 work authorized** |
 
-**Stop point:** M3 is approved at G3. M4 design and experiment plan are ready for
-owner review. No M4 implementation may start until the design is approved. G0
-remains conditionally open until the repository owner rotates the exposed keys
-and re-runs the live checks; G1 and G2 are explicitly deferred. No secret values
-are recorded here.
+**Stop point:** M3 is approved at G3. M4 is implemented and offline-validated;
+G4 is awaiting owner review of the evidence package. E-04/E-05/E-06 and the
+gold-label freeze remain blocked on key rotation and owner review. No M5 work
+starts before G4. G0 remains conditionally open until the repository owner
+rotates the exposed keys and re-runs the live checks; G1 and G2 are explicitly
+deferred. No secret values are recorded here.

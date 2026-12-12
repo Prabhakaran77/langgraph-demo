@@ -13,10 +13,11 @@
 
 > **Post-audit remediation (2026-12-12):** the tracked `.env`, `.venv`, IDE,
 > cache, bytecode, and demo-DB findings were remediated in `adfe2478`; `.gitignore`
-> and `.env.example` are present; the current suite is `97 passed, 4 skipped`.
-> M3 added typed tool/activity contracts and the React shell. Key rotation
-> remains an owner action (ADR-008). See `PROGRESS.md` and
-> `REQUIREMENTS_CHECKLIST.md` §20 for current evidence.
+> and `.env.example` are present. M3 added typed tool/activity contracts and the
+> React shell; M4 added multi-source ingestion, optional pgvector, and citations.
+> The current suite is `129 passed, 6 skipped` (`131 passed, 4 skipped` with
+> `TEST_DATABASE_URL`). Key rotation remains an owner action (ADR-008). See
+> `PROGRESS.md` and `REQUIREMENTS_CHECKLIST.md` for current evidence.
 
 ---
 

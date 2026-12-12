@@ -1,0 +1,60 @@
+{
+  "kind": "offline_pipeline_smoke",
+  "not_quality_evidence": true,
+  "live_provider_calls": false,
+  "generated_at": "2026-12-12T06:30:34.849321+00:00",
+  "embedding_provider": "fake-hash-v1",
+  "embedding_dim": 1536,
+  "strategy": "recursive",
+  "ingestion_report": "reports/ingestion/ing_20261212T062209Z_77d2499c.json",
+  "store_health": {
+    "schema": "nexus",
+    "initialized": true,
+    "versions": [
+      "001_initial"
+    ],
+    "expected": "001_initial",
+    "up_to_date": true,
+    "pgvector_version": "1.0.0",
+    "ok": true,
+    "documents": 9,
+    "chunks": 96
+  },
+  "store_stats": {
+    "schema": "nexus",
+    "documents": 9,
+    "chunks": 96,
+    "versions_by_status": {
+      "active": 9
+    },
+    "strategies": [
+      {
+        "strategy": "recursive",
+        "embedding_dim": 1536,
+        "versions": 9
+      }
+    ]
+  },
+  "acl_checks": {
+    "employee": {
+      "success": true,
+      "backend": "pgvector",
+      "hit_count": 4,
+      "zero_hit": false,
+      "restricted_admin_document_returned": false
+    },
+    "employee_admin": {
+      "success": true,
+      "backend": "pgvector",
+      "hit_count": 4,
+      "zero_hit": false,
+      "restricted_admin_document_returned": true
+    }
+  },
+  "caveats": [
+    "Fake hash embeddings were used; rankings, scores, and latency are not retrieval-quality evidence.",
+    "E-04, E-05, and E-06 have not run with live Gemini embeddings.",
+    "Gold-set labels are provisional and not reviewed.",
+    "FAISS remains the runtime default until G4."
+  ]
+}

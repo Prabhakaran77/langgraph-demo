@@ -15,6 +15,11 @@ tests/
 ├── test_failures_state_and_edge_cases.py
 ├── test_improvement.py
 ├── test_tracing.py
+├── test_rag_ingestion.py
+├── test_rag_metrics.py
+├── test_rag_retrieval.py
+├── test_rag_pgvector.py
+├── test_web_citations.py
 └── test_live_integrations.py
 ```
 
@@ -32,11 +37,13 @@ markers = [
 Current result in the repository environment:
 
 ```text
-97 passed, 4 skipped
+129 passed, 6 skipped          # no test database
+131 passed, 4 skipped          # TEST_DATABASE_URL points at nexus_test
 ```
 
-The two opt-in live tests and two optional-framework tests are skipped. There
-are 101 collected tests total.
+There are 135 collected tests total. The two opt-in live tests and two
+optional-framework tests are always skipped without explicit live settings; the
+two pgvector integration tests are skipped when `TEST_DATABASE_URL` is absent.
 
 ## Test categories
 
@@ -54,6 +61,11 @@ are 101 collected tests total.
 | Tracing config | `test_tracing.py` | No |
 | Observability/correlation IDs | `test_observability.py` | No |
 | Web API/SSE contract | `test_web_ui.py` | No (scripted LLMs) |
+| M4 citations in SSE/history | `test_web_citations.py` | No (in-memory retriever) |
+| M4 ingestion/chunking/manifest | `test_rag_ingestion.py` | No |
+| M4 retrieval adapters/citations | `test_rag_retrieval.py` | No |
+| M4 gold metrics | `test_rag_metrics.py` | No |
+| M4 pgvector integration | `test_rag_pgvector.py` | PostgreSQL (opt-in `TEST_DATABASE_URL`) |
 | M1 fundamentals lab | `test_m1_lab.py` | No (offline mode) |
 | Live Gemini/FAISS | `test_live_integrations.py` | Yes, opt-in |
 
@@ -188,6 +200,16 @@ A minimal fake for the executor:
 | `test_tracing_works_when_not_configured` | Disabled tracing is a no-op; run metadata says not configured. |
 | `test_tracing_status_and_run_metadata_when_configured` | Env flags, default project, custom metadata. |
 
+### M4 RAG tests (offline + opt-in PostgreSQL)
+
+| File | What it verifies |
+| --- | --- |
+| `tests/test_rag_ingestion.py` | Manifest validation, path/extension/size limits, PDF/Markdown/HTML loaders, cleaning, section metadata, deterministic chunk IDs, four chunkers, semantic fail-closed, versioning, gold-set validation. |
+| `tests/test_rag_retrieval.py` | Retriever protocol, k clamping, ACL filtering, citations, FAISS adapter/fallback, zero hits, error mapping. |
+| `tests/test_rag_metrics.py` | Gold-set recall@k, MRR, nDCG@5, context precision, leakage, and negative cases. |
+| `tests/test_rag_pgvector.py` | Opt-in migration idempotency/health and ingestion/search/ACL round trip against `TEST_DATABASE_URL`; fixtures isolate and drop schemas. |
+| `tests/test_web_citations.py` | Final SSE payload, tool payload, timeline detail, and history carry citations; zero-hit turn has no fabricated sources. |
+
 ### `tests/test_live_integrations.py` (2 opt-in tests)
 
 | Test | What it verifies |
@@ -212,6 +234,15 @@ or, without activation:
 
 The `-o addopts=''` form is useful when a global pytest configuration would otherwise override `-q`; the repository's own `addopts` is already `-q`.
 
+Expected: `129 passed, 6 skipped`. With a local pgvector test database:
+
+```bash
+TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test" \
+  pytest -o addopts='' -q
+```
+
+Expected: `131 passed, 4 skipped`.
+
 ### Specific categories
 
 ```bash
@@ -220,6 +251,9 @@ pytest -q tests/test_planning_and_execution.py tests/test_self_correction.py
 pytest -q tests/test_tools_and_consent.py
 pytest -q tests/test_failures_state_and_edge_cases.py
 pytest -q tests/test_improvement.py tests/test_tracing.py
+pytest -q tests/test_rag_ingestion.py tests/test_rag_retrieval.py tests/test_rag_metrics.py
+pytest -q tests/test_web_citations.py
+TEST_DATABASE_URL=... pytest -q tests/test_rag_pgvector.py
 ```
 
 ### Live tests
@@ -247,7 +281,9 @@ pytestmark = [
 ]
 ```
 
-If explicitly enabled but the API/model fails, the test fails; it is not converted into a skip. During implementation, the live suite reported 2 passed with `gemini-3.1-flash-lite`. `gemini-3.6-flash` returned 504 and `gemini-3.5-flash` returned 503 in earlier attempts.
+If explicitly enabled but the API/model fails, the test fails; it is not converted into a skip. The earlier live suite reported 2 passed with `gemini-3.1-flash-lite`; `gemini-3.6-flash` returned 504 and `gemini-3.5-flash` returned 503. **These are pre-rotation results and are currently marked unverified.** Do not run live checks again until the owner confirms key rotation.
+
+M4 live retrieval experiments (E-04/E-05/E-06) are separate from this suite and remain blocked; no `RUN_LIVE_RAG_TESTS` harness has been exercised.
 
 ## Regression dataset and runner
 
@@ -313,9 +349,12 @@ Covered by deterministic tests:
 - secret redaction;
 - evaluator evidence;
 - analytics/reporting/regression harness;
-- tracing disabled/configured metadata.
+- tracing disabled/configured metadata;
+- M4 manifest/loaders/chunkers, deterministic IDs, citation dedupe, FAISS fallback;
+- M4 pgvector migrations, health, ingestion/search, ACL exclusion (opt-in database);
+- M4 SSE citation/time-line/history payloads and zero-hit behavior.
 
-Covered only by opt-in live tests:
+Covered only by opt-in live tests (currently **unverified** pre-rotation):
 
 - real Gemini chat;
 - real Gemini embeddings + FAISS retrieval;

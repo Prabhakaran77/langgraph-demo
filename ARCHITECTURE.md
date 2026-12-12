@@ -31,14 +31,17 @@
 CLI ─┐
      ├──► LangGraph StateGraph ──► Gemini chat
 Web ─┘         │
-               ├──► FAISS retriever (one PDF, k=4)
+               ├──► KB tool ──► FAISS (default) / pgvector (opt-in M4)
                ├──► SQLite tools (tickets, VPN users)
                ├──► LLM judge + correction
                └──► optional LangSmith hooks
 
+ingest_corpus.py ──► manifest + loaders + chunkers
+                 └─► Gemini/fake embeddings ──► PostgreSQL + pgvector
+
 FastAPI/SSE adapter ──► in-memory SessionStore
 ├── Vanilla HTML/CSS/JS UI (default fallback)
-└── React + TypeScript client (M3 preview, port 5173)
+└── React + TypeScript client (opt-in preview, port 5173)
 ```
 
 **Verified properties**
@@ -48,18 +51,21 @@ FastAPI/SSE adapter ──► in-memory SessionStore
 - `support_agent/tools.py` exposes five tools; four mutate or read SQLite.
 - `support_agent/tool_contract.py` adds typed results, policy, timeout, retry, and error categories without changing graph permissions.
 - `support_agent/activity.py` emits a versioned activity contract; `support_agent/web.py` includes it on every SSE event.
-- `support_agent/web.py` translates graph updates into SSE events with an in-memory session store.
-- `frontend/` contains the React/TS client; `npm run lint` and `npm run build` pass.
-- Tests: `97 passed, 4 skipped`.
-- No auth, ACL, pgvector, Redis, Neo4j, Docker, or cloud deployment.
+- `support_agent/web.py` translates graph updates into SSE events with an in-memory session store; M4 adds `assistant.citations` and tool `citations`/`retrieval`.
+- `support_agent/rag/` implements the M4 ingestion, chunking, embedding-cache, pgvector, retrieval, and citation path. FAISS remains the runtime default; pgvector is opt-in with an explicit `faiss-fallback`.
+- `migrations/001_initial.sql` defines documents, versions, chunks, embedding cache, ingestion runs, tenant/ACL indexes, and an HNSW cosine index; Docker Compose provides `pgvector/pgvector:pg17`.
+- `frontend/` contains the React/TS client; `npm run lint` and `npm run build` pass; it renders citation cards from the API.
+- Tests: `129 passed, 6 skipped` by default; `131 passed, 4 skipped` with `TEST_DATABASE_URL`. The M4 offline ingestion used fake embeddings only.
 
 **Known constraints**
 
 - single-process state; one Uvicorn worker;
-- one knowledge source; no citation model;
-- no true token streaming;
+- FAISS is still the runtime default; pgvector has not passed E-04 yet;
+- live E-04/E-05/E-06 and the 30-case gold-label freeze are blocked on key rotation/owner review;
+- the public `/api/health` extension and dedicated structured retrieval log are not implemented in M4;
 - no durable approvals or idempotency across restarts;
-- React client is opt-in until parity and G3 approval;
+- React client is opt-in until full parity and U3;
+- no authentication or ACL administration UI; retrieval ACL tags are configured, not derived from an authenticated principal;
 - Gemini-specific wiring;
 - documentation drift in at least one existing file.
 
@@ -233,6 +239,11 @@ Dataset version
 
 **Database:** PostgreSQL for relational + pgvector. SQLite remains for deterministic unit tests and local fallback until migration parity is proven.
 
+**M4 implemented tables:** `documents`, `document_versions`, `chunks`,
+`embedding_cache`, and `ingestion_runs` in `migrations/001_initial.sql`. The
+remaining entities are target-state and arrive with later milestones (durable
+messages/citations at M7, auth/tenancy at M12).
+
 ---
 
 ## 7. Agent Architecture
@@ -287,6 +298,31 @@ Query
   → grounding check
 ```
 
+The diagram is the target state. M4 implements the dense-retrieval subset below;
+hybrid, fusion, rerank, compression, query transformation, and GraphRAG remain
+M5/M6.
+
+### 8.1 Implemented M4 path
+
+```text
+corpus/manifest.yaml
+  → loaders (PDF page text, Markdown headings, HTML boilerplate removal)
+  → cleaning + section metadata
+  → chunker (fixed | recursive | heading | sentence)
+  → content-hash embedding cache
+  → documents / document_versions / chunks (PostgreSQL + pgvector)
+  → query embedding
+  → tenant + ACL filter in SQL before top-k
+  → cosine top-k
+  → citation builder (chunk/document/page/section/snippet/score)
+  → KB tool content + artifact
+  → SSE tool/final payloads + history
+```
+
+Semantic chunking is deliberately absent and fails closed. FAISS remains the
+default backend; `RETRIEVAL_BACKEND=pgvector` opts in and a configured FAISS
+store is used only as an explicit `faiss-fallback` when the primary fails.
+
 **Citation contract**
 
 ```json
@@ -304,7 +340,11 @@ Query
 
 No factual KB claim may be presented without a citation when retrieval is required. Ticket/account claims require a matching tool result.
 
-**Index strategy:** pgvector with HNSW as the default candidate; compare IVFFlat and FAISS during M4. Embedding model/version is stored with each vector; model changes require a reindex.
+**Index strategy:** the M4 migration creates a pgvector HNSW cosine index over
+`vector(1536)`. FAISS remains the runtime default until E-04 and G4; IVFFlat and
+FAISS comparisons are still pending. Embedding model, dimension, strategy, and
+content hash are stored with each version/chunk; a model or dimension change
+requires a reindex.
 
 **GraphRAG/KAG:** optional experiment on a narrow VPN entity graph. Not on the critical path.
 
@@ -362,8 +402,8 @@ Current `/api/session` and `/api/chat` remain as compatibility aliases until the
 - **Stack:** React + TypeScript + Vite. Styling uses custom CSS design tokens in
   M3; Tailwind remains deferred until component volume or team workflow justifies
   it.
-- **Status:** M3 React shell implemented in `frontend/` as an opt-in preview.
-  The vanilla UI remains the default fallback until parity and G3 approval.
+- **Status:** M3 React shell implemented in `frontend/` as an opt-in preview;
+  G3 approved. The vanilla UI remains the default until full parity/U3.
 - **State:** local stream state + server-backed in-memory sessions; the browser
   stores only session/conversation identifiers and display metadata, never
   secrets or model credentials.
@@ -371,8 +411,8 @@ Current `/api/session` and `/api/chat` remain as compatibility aliases until the
   retry. Automatic stream resume is not implemented yet; the user retries the
   last turn after a transport failure.
 - **Components:** chat shell, message bubbles, safe Markdown, ActivityTimeline,
-  ToolActivity, PlanView, verification badges, CitationList (ready for M4),
-  history sidebar, error/retry, welcome examples, and responsive composer.
+  ToolActivity, PlanView, verification badges, CitationList (M4), history
+  sidebar, error/retry, welcome examples, and responsive composer.
 - **Accessibility:** semantic labels, keyboard send, Escape/⌘K handling, focus
   styles, reduced-motion support. A full audit remains in U3.
 - **Security:** no raw HTML injection; safe URL allowlist; markdown rendered as
@@ -440,7 +480,7 @@ Local development uses Docker Compose once M11 introduces it. Before that, the e
 
 ### ADR-003 — Postgres + pgvector for RAG
 
-**Status:** proposed (M4 design drafted in `docs/M4_RAG_DESIGN.md`; acceptance at G4).
+**Status:** accepted for M4 implementation; FAISS remains default until G4.
 **Context:** Need relational metadata, ACLs, and vectors.
 **Decision:** Adopt at M4; keep FAISS fallback during migration.
 **Consequences:** One datastore; index tuning; migration work.

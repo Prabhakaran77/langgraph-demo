@@ -1,11 +1,95 @@
 # NEXUS M4 — RAG Fundamentals and Document Ingestion
 
-- **Status:** Draft for owner approval. **No M4 runtime code, database schema, Docker service, corpus file, or dependency has been added.**
-- **Date:** 2026-12-12
+- **Status:** **Approved 2026-12-12; implemented and offline-validated.** G4 review pending.
+- **Date:** 2026-12-12 (design approved and implemented the same day)
 - **Branch:** `latest`
-- **Baseline:** M3 commit `bbb87dcd`; `97 passed, 4 skipped`; React client is an opt-in preview; retrieval is one PDF in FAISS with 59 vectors at 3072 dimensions.
-- **Gate state:** G3 approved 2026-12-12. G1/G2 deferred by the owner pending evidence review. G0 key rotation is still unconfirmed.
-- **Decision rule:** implementation starts only after this design and the experiment plan are reviewed and approved.
+- **Implementation:** M4 code in commit `4402783e` plus the pgvector first-run bootstrap fixes described below.
+- **Baseline:** M3 commit `bbb87dcd`; `97 passed, 4 skipped`; React client was an opt-in preview; retrieval was one PDF in FAISS with 59 vectors at 3072 dimensions.
+- **Current validation:** `129 passed, 6 skipped` without a test database; `131 passed, 4 skipped` with `TEST_DATABASE_URL`; ruff clean; React lint/build clean.
+- **Gate state:** G3 approved 2026-12-12. G1/G2 deferred by the owner pending evidence review. G0 key rotation is still unconfirmed. G4 is pending this evidence review.
+- **Decision rule:** implementation began only after the owner approved this design and the experiment plan on 2026-12-12. Live-provider experiments remain blocked until key rotation is confirmed.
+
+---
+
+## 0. Implementation evidence (2026-12-12)
+
+**Approved and implemented.** The M4 runtime is opt-in: FAISS remains the
+default and `RETRIEVAL_BACKEND=pgvector` selects PostgreSQL + pgvector, with
+FAISS as the documented fallback. No live provider call was made during this
+implementation or validation.
+
+### 0.1 What shipped
+
+- `support_agent/rag/`: settings, manifest validation, PDF/Markdown/HTML
+  loaders, deterministic cleaning and sectioning, four chunkers, embedding
+  providers/cache, pgvector store, migration runner, retrieval adapters,
+  citations, the artifact-aware KB tool, and the ingestion pipeline.
+- `migrations/001_initial.sql`: `documents`, `document_versions`, `chunks`,
+  `embedding_cache`, and `ingestion_runs`, with tenant/ACL indexes and an HNSW
+  cosine index over `vector(1536)`.
+- `compose.yaml`: pinned `pgvector/pgvector:pg17` on `127.0.0.1:5432` with a
+  health check and named volume.
+- `corpus/manifest.yaml` and 8 synthetic Markdown/HTML documents alongside the
+  existing VPN PDF. The restricted admin runbook exists only to test ACL
+  filtering.
+- `ingest_corpus.py`: dry-run, fake-embedding ingestion, live (blocked by
+  default), stats, and JSON reports.
+- `experiments/rag/gold_set_v1.json`: 30 provisional cases; labels are **not
+  yet reviewed** and the dataset is not frozen.
+- `experiments/rag/gold.py`: deterministic recall@k, MRR, nDCG@5, context
+  precision, zero-hit, and leakage metrics.
+- Agent/API/UI citation flow: the KB tool returns `content_and_artifact` with
+  `citations` and `retrieval`; the final assistant payload and history carry
+  deduplicated citations; the vanilla UI renders source cards; the React client
+  normalizes citations and shows retrieval metadata in tool cards.
+
+### 0.2 Validation performed
+
+| Check | Result |
+| --- | --- |
+| Deterministic suite without Postgres | `129 passed, 6 skipped` |
+| Full suite with `TEST_DATABASE_URL` | `131 passed, 4 skipped` |
+| pgvector integration tests | `2 passed` (migrations/health and ingestion/search/ACL round trip) |
+| Ruff | clean |
+| React client | `npm run lint` clean; `npm run build` passed |
+| Docker Compose | `pgvector/pgvector:pg17` healthy; extension `vector` `1.0.0` |
+| Offline ingestion (fake `fake-hash-v1`, 1536 dims) | 9 documents, 96 chunks, 14,523 estimated tokens, 0 errors |
+| Ingestion report | `reports/ingestion/ing_20261212T062209Z_77d2499c.json` |
+| Offline pipeline artifact | `reports/rag/m4_offline_pipeline_2026-12-12.json` (`not_quality_evidence: true`) |
+| pgvector store health | schema `nexus`, migration `001_initial`, 9 documents, 96 chunks |
+| ACL smoke | employee-only search returned no restricted admin document; `employee,admin` search found it |
+
+The four skips in the Postgres-enabled run are the two opt-in live integration
+tests and two optional-framework parity tests. The extra two skips in the
+default run are the pgvector integration tests.
+
+### 0.3 Evidence boundaries
+
+- The ingestion and retrieval smoke used **fake hash embeddings**, not Gemini.
+  Its rankings, scores, and latency are pipeline proof only; they are **not**
+  retrieval-quality evidence.
+- E-04 (retrieval baseline), E-05 (chunking comparison), and E-06 (embedding
+  dimensions) have **not run** with live Gemini embeddings because key rotation
+  is unconfirmed.
+- The 30 gold cases are provisional and `labels_reviewed` is `false`.
+- No claim is made that 1536 dimensions is the final default. It is the
+  configured candidate until E-06 and G4.
+- The public `/api/health` endpoint and a dedicated structured retrieval log were
+  not extended in M4; the pgvector store exposes its own health/stats and
+  retrieval metadata travels in the tool artifact. These remain follow-ups, not
+  hidden claims.
+
+### 0.4 Explicit deferrals
+
+- Semantic chunking is **not implemented**. Selecting `semantic` fails closed
+  with `ChunkingError`; fixed, recursive, heading, and sentence strategies are
+  available.
+- Durable message/citation persistence remains M7. Citations are derived from
+  retrieved chunks at query time and carried in the SSE history payload.
+- Hybrid search, reranking, query rewriting/decomposition, auto-merging,
+  compression, GraphRAG/KAG, and agentic retrieval remain M5/M6.
+- Authentication, ACL administration, and document upload remain later
+  milestones.
 
 ---
 
@@ -534,13 +618,13 @@ If retrieval returns zero hits:
 
 M4 treats inline source markers as a soft requirement. The prompt asks for `[S1]`-style markers on knowledge-base claims. The API always returns the retrieved source list, so the user can inspect provenance even if the model omits a marker. Marker-to-card accuracy is sampled in the citation audit; strict inline enforcement is M5/M6 work.
 
-## 11. API changes (planned, additive)
+## 11. API changes (implemented, additive)
 
-Contract version 1.2 will add:
+Contract version 1.2 added:
 
 - `final.assistant.citations: Citation[]`;
 - `tool.citations: Citation[]` on retrieval tool events;
-- `tool.retrieval: {backend, k, latency_ms, hit_count, zero_hit}`;
+- `tool.retrieval: {backend, k, latency_ms, hit_count, zero_hit, top_score}`;
 - empty arrays rather than missing fields for non-retrieval turns.
 
 Citation schema matches the existing React type:
@@ -560,7 +644,7 @@ Citation schema matches the existing React type:
 
 The change is additive. The vanilla UI and older clients ignore unknown fields. No prompts, raw chunks, tenant IDs, ACL tags, or internal scores beyond the citation score are exposed.
 
-## 12. UI changes
+## 12. UI changes (implemented)
 
 ### 12.1 React client
 
@@ -609,10 +693,19 @@ M4 uses snippet cards. A document viewer, page anchors, and download links are d
 
 ## 15. Observability
 
-- **Ingestion report:** `reports/ingestion/<run_id>.json` with manifest version, document/version/chunk counts, embedding tokens, duration, model/dimension/strategy, errors, and git commit.
-- **Retrieval log:** `request_id`, `turn_id`, backend, k, latency, hit count, top score, zero-hit flag, and filter hash. No raw query text or document content.
-- **Health:** extend `/health` with retrieval backend, DB status, index status, embedding model/dimension, and schema version. No credentials.
-- **Experiments:** raw JSON under `reports/rag/`; results only enter `EXPERIMENTS.md` after a completed run.
+- **Ingestion report (implemented):** `reports/ingestion/<run_id>.json` with
+  manifest version, document/version/chunk counts, embedding tokens, duration,
+  model/dimension/strategy, and errors. The offline report is committed.
+- **Retrieval metadata (implemented):** the KB tool artifact carries backend, k,
+  latency, hit count, top score, and zero-hit state; SSE tool events and the React
+  tool card expose the friendly subset.
+- **Dedicated retrieval log (not implemented):** a separate structured log with
+  request/turn IDs and a filter hash remains a follow-up.
+- **Health (partially implemented):** `PgVectorStore.health()` reports schema,
+  migration, extension version, document/chunk counts, and up-to-date status.
+  The public `/api/health` endpoint is not extended yet.
+- **Experiments:** raw JSON under `reports/rag/`; results only enter
+  `EXPERIMENTS.md` after a completed run.
 - **LangSmith:** optional; annotate retrieval IDs/scores, not content.
 
 ## 16. Experiment plan
@@ -722,29 +815,34 @@ M4 uses snippet cards. A document viewer, page anchors, and download links are d
 
 ## 18. Acceptance mapping
 
-| Requirement | Planned evidence |
-| --- | --- |
-| M4-01 traditional RAG end to end | `CONCEPTS.md` C1–C4 update + this design |
-| M4-02 multi-source ingestion | PDF + Markdown + HTML ingestion report |
-| M4-03 parsing/cleaning/metadata/versioning | manifest, checksums, version tests, ingestion report |
-| M4-04 multiple chunking strategies | E-05 |
-| M4-05 embedding comparison | E-06 (or documented deferral to M5) |
-| M4-06 pgvector storage/indexing | compose + migrations + integration tests |
-| M4-07 similarity/top-k | retriever tests + E-04 |
-| M4-08 citations | API contract v1.2 + UI smoke + citation audit |
-| M4-09 gold set/recall | `rag-gold-v1` + E-04 |
-| M4-10 FAISS fallback | adapter tests + runtime flag |
-| M4-11 G4 review | evidence package |
+| Requirement | Status | Evidence |
+| --- | --- | --- |
+| M4-01 traditional RAG end to end | Done | `CONCEPTS.md` C1–C5 findings + this design |
+| M4-02 multi-source ingestion | Done | PDF + Markdown + HTML ingestion report |
+| M4-03 parsing/cleaning/metadata/versioning | Done | manifest, checksums, version tests, ingestion report |
+| M4-04 multiple chunking strategies | Done (comparison blocked) | fixed/recursive/heading/sentence tests; E-05 blocked |
+| M4-05 embedding comparison | Blocked | 1,536 candidate configured; E-06 blocked |
+| M4-06 pgvector storage/indexing | Done | compose + migrations + integration tests |
+| M4-07 similarity/top-k | Done (quality blocked) | retriever tests + offline smoke; E-04 blocked |
+| M4-08 citations | Done | API contract v1.2 + UI tests + citation contract tests; live citation audit blocked |
+| M4-09 gold set/recall | Provisional | 30-case `rag-gold-v1`; metrics tested; labels unreviewed; E-04 blocked |
+| M4-10 FAISS fallback | Done | adapter tests + runtime flag + explicit `faiss-fallback` |
+| M4-11 G4 review | Pending | evidence package |
 
-## 19. Implementation sequence after approval
+## 19. Implementation sequence (approved and executed)
 
-1. **Documentation and corpus:** finalize this design, manifest, synthetic documents, gold set; no runtime code.
-2. **Database:** compose, migrations, schema checks, pgvector adapter, integration test harness.
+The owner approved the design on 2026-12-12. Steps 1–6 are implemented; step 7
+(E-04/E-05/E-06) remains blocked on key rotation and step 8 (G4) awaits owner
+review. Each phase landed with tests; the implementation commit is `4402783e`
+plus the pgvector bootstrap fixes.
+
+1. **Documentation and corpus:** design, manifest, synthetic documents, gold set.
+2. **Database:** compose, migrations, schema checks, pgvector adapter, integration harness.
 3. **Ingestion:** loaders, cleaning, sectioning, chunkers, embedding cache, ingestion CLI.
-4. **Retrieval:** FAISS adapter, pgvector retriever, factory, citations, health checks.
+4. **Retrieval:** FAISS adapter, pgvector retriever, factory, citations, store health.
 5. **Agent/API:** artifact-aware KB tool, tool-result citations, SSE contract v1.2.
-6. **UI:** React citation rendering, vanilla minimal sources, browser smoke.
-7. **Experiments:** E-04, E-05, E-06, raw reports, `EXPERIMENTS.md` results.
+6. **UI:** React citation rendering, vanilla source cards, browser smoke.
+7. **Experiments:** E-04, E-05, E-06 — blocked until key rotation is confirmed.
 8. **G4:** full regression, docs, evidence package; stop for review.
 
 Each phase gets tests and a small local commit. Pushes happen at approved review gates; no M5 work starts before G4.
@@ -764,15 +862,22 @@ Each phase gets tests and a small local commit. Pushes happen at approved review
 | Docker/Postgres operational burden | Health checks, pinned image, migrations, setup docs |
 | Restricted-document leakage | ACL filter before ranking; explicit test; release blocker |
 
-## 21. Open questions for the owner
+## 21. Owner decisions (resolved 2026-12-12)
 
-1. **Key rotation:** you left the placeholder `[Rotated / Not yet]`. Which is it? If not rotated, live E-04/E-06 will be marked unverified/not run.
-2. **Corpus topics:** approve the proposed synthetic set (Windows/macOS/Linux setup, FAQ, access policy, ticket notes, restricted admin runbook), or add/remove topics?
-3. **Gold set:** is 30 cases acceptable, and will you review the labels before the `rag-gold-v1` freeze?
-4. **Default backend at G4:** keep FAISS as the runtime default until G4, then switch to pgvector only if E-04 passes? Recommended.
-5. **Dimension:** 1,536 as the pgvector default, with E-06 comparing 768, is acceptable? Recommended.
-6. **Citation UX:** snippet cards only for M4, with a document viewer deferred? Recommended.
-7. **G1/G2:** when should the deferred evidence review happen? No M4 implementation depends on it, but the gate record stays open.
+1. **Key rotation:** not yet rotated. Live E-04/E-05/E-06 stay blocked and are
+   marked unverified/not run. No live API call is permitted until the owner
+   confirms rotation.
+2. **Corpus topics:** approved as proposed (Windows/macOS/Linux setup, FAQ,
+   access policy, ticket resolution notes, restricted admin runbook, and the
+   existing PDF).
+3. **Gold set:** 30 cases approved; labels remain provisional until owner review
+   freezes `rag-gold-v1`.
+4. **Default backend at G4:** FAISS remains the runtime default until G4;
+   pgvector is opt-in and must pass E-04 before becoming the default.
+5. **Dimension:** 1,536 is the candidate pgvector default, subject to E-06.
+6. **Citation UX:** snippet cards only for M4; a document viewer is deferred.
+7. **G1/G2:** deferred by the owner pending evidence review; they do not block
+   the M4 implementation, but the gate record stays open.
 
 ## 22. What is explicitly deferred
 
