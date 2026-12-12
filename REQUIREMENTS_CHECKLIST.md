@@ -1,9 +1,9 @@
 # NEXUS Requirements Checklist
 
-- **Version:** 1.1 (M4 implementation evidence)
+- **Version:** 1.2 (M4 implementation + G4 P0-1 remediation evidence)
 - **Date:** 2026-12-12
 - **Scope:** every requirement in the NEXUS specification, from governance through final benchmarking
-- **Implementation status:** **in progress** — M3 approved at G3 on 2026-12-12; M4 implemented and offline-validated, with live E-04/E-05/E-06 blocked on key rotation; G4 review pending
+- **Implementation status:** **in progress** — M3 approved at G3 on 2026-12-12; M4 implemented and offline-validated, with live E-04/E-05/E-06 blocked on key rotation; G4 P0-1 FAISS metadata remediation complete and awaiting owner review; G4 review pending
 - **Source of truth:** the original NEXUS brief plus verified repository evidence in `REPOSITORY_AUDIT.md`
 
 ## How to use this checklist
@@ -259,7 +259,7 @@ Every listed resource must be used for the relevant topics. Additional links are
 
 ### M4 — RAG Fundamentals and Document Ingestion
 
-> **Implementation status:** design approved and implemented 2026-12-12. Offline pipeline validation and tests pass; live E-04/E-05/E-06 and the gold-label freeze remain blocked on key rotation/owner review. FAISS is still the runtime default.
+> **Implementation status:** design approved and implemented 2026-12-12. Offline pipeline validation and tests pass; live E-04/E-05/E-06 and the gold-label freeze remain blocked on key rotation/owner review. FAISS is still the runtime default. G4 remediation P0-1 (legacy FAISS metadata) is complete on 2026-12-12 and awaiting owner review; P0-2 and later remediation are not started.
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
@@ -274,6 +274,19 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [~] | M4-09 | Build a retrieval gold set and baseline recall@k. | Missing | M4 | 30-case provisional gold set + metrics code; `labels_reviewed: false`; E-04 blocked |
 | [x] | M4-10 | Preserve FAISS as a fallback during migration. | Existing | M4 | `FaissRetriever`/`FallbackRetriever`; `RETRIEVAL_BACKEND` defaults to `faiss`; fallback tests |
 | [ ] | M4-11 | Pass G4 review. | Missing | G4 | Evidence package ready; owner review pending |
+
+### G4 remediation — P0-1 FAISS metadata
+
+| ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
+| --- | --- | --- | --- | --- | --- |
+| [x] | G4-P0-1 | Rebuild the legacy FAISS index with tenant, ACL, document, version, chunk, page, and provenance metadata; preserve and verify the original; prove vector/retrieval parity; and test rollback plus interrupted-cutover recovery. | Missing | G4 | `support_agent/rag/faiss_migration.py`; `migrate_faiss_index.py`; `tests/test_faiss_migration.py`; `reports/rag/faiss_metadata_migration_2026-12-12.json`; 59/59 documents; byte-identical vectors; 236/236 retrieval comparisons; verified backup/journal; rollback and recovery rehearsal |
+| [ ] | G4-P0-2+ | Remaining G4 remediation items. | Missing | G4 | Not started; explicit owner approval required |
+
+P0-1 used only `corpus/manifest.yaml` for tenant/ACL/document/version values.
+The legacy index does not record its embedding model, so only dimension 3,072
+is verified. `section` remains the legacy default `Knowledge base` with
+`section_source: legacy_default`; the migration report keeps
+`not_quality_evidence: true` and records zero provider/embedding calls.
 
 ### M5 — Advanced RAG and Retrieval Optimization
 

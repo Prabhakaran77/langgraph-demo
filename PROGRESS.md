@@ -6,7 +6,7 @@
 - **Current milestone:** G4 evidence review; G1/G2 deferred by owner; G0 key rotation unconfirmed
 - **M4 design:** `docs/M4_RAG_DESIGN.md` (approved and implemented 2026-12-12)
 - **Branch:** `latest`
-- **Current tests:** `129 passed, 6 skipped` default; `131 passed, 4 skipped` with `TEST_DATABASE_URL`
+- **Current tests:** `145 passed, 6 skipped` default; P0-1 adds 16 offline migration tests. The optional `TEST_DATABASE_URL` suite was not rerun for P0-1.
 - **Frontend checks:** `npm run lint` clean; `npm run build` passed
 - **Repository cleanup commit:** `adfe2478` (pushed to `origin/latest`)
 - **M4 implementation commits:** `4402783e` (implementation), `05417945` (pgvector bootstrap fix), `45bdea8b` (G4 evidence package); all pushed to `origin/latest`
@@ -43,6 +43,7 @@
 | M4 citations + API/UI | Complete | API v1.2; vanilla + React source cards; citation tests |
 | M4 gold set + metrics | Provisional | 30 cases; `labels_reviewed: false`; metrics code tested |
 | M4 live experiments | **Blocked** | E-04/E-05/E-06 need rotated keys; no live calls made |
+| G4 remediation P0-1 (FAISS metadata) | Complete; owner review pending | 59-doc in-place metadata migration; report, verified backup, journal, rollback/recovery rehearsal, 16 tests |
 
 ---
 
@@ -82,6 +83,32 @@ prove plumbing and ACL filtering only; they are **not** retrieval-quality
 evidence. No live provider call was made. E-04/E-05/E-06 remain blocked until
 the owner rotates keys and confirms it.
 
+### G4 remediation P0-1 — legacy FAISS metadata (2026-12-12)
+
+- Migrated the existing 59-vector FAISS index in place. `index.faiss` is
+  byte-identical (`587634cf…986573`); only `index.pkl` docstore metadata changed.
+- Metadata coverage is 59/59: tenant `demo` and ACL `employee` come from
+  `corpus/manifest.yaml` (tenant from `defaults`, ACL from the document);
+  document `doc-vpn-user-guide`, version `2020.10`, 59 unique chunk IDs,
+  pages 0–27 and page labels 1–28.
+- Parity: docstore IDs, page content, vectors, legacy-vs-migrated chunk IDs,
+  and 236 retrieval comparisons all match; maximum score delta is 0.
+- Backup `faiss_index.backup-20261212T075806Z/` has verified SHA-256 hashes
+  (`index.faiss` `587634cf…986573`, `index.pkl` `a67e4425…c7766`); the journal
+  state is `complete` and the backup record is adjacent to the directory.
+- Rollback and interrupted-cutover recovery were rehearsed on full copies of
+  the real index. Rollback restored the exact original hashes; recovery from a
+  simulated crash between the source move and journal update restored the
+  original. `tests/test_faiss_migration.py` covers both plus validation-failure
+  rollback and tampered-backup rejection.
+- Report: `reports/rag/faiss_metadata_migration_2026-12-12.json`. It retains
+  `not_quality_evidence: true`, `live_provider_calls: false`, and
+  `embedding_calls: 0`.
+- The legacy index does not record its embedding model. Only dimension 3072 is
+  verified; `embedding_model_verified` is `false`. The section remains
+  `Knowledge base` with `section_source: legacy_default`; it is not a parsed
+  heading.
+
 ### Repository state after cleanup
 
 - tracked files: 64 before the M0 documentation/code additions;
@@ -109,7 +136,7 @@ the owner rotates keys and confirms it.
 | M1 Fundamentals | Lab complete | G1 | E-01 recorded; owner practice + G1 review deferred |
 | M2 Framework comparison | Complete (G2 deferred) | G2 | E-02 + ADR-010; owner deferred evidence review |
 | M3 Harden agent + React shell | Complete (G3 approved) | G3 | Typed tool/activity contracts + React shell; E-03 partial |
-| M4 RAG fundamentals + pgvector | Implementation complete (offline); G4 pending | G4 | Ingestion, pgvector, citations, UI, tests, gold set; live E-04–E-06 blocked |
+| M4 RAG fundamentals + pgvector | Implementation complete (offline); G4 pending | G4 | Ingestion, pgvector, citations, UI, tests, gold set, P0-1 FAISS metadata migration; live E-04–E-06 blocked |
 | M5 Advanced RAG | Not started | G5 | — |
 | M6 Agentic RAG | Not started | G6 | — |
 | M7 MCP + HITL + durable memory | Not started | G7 | — |
@@ -232,6 +259,10 @@ the owner rotates keys and confirms it.
 - [x] Added a 30-case provisional gold set and deterministic recall/MRR/nDCG/
   precision/leakage metrics; labels still need owner review.
 - [x] Added FAISS adapter/fallback and kept FAISS as the runtime default.
+- [x] Rebuilt the legacy FAISS docstore with complete tenant/ACL/document/
+  version/chunk/page metadata (G4 remediation P0-1) without changing vectors;
+  verified the preserved backup, journal, rollback, and interrupted-cutover
+  recovery evidence.
 - [x] Returned structured citations in the KB tool artifact, final assistant
   payload, timeline/tool details, and history; added vanilla and React source
   cards.
@@ -245,6 +276,8 @@ the owner rotates keys and confirms it.
   `TEST_DATABASE_URL`); ruff and React lint/build clean.
 - [ ] Owner reviews the gold-set labels and freezes `rag-gold-v1`.
 - [ ] After key rotation: run E-04/E-05/E-06 and record live quality evidence.
+- [ ] Owner reviews the P0-1 FAISS migration evidence. P0-2 and later G4
+  remediation remain not started pending explicit approval.
 - [ ] Review the M4 evidence package and sign G4.
 
 ---
@@ -302,6 +335,8 @@ the owner rotates keys and confirms it.
 - [x] Validate the pipeline offline with fake embeddings and integration tests.
 - [ ] Owner reviews the provisional gold-set labels and freezes `rag-gold-v1`.
 - [ ] After key rotation is confirmed: run E-04/E-05/E-06 with Gemini embeddings.
+- [ ] Review the P0-1 migration evidence. **P0-2 and later remediation are not
+  authorized; implementation stops here.**
 - [ ] Review the evidence package and sign G4. **No M5 work starts before G4.**
 
 ### Remaining documentation polish
@@ -540,11 +575,14 @@ the owner rotates keys and confirms it.
 | M4 constraints | Approved 2026-12-12 (Compose/pgvector, corpus, embeddings, dependencies, secrets, design-first) |
 | M4 design and experiment plan | **Approved 2026-12-12** |
 | M4 implementation | Completed offline 2026-12-12; live experiments blocked |
+| G4 remediation P0-1 | **Complete 2026-12-12; owner review pending; P0-2 not started** |
 | G4 sign-off | **Pending evidence review; no M5 work authorized** |
 
-**Stop point:** M3 is approved at G3. M4 is implemented and offline-validated;
-G4 is awaiting owner review of the evidence package. E-04/E-05/E-06 and the
-gold-label freeze remain blocked on key rotation and owner review. No M5 work
-starts before G4. G0 remains conditionally open until the repository owner
+**Stop point:** M3 is approved at G3. M4 is implemented and offline-validated,
+and G4 remediation P0-1 is complete on the legacy FAISS index. G4 is awaiting
+owner review of the evidence package and the P0-1 migration. P0-2 and all later
+remediation are not started and require explicit approval. E-04/E-05/E-06 and
+the gold-label freeze remain blocked on key rotation and owner review. No M5
+work starts before G4. G0 remains conditionally open until the repository owner
 rotates the exposed keys and re-runs the live checks; G1 and G2 are explicitly
 deferred. No secret values are recorded here.

@@ -29,6 +29,13 @@ dist/
 *.sqlite3
 *.log
 .DS_Store
+
+# FAISS metadata-migration artifacts (keep the tracked faiss_index itself)
+/faiss_index.backup-*
+/faiss_index.candidate-*
+/faiss_index.failed-*
+/faiss_index.rollback-discard-*
+/faiss_index.migration-*.json
 Thumbs.db
 .idea/
 .vscode/

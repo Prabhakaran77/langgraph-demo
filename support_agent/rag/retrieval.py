@@ -58,9 +58,15 @@ def _as_page(metadata: dict[str, Any]) -> Optional[int]:
         return None
 
 
-def _legacy_chunk_id(
+def legacy_chunk_id(
     document_id: str, page: Optional[int], content: str
 ) -> str:
+    """Return the stable chunk ID used by the legacy FAISS adapter.
+
+    ``page`` is the 1-based page number exposed by the adapter, derived from
+    ``page_label`` when available.
+    """
+
     digest = hashlib.sha256(
         f"{document_id}|{page}|{content}".encode("utf-8")
     ).hexdigest()
@@ -114,7 +120,7 @@ class FaissRetriever:
         page = _as_page(metadata)
         chunk_id = str(
             metadata.get("chunk_id")
-            or _legacy_chunk_id(document_id, page, content)
+            or legacy_chunk_id(document_id, page, content)
         )
         return RetrievalHit(
             chunk_id=chunk_id,

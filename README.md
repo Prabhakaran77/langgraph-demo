@@ -131,6 +131,7 @@ web/                    Dependency-free HTML/CSS/JS chat client
 main.py                 Convenience entry point (`python main.py`)
 init_db.py              Additive SQLite schema setup
 build_knowledge_base.py Rebuilds the FAISS index from vpn_user_guide.pdf
+migrate_faiss_index.py  Adds/restores tenant/ACL/document metadata offline
 ingest_corpus.py        M4 corpus ingestion into PostgreSQL + pgvector
 compose.yaml            Local pgvector/pg17 Docker Compose service
 migrations/            Plain-SQL pgvector schema migrations
@@ -177,6 +178,21 @@ without rebuilding embeddings. Rebuild it only when the source PDF changes:
 ```bash
 python build_knowledge_base.py
 ```
+
+`build_knowledge_base.py` only emits the PDF text/vector index. The committed
+index also carries tenant/ACL/document/version/chunk metadata from
+`corpus/manifest.yaml`; after a rebuild, restore it without touching vectors or
+calling a provider:
+
+```bash
+python migrate_faiss_index.py --manifest corpus/manifest.yaml --apply
+```
+
+The migration preserves the original under a timestamped `faiss_index.backup-*`
+directory and writes a journal plus `reports/rag/faiss_metadata_migration_*.json`.
+Backup, candidate, journal, and failed-attempt artifacts are gitignored. Use
+`--rollback <backup> --journal <journal>` or `--recover <journal>` after an
+interruption.
 
 ### Optional M4 pgvector setup
 
