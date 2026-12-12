@@ -31,6 +31,11 @@ from support_agent.observability import (
 )
 from support_agent.prompts import PROMPT_VERSION, SYSTEM_PROMPT
 from support_agent.rag import build_runtime_kb_tool
+from support_agent.rag.access import (
+    AccessContextError,
+    RetrievalAccess,
+    with_access,
+)
 from support_agent.state import carry_state
 from support_agent.tools import (
     DEFAULT_SUPPORT_TOOLS,
@@ -164,6 +169,44 @@ def demo_self_correction_requested(argv: list[str] | None = None) -> bool:
 _demo_self_correction_requested = demo_self_correction_requested
 
 
+def local_access_from_env(environ: dict[str, str] | None = None) -> RetrievalAccess:
+    """Build the explicit local principal used by the CLI and local web app.
+
+    There is no anonymous or demo fallback. A deployment that authenticates
+    users through a real provider replaces this trusted resolver at the web
+    boundary and passes the resulting ``RetrievalAccess`` into the graph.
+    """
+
+    env = environ if environ is not None else os.environ
+    tenant = (env.get("RETRIEVAL_TENANT_ID") or "").strip()
+    principal = (env.get("RETRIEVAL_PRINCIPAL_ID") or "").strip()
+    tags = tuple(
+        part.strip()
+        for part in (env.get("RETRIEVAL_ACL_TAGS") or "").split(",")
+        if part.strip()
+    )
+    missing = [
+        name
+        for name, value in (
+            ("RETRIEVAL_TENANT_ID", tenant),
+            ("RETRIEVAL_PRINCIPAL_ID", principal),
+            ("RETRIEVAL_ACL_TAGS", tags),
+        )
+        if not value
+    ]
+    if missing:
+        raise AccessContextError(
+            "Authenticated retrieval access is required. Set "
+            + ", ".join(missing)
+            + " to an explicit tenant, principal, and ACL tag list."
+        )
+    return RetrievalAccess(
+        tenant_id=tenant,
+        principal_id=principal,
+        acl_tags=tags,
+    )
+
+
 def build_demo_agent():
     """Build the demo graph that intentionally fails one evaluation first."""
 
@@ -180,6 +223,11 @@ def main() -> None:
     _configure_logging()
     tracing = langsmith_status()
     demo_mode = demo_self_correction_requested()
+    try:
+        access = local_access_from_env()
+    except AccessContextError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
     runnable = agent
     if demo_mode:
         runnable = build_demo_agent()
@@ -193,6 +241,11 @@ def main() -> None:
             "skip that correction."
         )
     print(f"Gemini model: {GEMINI_MODEL}")
+    print(
+        "Retrieval access: "
+        f"tenant={access.tenant_id} principal={access.principal_id} "
+        f"acl={','.join(access.acl_tags)}"
+    )
     if tracing["enabled"]:
         print(f"LangSmith tracing enabled (project: {tracing['project']}).")
     else:
@@ -220,11 +273,14 @@ def main() -> None:
         ]
         result = runnable.invoke(
             state,
-            config=run_config(
-                run_name="vpn-support-cli",
-                request_id=request_id,
-                turn_id=turn_id,
-                callbacks=[usage],
+            config=with_access(
+                run_config(
+                    run_name="vpn-support-cli",
+                    request_id=request_id,
+                    turn_id=turn_id,
+                    callbacks=[usage],
+                ),
+                access,
             ),
         )
         state = carry_state(result)

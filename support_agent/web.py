@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.callbacks import UsageMetadataCallbackHandler
@@ -36,6 +36,12 @@ from .observability import (
     new_turn_id,
     summarize_tool_records,
     usage_totals,
+)
+from .rag.access import (
+    AccessContextError,
+    RetrievalAccess,
+    ensure_retrieval_access,
+    with_access,
 )
 from .state import carry_state
 from .tracing import run_config
@@ -85,6 +91,7 @@ class AgentRuntime:
     tracing_enabled: bool = False
     max_correction_attempts: int = DEFAULT_MAX_CORRECTION_ATTEMPTS
     evaluation_threshold: int = DEFAULT_EVALUATION_THRESHOLD
+    access_context: Optional[RetrievalAccess] = None
     _demo_agent: Any = field(default=None, init=False, repr=False)
     _demo_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
@@ -101,10 +108,15 @@ class AgentRuntime:
             return self._demo_agent
 
 
+class SessionAccessError(RuntimeError):
+    """Raised when a session is used with a different access context."""
+
+
 @dataclass
 class ChatSession:
     id: str
     demo_mode: bool = False
+    access_fingerprint: str = ""
     state: Dict[str, Any] = field(default_factory=lambda: {"messages": []})
     history: List[dict] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
@@ -151,11 +163,23 @@ class SessionStore:
         session_id: Optional[str] = None,
         demo_mode: Optional[bool] = None,
         default_demo_mode: bool = False,
+        *,
+        access_fingerprint: str = "",
     ) -> ChatSession:
         with self._lock:
             self._prune_locked()
             if session_id and session_id in self._sessions:
                 session = self._sessions[session_id]
+                if (
+                    access_fingerprint
+                    and session.access_fingerprint
+                    and session.access_fingerprint != access_fingerprint
+                ):
+                    raise SessionAccessError(
+                        "session access context does not match"
+                    )
+                if access_fingerprint and not session.access_fingerprint:
+                    session.access_fingerprint = access_fingerprint
                 if demo_mode is not None:
                     session.demo_mode = bool(demo_mode)
                 session.updated_at = time.time()
@@ -167,6 +191,7 @@ class SessionStore:
                 demo_mode=bool(
                     default_demo_mode if demo_mode is None else demo_mode
                 ),
+                access_fingerprint=access_fingerprint,
             )
             self._sessions[new_id] = session
             return session
@@ -751,6 +776,7 @@ def _stream_turn(
     session: ChatSession,
     message: str,
     demo_mode: bool,
+    access: RetrievalAccess,
     *,
     request_id: Optional[str] = None,
     turn_id: Optional[str] = None,
@@ -816,13 +842,16 @@ def _stream_turn(
             HumanMessage(content=message)
         ]
         agent = runtime.get_agent(demo_mode)
-        config = run_config(
-            run_name="vpn-support-web",
-            session_id=session.id,
-            request_id=request_id,
-            turn_id=turn_id,
-            demo_mode=demo_mode,
-            callbacks=[usage],
+        config = with_access(
+            run_config(
+                run_name="vpn-support-web",
+                session_id=session.id,
+                request_id=request_id,
+                turn_id=turn_id,
+                demo_mode=demo_mode,
+                callbacks=[usage],
+            ),
+            access,
         )
 
         last_values: Dict[str, Any] = state
@@ -962,11 +991,18 @@ def create_app(
     web_dir: Optional[Path] = None,
     default_demo_mode: bool = False,
     examples: Optional[List[str]] = None,
+    access_resolver: Optional[Callable[[Request], Any]] = None,
 ) -> FastAPI:
     """Create the FastAPI app.
 
     ``runtime`` is injectable so tests can pass a scripted LangGraph graph while
     the production entry point passes the real Gemini/FAISS-backed agent.
+
+    ``access_resolver`` is the trusted authentication boundary. It receives the
+    raw request (for example after upstream middleware has authenticated a
+    user) and must return a :class:`RetrievalAccess`. When it is absent, the
+    explicit ``runtime.access_context`` is used. If neither supplies a valid
+    context, session and chat endpoints fail closed with HTTP 401.
     """
 
     web_dir = Path(web_dir) if web_dir is not None else WEB_DIR
@@ -982,6 +1018,38 @@ def create_app(
     )
     app.state.store = store
     app.state.runtime = runtime
+
+    def resolve_access(http_request: Request) -> RetrievalAccess:
+        try:
+            value = (
+                access_resolver(http_request)
+                if access_resolver is not None
+                else runtime.access_context
+            )
+            return ensure_retrieval_access(value)
+        except AccessContextError as exc:
+            raise HTTPException(
+                status_code=401, detail="Authentication required."
+            ) from exc
+
+    def session_for(
+        *,
+        session_id: Optional[str],
+        demo_mode: Optional[bool],
+        access: RetrievalAccess,
+    ) -> ChatSession:
+        try:
+            return store.get_or_create(
+                session_id,
+                demo_mode,
+                default_demo_mode=default_demo_mode,
+                access_fingerprint=access.fingerprint(),
+            )
+        except SessionAccessError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail="This session belongs to a different access context.",
+            ) from exc
 
     if web_dir.exists():
         app.mount(
@@ -1012,11 +1080,14 @@ def create_app(
         return health()
 
     @app.post("/api/session")
-    def create_session(request: SessionRequest) -> Dict[str, Any]:
-        session = store.get_or_create(
-            request.session_id,
-            request.demo_mode,
-            default_demo_mode=default_demo_mode,
+    def create_session(
+        request: SessionRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        session = session_for(
+            session_id=request.session_id,
+            demo_mode=request.demo_mode,
+            access=access,
         )
         return {
             "session_id": session.id,
@@ -1028,20 +1099,36 @@ def create_app(
         }
 
     @app.delete("/api/session/{session_id}")
-    def delete_session(session_id: str) -> Dict[str, bool]:
+    def delete_session(
+        session_id: str, http_request: Request
+    ) -> Dict[str, bool]:
+        access = resolve_access(http_request)
+        session = store.get(session_id)
+        if (
+            session is not None
+            and session.access_fingerprint
+            and session.access_fingerprint != access.fingerprint()
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="This session belongs to a different access context.",
+            )
         return {"deleted": store.delete(session_id)}
 
     @app.post("/api/chat")
-    def chat(request: ChatRequest) -> StreamingResponse:
+    def chat(
+        request: ChatRequest, http_request: Request
+    ) -> StreamingResponse:
         message = request.message.strip()
         if not message:
             raise HTTPException(
                 status_code=422, detail="Message cannot be empty."
             )
-        session = store.get_or_create(
-            request.session_id,
-            request.demo_mode,
-            default_demo_mode=default_demo_mode,
+        access = resolve_access(http_request)
+        session = session_for(
+            session_id=request.session_id,
+            demo_mode=request.demo_mode,
+            access=access,
         )
         demo_mode = session.demo_mode
         session.demo_mode = demo_mode
@@ -1053,6 +1140,7 @@ def create_app(
                 session,
                 message,
                 demo_mode,
+                access,
                 request_id=request_id,
                 turn_id=turn_id,
             ),

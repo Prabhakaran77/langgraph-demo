@@ -1,6 +1,6 @@
 # NEXUS API and SSE Event Contract
 
-- **Version:** 1.2 (additive citations and retrieval metadata; 1.1 remains compatible)
+- **Version:** 1.3 (fail-closed retrieval access, HTTP 401/403 semantics, and authorization-scoped retrieval metadata; 1.2 remains compatible for authorized callers)
 - **Date:** 2026-12-12
 - **Source of truth:** `support_agent/web.py`
 - **Status:** frozen for the React/TypeScript migration; additive changes only unless an ADR approves a breaking change
@@ -24,6 +24,10 @@ fallback.
 7. Version 1.2 adds `assistant.citations` and tool-level `citations`/`retrieval`
    fields. Older clients must ignore these additive fields; the shape of the
    existing fields did not change.
+8. Version 1.3 requires a valid retrieval access context at the HTTP boundary.
+   Session and chat requests without one return HTTP 401; an existing session
+   reused under a different access fingerprint returns HTTP 403. Retrieval
+   results are authorization-scoped before they reach SSE, citations, or logs.
 
 ---
 
@@ -38,6 +42,19 @@ fallback.
 | `DELETE` | `/api/session/{session_id}` | Drop a session | JSON |
 | `POST` | `/api/chat` | Run one chat turn | SSE stream |
 | `GET` | `/static/*` | Vanilla UI assets | Static files |
+
+### Access control
+
+`/api/session`, `/api/chat`, and `DELETE /api/session/{id}` resolve a trusted
+`RetrievalAccess` at the HTTP boundary. `create_app()` accepts an
+`access_resolver`; otherwise the explicit `AgentRuntime.access_context` is
+used. There is no anonymous fallback.
+
+- Missing or invalid access → HTTP `401` with `{"detail": "Authentication required."}`.
+- Existing session used under a different access fingerprint → HTTP `403`.
+- Health endpoints remain public and expose no identity or retrieval content.
+
+Chat requests never accept tenant, principal, or ACL identity in the JSON body.
 
 ### 2.1 `GET /api/health`
 
@@ -220,15 +237,24 @@ the turn is running. `execution_status` values include `completed`, `unverified`
     "latency_ms": 12.4,
     "hit_count": 1,
     "zero_hit": false,
-    "top_score": 0.82
+    "top_score": 0.82,
+    "policy_version": "p0-2.1",
+    "authorized_hit_count": 1,
+    "candidate_count": 4,
+    "denied_count": 3,
+    "fallback_used": false,
+    "primary_error_category": ""
   }
 }
 ```
 
 `citations` and `retrieval` are present on
 `search_vpn_knowledge_base` tool events. Non-retrieval tools do not include
-them. `retrieval.backend` may be `faiss`, `pgvector`, or `faiss-fallback` when
-the primary backend failed and the safe fallback was used.
+them. `retrieval.backend` may be `faiss`, `pgvector`, or `faiss-fallback`.
+Fallback is disabled by default and is only possible for an explicitly enabled
+transient primary failure; fallback results are re-authorized before use.
+Authorization evidence (access fingerprint and raw access metadata) is not
+serialized to clients.
 
 ### 3.5 `evaluation` object
 
@@ -355,6 +381,8 @@ and `retrieval.zero_hit: true`; it does not invent sources.
 | Condition | Behavior |
 | --- | --- |
 | Empty message | HTTP `422` before the stream opens |
+| Missing/invalid access context | HTTP `401` before the stream opens |
+| Session reused with a different access fingerprint | HTTP `403` before the stream opens |
 | Session already processing | One `error` event: "The agent is still processing the previous message." |
 | Agent exception | One terminal `error` event with `assistant.verification="failed"`; no history entry is stored |
 | Demo mode requested without a demo graph | Terminal `error` event; no history entry |
@@ -370,8 +398,16 @@ and `retrieval.zero_hit: true`; it does not invent sources.
   IDs.
 - `tests/test_web_citations.py` asserts final-payload/history citations and the
   zero-hit no-evidence path.
-- `tests/test_rag_retrieval.py` covers the retriever adapters, ACL filters,
-  citations, and FAISS fallback.
+- `tests/test_rag_retrieval.py` covers the retriever adapters, strict access
+  validation, tenant/ACL filters, final-k authorization, transient-only
+  fallback, citations, and error mapping.
+- `tests/test_web_access.py` covers HTTP 401/403 behavior and session access
+  binding.
+- `tests/test_retrieval_graph_boundary.py` covers graph authorization-artifact
+  verification (including denial of content-only KB tools) and cross-turn
+  access binding.
+- `tests/test_retrieval_sql_policy.py` covers pgvector predicates, ordering, and
+  returned-row post-checks.
 - `tests/test_rag_pgvector.py` is the opt-in PostgreSQL integration test for
   migrations, health, ingestion, search, and ACL exclusion (requires
   `TEST_DATABASE_URL`).

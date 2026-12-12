@@ -15,6 +15,7 @@ import psycopg
 import pytest
 from psycopg import sql
 
+from support_agent.rag.access import RetrievalAccess
 from support_agent.rag.embeddings import FakeEmbeddingProvider
 from support_agent.rag.models import (
     Chunk,
@@ -31,6 +32,22 @@ pytestmark = pytest.mark.skipif(
 DIMENSION = 8
 MODEL = "fake-hash-v1"
 STRATEGY = "recursive"
+
+EMPLOYEE_ACCESS = RetrievalAccess(
+    tenant_id="demo",
+    principal_id="test:employee",
+    acl_tags=("employee",),
+)
+ADMIN_ACCESS = RetrievalAccess(
+    tenant_id="demo",
+    principal_id="test:admin",
+    acl_tags=("admin",),
+)
+BOTH_ACCESS = RetrievalAccess(
+    tenant_id="demo",
+    principal_id="test:both",
+    acl_tags=("employee", "admin"),
+)
 
 
 @pytest.fixture()
@@ -158,27 +175,24 @@ def test_ingestion_search_and_acl_filtering_round_trip(store: PgVectorStore) -> 
     query = provider.embed_query("How do I install the VPN client?")
     employee_hits = store.search(
         query,
+        access=EMPLOYEE_ACCESS,
         k=4,
-        tenant_id="demo",
-        acl_tags=["employee"],
         strategy=STRATEGY,
         model=MODEL,
         dimension=DIMENSION,
     )
     admin_hits = store.search(
         query,
+        access=ADMIN_ACCESS,
         k=4,
-        tenant_id="demo",
-        acl_tags=["admin"],
         strategy=STRATEGY,
         model=MODEL,
         dimension=DIMENSION,
     )
     both_hits = store.search(
         query,
+        access=BOTH_ACCESS,
         k=4,
-        tenant_id="demo",
-        acl_tags=["employee", "admin"],
         strategy=STRATEGY,
         model=MODEL,
         dimension=DIMENSION,
@@ -203,5 +217,6 @@ def test_ingestion_search_and_acl_filtering_round_trip(store: PgVectorStore) -> 
     with pytest.raises(StoreError, match="query dimension"):
         store.search(
             [0.0] * 3,
+            access=EMPLOYEE_ACCESS,
             dimension=DIMENSION,
         )

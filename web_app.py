@@ -14,14 +14,21 @@ from __future__ import annotations
 import os
 
 import tech_support_agent as support_agent
+from support_agent.rag.access import AccessContextError
 from support_agent.tracing import langsmith_status
 from support_agent.web import AgentRuntime, create_app
+
+try:
+    local_access = support_agent.local_access_from_env()
+except AccessContextError:
+    local_access = None
 
 runtime = AgentRuntime(
     production_agent=support_agent.agent,
     demo_agent_factory=support_agent.build_demo_agent,
     model_name=support_agent.GEMINI_MODEL,
     tracing_enabled=langsmith_status()["enabled"],
+    access_context=local_access,
 )
 
 app = create_app(

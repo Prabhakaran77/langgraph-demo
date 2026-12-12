@@ -63,6 +63,7 @@ class AgentState(TypedDict, total=False):
 
     # Diagnostics
     error: str
+    retrieval_access_fingerprint: str
 
 
 PERSISTENT_TURN_KEYS = (
@@ -76,6 +77,7 @@ PERSISTENT_TURN_KEYS = (
     "active_tickets",
     "current_turn",
     "tool_failures",
+    "retrieval_access_fingerprint",
 )
 
 

@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from support_agent.graph import build_agent
-from support_agent.rag import InMemoryRetriever, RetrievalHit, build_kb_tool
+from support_agent.rag import (
+    DocumentAccess,
+    InMemoryRetriever,
+    RetrievalHit,
+    build_kb_tool,
+)
 from tests.conftest import (
     ScriptedChatLLM,
     ScriptedStructuredLLM,
@@ -25,6 +30,9 @@ def _hit(chunk_id: str = "chk_windows_install") -> RetrievalHit:
         content=(
             "Open the Company Portal, download the VPN client, run the "
             "installer as an administrator, and restart the device."
+        ),
+        document_access=DocumentAccess(
+            tenant_id="demo", acl_tags=("employee",)
         ),
         page=None,
         section="Installing the client",
@@ -101,3 +109,34 @@ def test_zero_hit_turn_reports_no_evidence_and_no_citations(temp_db, support_too
         if entry.get("label") == "Searching Knowledge Base"
     )
     assert "no evidence" in search_entry["detail"]
+
+
+def test_restricted_document_is_never_cited_or_forwarded(temp_db, support_tools):
+    restricted = RetrievalHit(
+        chunk_id="chk_admin_runbook",
+        document_id="doc-vpn-admin-runbook",
+        title="Admin Runbook",
+        version="1.0",
+        content="SECRET-ADMIN-CERTIFICATE-ROTATION",
+        document_access=DocumentAccess(tenant_id="demo", acl_tags=("admin",)),
+        section="Gateway certificate rotation",
+        score=0.99,
+        rank=1,
+        backend="memory",
+    )
+    client = make_client(_graph(support_tools, [restricted, _hit()]))
+    session = new_session(client)
+
+    events = chat(client, session["session_id"], SEARCH_QUERY)
+    tool_event = next(data for name, data in events if name == "tool")
+    final = events[-1][1]["assistant"]
+
+    assert [c["chunk_id"] for c in tool_event["tool"]["citations"]] == [
+        "chk_windows_install"
+    ]
+    assert [c["chunk_id"] for c in final["citations"]] == [
+        "chk_windows_install"
+    ]
+    assert "SECRET-ADMIN-CERTIFICATE-ROTATION" not in tool_event["tool"]["result"]
+    assert "SECRET-ADMIN-CERTIFICATE-ROTATION" not in final["content"]
+    assert "doc-vpn-admin-runbook" not in str(final["citations"])

@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
+from support_agent.rag.access import RetrievalAccess
 from support_agent.rag.manifest import Manifest
 from support_agent.rag.models import RetrievalHit
 from support_agent.rag.retrieval import SearchRetriever
@@ -152,11 +153,14 @@ def evaluate_retriever(
     retriever: SearchRetriever,
     gold_set: Mapping[str, Any],
     *,
+    access: RetrievalAccess,
     ks: Iterable[int] = DEFAULT_KS,
-    tenant_id: str = "demo",
-    acl_tags: Sequence[str] = ("employee",),
 ) -> Dict[str, Any]:
-    """Run the gold set and return recall, MRR, nDCG, precision, and leakage."""
+    """Run the gold set and return recall, MRR, nDCG, precision, and leakage.
+
+    ``access`` is mandatory: metrics must never run under an implicit or
+    anonymous tenant/ACL identity.
+    """
 
     cutoffs = sorted({int(k) for k in ks})
     max_k = max(cutoffs)
@@ -167,12 +171,12 @@ def evaluate_retriever(
     for case in cases:
         expected = case.get("expected") or []
         forbidden = set(case.get("forbidden_document_ids") or [])
-        hits = retriever.search(
+        result = retriever.search(
             str(case.get("question") or ""),
+            access=access,
             k=max_k,
-            tenant_id=tenant_id,
-            acl_tags=acl_tags,
         )
+        hits = list(result.hits)
         forbidden_hits = [
             hit.chunk_id for hit in hits if hit.document_id in forbidden
         ]

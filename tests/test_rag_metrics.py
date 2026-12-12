@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Sequence
+from typing import Dict, List
 
 from experiments.rag.gold import evaluate_retriever, hit_matches
-from support_agent.rag.models import RetrievalHit
+from support_agent.rag.access import DocumentAccess, RetrievalAccess
+from support_agent.rag.models import RetrievalHit, RetrievalResult
+
+ACCESS = RetrievalAccess(
+    tenant_id="demo",
+    principal_id="test:metrics",
+    acl_tags=("employee",),
+)
 
 
 def make_hit(
@@ -22,6 +29,9 @@ def make_hit(
         title=document_id,
         version="1.0",
         content=f"{section} content",
+        document_access=DocumentAccess(
+            tenant_id="demo", acl_tags=("employee",)
+        ),
         page=page,
         section=section,
         score=score,
@@ -40,11 +50,18 @@ class RoutingRetriever:
         self,
         query: str,
         *,
+        access: RetrievalAccess,
         k: int = 4,
-        tenant_id: str = "demo",
-        acl_tags: Sequence[str] = ("employee",),
-    ) -> List[RetrievalHit]:
-        return self.routes.get(query, [])[:k]
+    ) -> RetrievalResult:
+        hits = self.routes.get(query, [])[:k]
+        return RetrievalResult(
+            hits=tuple(hits),
+            backend=self.backend,
+            requested_k=k,
+            candidate_count=len(hits),
+            denied_count=0,
+            access_fingerprint=access.fingerprint(),
+        )
 
 
 def test_hit_matches_parent_or_leaf_section_and_page() -> None:
@@ -102,7 +119,9 @@ def test_metrics_capture_rank_and_recall_at_k() -> None:
         }
     )
 
-    report = evaluate_retriever(retriever, gold, ks=(1, 3, 5, 10))
+    report = evaluate_retriever(
+        retriever, gold, access=ACCESS, ks=(1, 3, 5, 10)
+    )
 
     assert report["positive_cases"] == 1
     assert report["recall@1"] == 0.0
@@ -139,7 +158,7 @@ def test_metrics_flag_restricted_document_leakage() -> None:
         }
     )
 
-    report = evaluate_retriever(retriever, gold)
+    report = evaluate_retriever(retriever, gold, access=ACCESS)
 
     assert report["positive_cases"] == 0
     assert report["negative_cases"] == 1
@@ -161,7 +180,7 @@ def test_metrics_skip_negative_cases_for_recall() -> None:
     }
     retriever = RoutingRetriever({"Cafeteria menu?": []})
 
-    report = evaluate_retriever(retriever, gold, ks=(1, 5))
+    report = evaluate_retriever(retriever, gold, access=ACCESS, ks=(1, 5))
 
     assert report["positive_cases"] == 0
     assert report["recall@5"] == 0.0

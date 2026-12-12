@@ -5,7 +5,7 @@
 - **Branch:** `latest`
 - **Implementation:** M4 code in commit `4402783e`, pgvector bootstrap fix `05417945`, and G4 evidence package `45bdea8b`.
 - **Baseline:** M3 commit `bbb87dcd`; `97 passed, 4 skipped`; React client was an opt-in preview; retrieval was one PDF in FAISS with 59 vectors at 3072 dimensions.
-- **Current validation:** `129 passed, 6 skipped` without a test database; `131 passed, 4 skipped` with `TEST_DATABASE_URL`; ruff clean; React lint/build clean.
+- **Current validation:** `192 passed, 6 skipped` without a test database; `194 passed, 4 skipped` with `TEST_DATABASE_URL`; ruff clean; React lint/build clean. P0-2 fail-closed retrieval authorization added before G4.
 - **Gate state:** G3 approved 2026-12-12. G1/G2 deferred by the owner pending evidence review. G0 key rotation is still unconfirmed. G4 is pending this evidence review.
 - **Decision rule:** implementation began only after the owner approved this design and the experiment plan on 2026-12-12. Live-provider experiments remain blocked until key rotation is confirmed.
 
@@ -24,6 +24,12 @@ implementation or validation.
   loaders, deterministic cleaning and sectioning, four chunkers, embedding
   providers/cache, pgvector store, migration runner, retrieval adapters,
   citations, the artifact-aware KB tool, and the ingestion pipeline.
+- P0-2 fail-closed authorization: `RetrievalAccess`/`DocumentAccess` and the
+  shared tenant/ACL decision, strict P0-1 metadata parsing, FAISS over-fetch to
+  a final authorized `k`, pgvector SQL predicates plus row post-checks,
+  authorization evidence re-checked at the graph boundary, and a
+  transient-only fallback that is disabled by default. CLI/local web identity
+  is explicit; web access is resolved at the HTTP boundary with 401/403 denial.
 - `migrations/001_initial.sql`: `documents`, `document_versions`, `chunks`,
   `embedding_cache`, and `ingestion_runs`, with tenant/ACL indexes and an HNSW
   cosine index over `vector(1536)`.
@@ -47,8 +53,9 @@ implementation or validation.
 
 | Check | Result |
 | --- | --- |
-| Deterministic suite without Postgres | `129 passed, 6 skipped` |
-| Full suite with `TEST_DATABASE_URL` | `131 passed, 4 skipped` |
+| Deterministic suite without Postgres | `192 passed, 6 skipped` |
+| Full suite with `TEST_DATABASE_URL` | `194 passed, 4 skipped` |
+| P0-2 authorization boundary | FAISS, pgvector, in-memory, graph, and web tests pass; fallback disabled unless transient and explicitly enabled |
 | pgvector integration tests | `2 passed` (migrations/health and ingestion/search/ACL round trip) |
 | Ruff | clean |
 | React client | `npm run lint` clean; `npm run build` passed |
@@ -88,8 +95,9 @@ default run are the pgvector integration tests.
   retrieved chunks at query time and carried in the SSE history payload.
 - Hybrid search, reranking, query rewriting/decomposition, auto-merging,
   compression, GraphRAG/KAG, and agentic retrieval remain M5/M6.
-- Authentication, ACL administration, and document upload remain later
-  milestones.
+- Authentication-provider integration, ACL administration, and document upload
+  remain later milestones. P0-2 provides the fail-closed access contract and
+  trusted-resolver boundary they will plug into.
 
 ---
 
@@ -195,7 +203,7 @@ E-06 tests whether 1536 preserves enough retrieval quality versus 768 (and optio
 3. **Stable provenance.** Document, version, and chunk identifiers are deterministic and survive re-ingestion.
 4. **Idempotent ingestion.** Re-running an unchanged manifest is a no-op; changed content creates a new version.
 5. **Filter before rank.** Tenant and ACL filters are applied in SQL before top-k selection.
-6. **Fail closed.** A retrieval or embedding failure produces a safe tool error, not an unsupported answer or fabricated citation.
+6. **Fail closed.** A retrieval or embedding failure produces a safe tool error, not an unsupported answer or fabricated citation. Missing or malformed tenant/ACL metadata is denied, never treated as public, and fallback is limited to explicitly enabled transient failures.
 7. **Measure before tuning.** The gold set and E-04/E-05/E-06 decide chunking, dimension, and index choices.
 8. **No secrets or raw internals.** Keys stay in `.env`; prompts, chain-of-thought, and raw document dumps never reach the UI or logs.
 
@@ -222,7 +230,7 @@ corpus/
 vpn_user_guide.pdf          # existing source, referenced by the manifest
 ```
 
-This gives at least three source types: PDF, Markdown, and HTML. The restricted runbook exists to test ACL filtering; it is not visible to the default `employee` principal.
+This gives at least three source types: PDF, Markdown, and HTML. The restricted runbook exists to test ACL filtering; it is not visible to an employee-only access context.
 
 ### 5.2 Manifest contract
 
@@ -535,13 +543,19 @@ class Retriever(Protocol):
         self,
         query: str,
         *,
+        access: RetrievalAccess,
         k: int = 4,
-        tenant_id: str = "demo",
-        acl_tags: Sequence[str] = ("employee",),
-    ) -> list[RetrievalHit]: ...
+    ) -> RetrievalResult: ...
 ```
 
-`RetrievalHit` fields:
+`RetrievalAccess(tenant_id, principal_id, acl_tags)` is constructed by a trusted
+boundary and passed through `RunnableConfig.configurable["access_context"]`.
+There is no anonymous/default instance and identity is never read from model
+tool arguments. `RetrievalResult` carries the authorized hits plus the policy
+version, access fingerprint, candidate/denied counts, and fallback metadata.
+
+`RetrievalHit` requires an explicit `DocumentAccess(tenant_id, acl_tags)` in
+addition to the citation fields:
 
 ```json
 {
@@ -554,16 +568,21 @@ class Retriever(Protocol):
   "content": "...",
   "score": 0.82,
   "rank": 1,
+  "document_access": {"tenant_id": "demo", "acl_tags": ["employee"]},
   "metadata": {}
 }
 ```
 
+`document_access` is internal. It is not exposed by the API; only citation
+fields and retrieval summaries reach the UI.
+
 ### 10.2 Backends
 
-- **FAISS:** wraps the existing index. The legacy metadata has `title`, `source`, `page`, and `page_label`; the adapter synthesizes `doc-vpn-user-guide` and deterministic `chk_legacy_...` IDs. It returns citations with title, page, snippet, and score.
-- **pgvector:** embeds the query with the configured model/dimension, runs a parameterized SQL query with tenant/ACL filters, orders by cosine distance, and maps the top-k rows to hits.
+- **FAISS:** wraps the existing index. P0-1 metadata (`metadata_schema_version >= 1`, `tenant_id`, `acl_tags`, `document_id`, `chunk_id`) is mandatory; records without it are denied rather than assigned defaults. The adapter over-fetches with a 200-candidate cap, filters before applying the final `k`, and preserves the original ranking.
+- **pgvector:** embeds the query with the configured model/dimension and runs a parameterized SQL query with exact-tenant and ACL-overlap predicates before `ORDER BY`/`LIMIT`. It selects the document tenant/ACL and post-checks every returned row; any mismatch aborts with a sanitized authorization error.
+- **In-memory:** obeys the same tenant/ACL contract as production. There is no test-only bypass or implicit metadata fallback.
 - **Factory:** `RETRIEVAL_BACKEND=faiss|pgvector`. Default remains `faiss` until G4. `RETRIEVAL_K` remains 4 until E-04 decides; the experiment evaluates 1, 3, 5, and 10.
-- **Fallback:** if `RETRIEVAL_FALLBACK_ENABLED=true` and pgvector fails, the factory may use FAISS and mark the result `backend=faiss-fallback`. The tool result and telemetry record the fallback; the UI does not pretend it was the primary backend.
+- **Fallback:** `RETRIEVAL_FALLBACK_ENABLED` defaults to `false`. When explicitly enabled, FAISS is used only for a transient primary failure (`RetrievalTransientError`/timeout) and the result is marked `backend=faiss-fallback`. Authorization, configuration, schema, validation, and programming failures never fall back. Fallback hits are re-authorized with the same access context before use, and the tool result/telemetry records the fallback.
 
 ### 10.3 Query
 
@@ -577,7 +596,9 @@ SELECT
   d.id AS document_id,
   d.title,
   dv.version,
-  1 - (c.embedding <=> %(query_vector)s) AS score
+  d.tenant_id,
+  d.acl_tags,
+  GREATEST(0.0, LEAST(1.0, 1 - (c.embedding <=> %(query_vector)s))) AS score
 FROM chunks c
 JOIN document_versions dv ON dv.id = c.document_version_id
 JOIN documents d ON d.id = dv.document_id
@@ -591,18 +612,27 @@ ORDER BY c.embedding <=> %(query_vector)s
 LIMIT %(k)s;
 ```
 
-Filters are parameterized. `k` is clamped to 1–20.
+Filters are parameterized and run before ranking/limiting. `k` is clamped to
+1–20, and every returned row is post-checked against the request access before
+it becomes a `RetrievalHit`.
 
 ### 10.4 KB tool and artifact flow
 
 The tool name remains `search_vpn_knowledge_base`; planner and executor prompts keep their current contract. The implementation changes the tool's return shape:
 
 - **content:** readable context with source markers (`[S1]`, `[S2]`) and labels, for the LLM.
-- **artifact:** structured citations, query, backend, k, latency, and hit count.
+- **artifact:** structured citations, query, backend, k, latency, hit count, retrieval summary, and an authorization record (policy version, access fingerprint, authorized/denied counts, backend, fallback flag).
 
-The tools node extracts the artifact, adds `citations` and `retrieval` metadata to the tool result and `retrieved_context`, and keeps the readable content in the `ToolMessage`. If LangChain's `content_and_artifact` response format is awkward with the existing manual invocation path, a small typed wrapper is used; the external tool contract does not change.
+The KB tool re-authorizes every hit at its own boundary and requires a valid
+access context from config. The tools node then verifies the artifact's policy
+version, access fingerprint, hit counts, retrieval summary, and citation count
+before it emits a `ToolMessage`, adds to `retrieved_context`, or accepts
+citations. A missing, stale, or mismatched evidence record is converted to a
+permission failure; the original content is never forwarded to the model or UI.
+The graph also binds the conversation to the access fingerprint and refuses a
+later turn with a changed or missing context.
 
-The evaluator receives the retrieved content plus citation metadata so it can check grounding. Only citation IDs and snippets reach the API; full document content does not.
+The evaluator receives the retrieved content plus citation metadata so it can check grounding. Only citation IDs and snippets reach the API; full document content, tenant IDs, and ACL tags do not.
 
 ### 10.5 No-evidence behaviour
 
@@ -624,8 +654,13 @@ Contract version 1.2 added:
 
 - `final.assistant.citations: Citation[]`;
 - `tool.citations: Citation[]` on retrieval tool events;
-- `tool.retrieval: {backend, k, latency_ms, hit_count, zero_hit, top_score}`;
+- `tool.retrieval: {backend, k, latency_ms, hit_count, zero_hit, top_score, policy_version, authorized_hit_count, candidate_count, denied_count, fallback_used, primary_error_category}`;
 - empty arrays rather than missing fields for non-retrieval turns.
+
+P0-2 also makes session/chat access explicit. Missing or invalid access returns
+HTTP 401; a session reused with a different access fingerprint returns HTTP
+403. Authorization evidence itself remains internal and is not serialized to
+the UI.
 
 Citation schema matches the existing React type:
 
@@ -668,7 +703,7 @@ M4 uses snippet cards. A document viewer, page anchors, and download links are d
 - **Secrets:** database and Gemini credentials live in `.env`; `.env.example` has placeholders; compose reads environment variables; nothing is committed.
 - **SQL injection:** all filters, k, and identifiers that can vary are parameterized; no string interpolation.
 - **Path traversal:** manifest paths resolve under the repository root; extension allowlist; size and count limits.
-- **ACL:** tenant and ACL filters run before ranking. The default principal is `demo`/`employee`. A restricted admin document tests that `employee` cannot retrieve it. This is not full authentication; it is defense-in-depth until M12.
+- **ACL:** every retrieval call requires an explicit authenticated `RetrievalAccess` (tenant, principal, ACL tags) from a trusted boundary. Exact-tenant and ACL-intersection filters run before ranking in pgvector and in the FAISS/in-memory adapters. Missing, empty, or malformed document metadata is denied, never public. A restricted admin document tests that an employee-only context cannot retrieve it. CLI/local web use an explicit env identity; deployments plug in a trusted `access_resolver`. Authentication-provider integration remains M12 work.
 - **Prompt injection:** retrieved text is untrusted. The system prompt delimits context and instructs the model to ignore instructions inside documents. Tools remain explicit; retrieved text cannot invoke them. The evaluator checks grounding.
 - **PII:** synthetic corpus only; no real employee data. Existing demo employee names remain in the SQLite domain database.
 - **HTML:** parsed to text; retrieved HTML is never rendered raw.
@@ -680,9 +715,12 @@ M4 uses snippet cards. A document viewer, page anchors, and download links are d
 
 | Failure | Behaviour |
 | --- | --- |
-| Postgres unavailable | Tool error; optional FAISS fallback if enabled and healthy; otherwise no citations and an unverified answer |
+| Postgres unavailable | Sanitized retrieval error; FAISS fallback only if explicitly enabled and the failure is transient; otherwise no citations and an unverified answer |
 | Embedding timeout/rate limit | Bounded retry; then tool error; no partial vectors or partial index |
 | Dimension/model mismatch | Startup/health check fails with an actionable message; no mixed-vector query |
+| Missing/invalid access context | Web returns HTTP 401; KB tool returns a permission error; no retrieval occurs |
+| Unauthorized/incomplete document metadata | Document is denied by every adapter; never treated as public |
+| Fallback attempted for a non-transient failure | Never attempted; the classified authorization/configuration/schema/validation/programming error is returned |
 | Empty retrieval | Tool success with zero hits and explicit no-evidence text; no fabricated claim |
 | Duplicate ingestion | Idempotent no-op; report it |
 | Corrupt/missing source | That document fails; other documents continue; ingestion exits nonzero and reports details |
@@ -777,7 +815,11 @@ M4 uses snippet cards. A document viewer, page anchors, and download links are d
 - cleaning: repeated headers/footers, whitespace, empty documents;
 - chunkers: size, overlap, section/page metadata, deterministic IDs;
 - citation builder: dedupe, snippet truncation, score/rank;
-- retriever protocol and fake backend: k clamping, ACL filters, zero hits;
+- retriever protocol and fake backend: k clamping, strict access validation, tenant/ACL filters, zero hits;
+- FAISS over-fetch, final authorized k, legacy-metadata denial, committed-index policy;
+- pgvector SQL predicates before ordering/limiting and returned-row post-checks;
+- transient-only fallback and re-authorization; non-transient failures never fall back;
+- graph KB artifact verification, unauthorized-content suppression, and cross-turn access binding;
 - error mapping for DB/embedding failures.
 
 ### Integration (Docker/Postgres, fake embeddings)
@@ -786,15 +828,17 @@ M4 uses snippet cards. A document viewer, page anchors, and download links are d
 - insert/upsert idempotency, version supersede, old chunks retained;
 - exact search, HNSW index existence, IVFFlat build;
 - ACL filter and restricted-document exclusion;
+- SQL tenant/ACL predicates before ranking and returned-row post-checks;
 - dimension mismatch rejection;
-- FAISS adapter citations from legacy metadata;
+- FAISS adapter citations from P0-1 metadata;
 - health check.
 
 ### Contract
 
 - SSE `final` includes citations;
 - retrieval `tool` event includes citations and retrieval metadata;
-- error path has no fabricated citations;
+- missing web access returns 401 and mismatched session access returns 403;
+- error path has no fabricated citations or unauthorized content;
 - vanilla UI ignores unknown fields; React renders citations;
 - no secrets or raw prompts in payloads.
 
@@ -826,7 +870,8 @@ M4 uses snippet cards. A document viewer, page anchors, and download links are d
 | M4-07 similarity/top-k | Done (quality blocked) | retriever tests + offline smoke; E-04 blocked |
 | M4-08 citations | Done | API contract v1.2 + UI tests + citation contract tests; live citation audit blocked |
 | M4-09 gold set/recall | Provisional | 30-case `rag-gold-v1`; metrics tested; labels unreviewed; E-04 blocked |
-| M4-10 FAISS fallback | Done | adapter tests + runtime flag + explicit `faiss-fallback` |
+| M4-10 FAISS fallback | Done | adapter tests + runtime flag; disabled by default, transient-only, re-authorized |
+| P0-2 fail-closed retrieval authorization | Done | shared access contract; FAISS/pgvector/memory filters; graph/web boundary tests; HTTP 401/403 |
 | M4-11 G4 review | Pending | evidence package |
 
 ## 19. Implementation sequence (approved and executed)
@@ -860,7 +905,7 @@ Each phase gets tests and a small local commit. Pushes happen at approved review
 | Scope creep into M5 techniques | Explicit non-goals; defer hybrid/rerank/agentic retrieval |
 | Synthetic corpus is not representative | Label it; freeze the gold set; document the limitation |
 | Docker/Postgres operational burden | Health checks, pinned image, migrations, setup docs |
-| Restricted-document leakage | ACL filter before ranking; explicit test; release blocker |
+| Restricted-document leakage | Exact-tenant/ACL filters before ranking, row post-checks, graph artifact verification, explicit tests; release blocker |
 
 ## 21. Owner decisions (resolved 2026-12-12)
 
@@ -883,7 +928,7 @@ Each phase gets tests and a small local commit. Pushes happen at approved review
 
 - hybrid/BM25, reranking, query rewriting/decomposition, auto-merging, compression, GraphRAG/KAG, agentic RAG;
 - durable messages, citations, checkpointer, approvals;
-- authentication, ACL administration, document upload UI;
+- authentication-provider integration, ACL administration, document upload UI;
 - production deployment, backups, and disaster recovery;
 - token-level streaming;
 - a document viewer and page anchors;

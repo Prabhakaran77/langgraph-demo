@@ -22,6 +22,19 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from pydantic import BaseModel, Field
 
+from .rag.access import (
+    AccessContextError,
+    RetrievalAuthorizationError,
+    RetrievalConfigurationError,
+    RetrievalError,
+    RetrievalPermanentError,
+    RetrievalProgrammingError,
+    RetrievalSchemaError,
+    RetrievalTimeoutError,
+    RetrievalTransientError,
+    RetrievalValidationError,
+)
+
 
 class ToolKind(str, Enum):
     READ_ONLY = "read_only"
@@ -103,6 +116,31 @@ def tool_policy(tool_name: str) -> ToolPolicy:
 def classify_exception(exc: BaseException) -> ErrorCategory:
     """Map an exception to a stable, user-safe error category."""
 
+    # Retrieval failures have a dedicated taxonomy. Authorization and access
+    # context failures are permission errors; invalid requests are validation
+    # errors. None of them may be retried automatically.
+    if isinstance(exc, (AccessContextError, RetrievalAuthorizationError)):
+        return ErrorCategory.PERMISSION
+    if isinstance(exc, RetrievalTimeoutError):
+        return ErrorCategory.TIMEOUT
+    if isinstance(exc, RetrievalTransientError):
+        return ErrorCategory.TRANSIENT
+    if isinstance(exc, RetrievalValidationError):
+        return ErrorCategory.VALIDATION
+    if isinstance(exc, RetrievalPermanentError):
+        return ErrorCategory.PERMISSION
+    if isinstance(
+        exc,
+        (
+            RetrievalConfigurationError,
+            RetrievalSchemaError,
+            RetrievalProgrammingError,
+        ),
+    ):
+        return ErrorCategory.INTERNAL
+    if isinstance(exc, RetrievalError):
+        return ErrorCategory.INTERNAL
+
     if isinstance(exc, (TimeoutError, concurrent.futures.TimeoutError)):
         return ErrorCategory.TIMEOUT
     if isinstance(exc, PermissionError):
@@ -153,6 +191,7 @@ class ToolResult(BaseModel):
     timestamp_utc: str = ""
     citations: List[Dict[str, Any]] = Field(default_factory=list)
     retrieval: Dict[str, Any] = Field(default_factory=dict)
+    authorization: Dict[str, Any] = Field(default_factory=dict)
 
 
 @dataclass
@@ -189,11 +228,19 @@ def _invoke_once(
     args: Dict[str, Any],
     timeout: float,
     tool_call_id: Optional[str] = None,
+    config: Optional[Dict[str, Any]] = None,
 ) -> Any:
     def call() -> Any:
         runner = getattr(tool, "run", None)
-        if tool_call_id and callable(runner):
-            return runner(args, tool_call_id=tool_call_id)
+        if callable(runner):
+            kwargs: Dict[str, Any] = {}
+            if tool_call_id:
+                kwargs["tool_call_id"] = tool_call_id
+            if config is not None:
+                kwargs["config"] = config
+            return runner(args, **kwargs)
+        if config is not None:
+            return tool.invoke(args, config=config)
         return tool.invoke(args)
 
     if timeout <= 0:
@@ -218,8 +265,13 @@ def execute_tool(
     *,
     policy: Optional[ToolPolicy] = None,
     tool_call_id: Optional[str] = None,
+    config: Optional[Dict[str, Any]] = None,
 ) -> ToolRun:
-    """Execute a tool under its policy and classify any failure."""
+    """Execute a tool under its policy and classify any failure.
+
+    ``config`` carries the trusted request context (including retrieval access)
+    into the tool. Identity is never accepted from the model-provided ``args``.
+    """
 
     policy = policy or tool_policy(getattr(tool, "name", "tool"))
     started = time.perf_counter()
@@ -234,6 +286,7 @@ def execute_tool(
                 args,
                 policy.timeout_seconds,
                 tool_call_id=tool_call_id,
+                config=config,
             )
             content, artifact = _split_tool_output(value)
             return ToolRun(

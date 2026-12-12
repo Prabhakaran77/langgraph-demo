@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field, replace
-from typing import Mapping, Tuple
+from typing import Mapping
 
 SUPPORTED_BACKENDS = {"faiss", "pgvector"}
 SUPPORTED_PROVIDERS = {"fake", "gemini"}
@@ -43,21 +43,12 @@ def _int(value: str | None, default: int) -> int:
         raise ConfigurationError(f"expected an integer, got {value!r}") from exc
 
 
-def _tags(value: str | None, default: Tuple[str, ...]) -> Tuple[str, ...]:
-    if value is None or value.strip() == "":
-        return default
-    tags = tuple(part.strip() for part in value.split(",") if part.strip())
-    return tags or default
-
-
 @dataclass(frozen=True)
 class RagSettings:
     retrieval_backend: str = "faiss"
-    fallback_enabled: bool = True
+    fallback_enabled: bool = False
     database_url: str = field(default="", repr=False)
     test_database_url: str = field(default="", repr=False)
-    tenant_id: str = "demo"
-    acl_tags: Tuple[str, ...] = ("employee",)
     k: int = 4
     schema: str = "nexus"
     strategy: str = "recursive"
@@ -75,11 +66,9 @@ class RagSettings:
         env = environ if environ is not None else os.environ
         settings = cls(
             retrieval_backend=(env.get("RETRIEVAL_BACKEND") or "faiss").strip().lower(),
-            fallback_enabled=_bool(env.get("RETRIEVAL_FALLBACK_ENABLED"), True),
+            fallback_enabled=_bool(env.get("RETRIEVAL_FALLBACK_ENABLED"), False),
             database_url=env.get("DATABASE_URL") or "",
             test_database_url=env.get("TEST_DATABASE_URL") or "",
-            tenant_id=(env.get("RETRIEVAL_TENANT_ID") or "demo").strip(),
-            acl_tags=_tags(env.get("RETRIEVAL_ACL_TAGS"), ("employee",)),
             k=_int(env.get("RETRIEVAL_K"), 4),
             schema=(env.get("RAG_SCHEMA") or "nexus").strip(),
             strategy=(env.get("RAG_CHUNK_STRATEGY") or "recursive").strip().lower(),
@@ -151,8 +140,6 @@ class RagSettings:
         return {
             "retrieval_backend": self.retrieval_backend,
             "fallback_enabled": self.fallback_enabled,
-            "tenant_id": self.tenant_id,
-            "acl_tags": list(self.acl_tags),
             "k": self.k,
             "schema": self.schema,
             "strategy": self.strategy,

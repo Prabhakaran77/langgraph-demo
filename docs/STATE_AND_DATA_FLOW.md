@@ -82,6 +82,7 @@ class AgentState(TypedDict, total=False):
     active_tickets: Annotated[Dict[str, str], merge_dicts]
 
     error: str
+    retrieval_access_fingerprint: str
 ```
 
 `total=False` means every field is optional. The graph can be invoked with only `{"messages": [...]}`.
@@ -150,6 +151,7 @@ Used for `completed_operations` and `active_tickets`. It is a **shallow** merge:
 | `pending_consent_turn` | `int` | `tools_node`; `planner_node` (decline) | `tools_node` | Turn in which consent was requested. |
 | `active_tickets` | `Dict[str, str]` | `tools_node` | Planner, executor, `tools_node` | Normalized employee name → ticket ID. |
 | `error` | `str` | `planner_node` (clear); `executor_node`; `correction_node` (clear) | Evaluator, heuristic fallback | Redacted internal error for the current attempt. |
+| `retrieval_access_fingerprint` | `str` | `planner_node` when a valid access context is present | `planner_node`, `tools_node` cross-turn guard | Binds the conversation to the tenant/principal/ACL context; a changed or missing context raises `AccessContextError` before planning. |
 
 ## Record schemas
 
@@ -168,6 +170,10 @@ Used for `completed_operations` and `active_tickets`. It is a **shallow** merge:
 }
 ```
 
+`search_vpn_knowledge_base` records additionally carry `citations`,
+`retrieval`, and `authorization`. The authorization evidence is internal; the
+web payload exposes only citations and retrieval metadata.
+
 ### Retrieved-context record
 
 ```json
@@ -175,9 +181,21 @@ Used for `completed_operations` and `active_tickets`. It is a **shallow** merge:
   "turn_id": 1,
   "tool": "search_vpn_knowledge_base",
   "query": "Windows install",
-  "content": "...retrieved text..."
+  "content": "...retrieved text...",
+  "citations": [{"chunk_id": "chk_...", "document_id": "doc-vpn-windows"}],
+  "retrieval": {"backend": "faiss", "hit_count": 1, "zero_hit": false},
+  "authorization": {
+    "policy_version": "p0-2.1",
+    "access_fingerprint": "...",
+    "authorized_hit_count": 1,
+    "denied_count": 0
+  }
 }
 ```
+
+The record is written only after the KB tool's authorization artifact passes
+the graph's evidence check. Unauthorized or tampered results never contribute
+content, citations, or `retrieved_context`.
 
 ### Tool-failure record
 
@@ -278,6 +296,7 @@ PERSISTENT_TURN_KEYS = (
     "active_tickets",
     "current_turn",
     "tool_failures",
+    "retrieval_access_fingerprint",
 )
 ```
 
@@ -286,6 +305,10 @@ PERSISTENT_TURN_KEYS = (
 Fields **not** carried include `user_goal`, `execution_plan`, `plan_summary`, `plan_requires_tools`, `plan_status`, `current_step`, `draft_response`, `final_response`, `evaluation`, `evaluation_score`, `evaluation_feedback`, `best_response`, `best_score`, `correction_attempts`, `correction_instructions`, `correction_target`, `replan_count`, `executor_iterations`, `execution_status`, and `error`.
 
 Some of those are reset by the planner on a new turn anyway. The carry list is the caller-side contract; the planner is the in-graph reset authority.
+
+`retrieval_access_fingerprint` is carried so a later turn cannot switch tenant,
+principal, or ACL context. A missing or changed access context raises
+`AccessContextError` before planning or tool execution.
 
 ## State reset between turns
 

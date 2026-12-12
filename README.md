@@ -9,6 +9,9 @@ replanning, optional LangSmith tracing, and a human-reviewed continuous
 improvement pipeline. M4 adds an opt-in multi-source RAG path (PDF, Markdown,
 HTML), PostgreSQL + pgvector storage, and structured source citations while
 keeping the existing FAISS index as the default runtime retrieval backend.
+Retrieval is fail-closed: every knowledge-base query requires an authenticated
+tenant/principal/ACL context, and the optional pgvector → FAISS fallback is
+disabled by default.
 
 ## Documentation
 
@@ -162,6 +165,12 @@ python init_db.py             # creates/upgrades support_demo.db
 python tech_support_agent.py  # or: python main.py
 ```
 
+The CLI and local web app also require an explicit retrieval identity:
+`RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS`.
+`.env.example` provides a local `demo`/`employee` example. There is no
+anonymous or demo fallback; if any of the three values is missing, knowledge-base
+retrieval fails closed.
+
 `support_demo.db` is generated and intentionally **not** tracked. Running
 `python init_db.py` creates it and seeds the demo users:
 
@@ -207,6 +216,7 @@ docker compose exec postgres createdb -U nexus nexus_test
 export DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus"
 export TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test"
 export EMBEDDING_PROVIDER=fake EMBEDDING_DIM=1536 RETRIEVAL_BACKEND=pgvector
+export RETRIEVAL_TENANT_ID=demo RETRIEVAL_PRINCIPAL_ID=local-employee RETRIEVAL_ACL_TAGS=employee
 
 python ingest_corpus.py --dry-run
 python ingest_corpus.py --embedding-provider fake
@@ -236,15 +246,19 @@ GEMINI_API_KEY=your-gemini-api-key
 # DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus
 # TEST_DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test
 # RETRIEVAL_BACKEND=faiss
-# RETRIEVAL_FALLBACK_ENABLED=1
+# RETRIEVAL_FALLBACK_ENABLED=false
 # RETRIEVAL_K=4
-# RETRIEVAL_ACL_TAGS=employee
 # RAG_SCHEMA=nexus
 # RAG_CHUNK_STRATEGY=recursive
 # EMBEDDING_PROVIDER=gemini
 # EMBEDDING_ADAPTER=google
 # EMBEDDING_MODEL=gemini-embedding-2
 # EMBEDDING_DIM=1536
+
+# Required explicit identity for the CLI and local web app
+# RETRIEVAL_TENANT_ID=demo
+# RETRIEVAL_PRINCIPAL_ID=local-employee
+# RETRIEVAL_ACL_TAGS=employee
 ```
 
 The default chat model is `gemini-3.1-flash-lite`; it was verified end-to-end
@@ -252,6 +266,33 @@ during implementation with tool calling, FAISS retrieval, and structured judge
 output. Model availability changes over time. Some newer Gemini models reject
 `thinking_level="minimal"`; set `GEMINI_THINKING_LEVEL=` (empty) or choose a
 compatible model via `GEMINI_MODEL`.
+
+## Retrieval authorization and fallback
+
+Knowledge-base content is authorized before it can reach a prompt, a tool
+message, a citation, or the UI:
+
+- A trusted boundary constructs `RetrievalAccess(tenant_id, principal_id,
+  acl_tags)` and passes it through `RunnableConfig.configurable["access_context"]`.
+  Identity is never accepted from model tool arguments or the chat request.
+- The tenant must match exactly. ACL tags use set-intersection (OR) semantics.
+  Missing, empty, or malformed tenant/ACL metadata denies the document; it is
+  never treated as public.
+- The CLI and local web app build the identity from the explicit
+  `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS`
+  variables and fail closed when any is missing.
+- A deployed web app should pass a trusted `access_resolver` to `create_app()`.
+  Missing or invalid access returns HTTP 401. A session is bound to the access
+  fingerprint that created it; reuse with a different identity returns HTTP 403.
+- The graph re-checks the KB tool's authorization evidence before accepting
+  content or citations. A conversation cannot be rebound to a different access
+  context across turns.
+
+`RETRIEVAL_FALLBACK_ENABLED` defaults to `false`. Even when enabled, FAISS is
+used only for an explicitly transient primary failure (for example a timeout or
+temporary unavailability). Authorization, configuration, schema, validation,
+and programming failures never fall back. Fallback results are re-authorized
+with the same request access before use.
 
 ## Running the agent
 
@@ -334,9 +375,10 @@ What the UI shows per turn:
 How it is wired:
 
 - `web_app.py` builds an `AgentRuntime` from `tech_support_agent.agent` and
-  `build_demo_agent()`.
-- `support_agent/web.py` appends the user message, calls
-  `graph.stream(state, config=run_config(...), stream_mode=["updates", "values"])`,
+  `build_demo_agent()`, and supplies the explicit local retrieval identity.
+- `support_agent/web.py` resolves access for every session/chat request,
+  appends the user message, calls
+  `graph.stream(state, config=with_access(run_config(...), access), stream_mode=["updates", "values"])`,
   translates node updates into SSE events, then persists the turn with
   `carry_state()`.
 - The default frontend is vanilla HTML/CSS/JS in `web/`; there is no build step
@@ -353,6 +395,10 @@ HTTP/SSE endpoints:
 | `POST /api/chat` | Run one turn and stream `assistant_start`, `status`, `plan`, `tool`, `evaluation`, `correction`, `final`, or `error` events. |
 | `DELETE /api/session/{id}` | Drop a conversation. |
 
+Session and chat endpoints fail closed with HTTP 401 when no valid access
+context is available, and HTTP 403 when an existing session is reused with a
+different access fingerprint.
+
 Sessions are **process-local and in-memory** (6-hour TTL, 200-session cap).
 Restarting the server clears them, and the adapter must run as a single worker;
 the existing agent has no durable checkpointer either. Use one Uvicorn worker
@@ -362,7 +408,7 @@ for the demo.
 
 | Tool | Purpose | Safety rule |
 | --- | --- | --- |
-| `search_vpn_knowledge_base` | RAG search over the VPN user guide and M4 corpus, returning cited context. | Read-only. |
+| `search_vpn_knowledge_base` | RAG search over the VPN user guide and M4 corpus, returning cited context. | Read-only. Requires authenticated tenant/principal/ACL access; returns only authorized hits and re-checked citations. |
 | `create_support_ticket` | Create a ticket. | Requires the employee's real name supplied by the user; placeholder names are blocked. |
 | `check_vpn_user` | Check status and reactivate inactive users. | Requires an existing ticket and explicit consent recorded in a later turn. |
 | `provision_vpn_user` | Create a VPN account for a missing employee. | Requires a prior check that found no account plus explicit consent in a later turn. |
@@ -576,6 +622,11 @@ databases. It covers:
 - M4 RAG: manifest validation, PDF/Markdown/HTML loaders, cleaning, chunking,
   deterministic IDs, citation dedupe/snippets, FAISS adapter/fallback, retrieval
   ACL filters, zero-hit behavior, and SSE citation/history payloads.
+- P0-2 fail-closed retrieval: strict access validation, tenant/ACL filtering in
+  FAISS/pgvector/in-memory adapters, SQL-before-ranking predicates, post-checks,
+  authorization-artifact verification at the graph boundary (content-only KB
+  tools are denied), HTTP 401/403 behavior, session access binding, and the
+  transient-only fallback matrix.
 
 ### M4 RAG and pgvector tests
 
@@ -588,8 +639,8 @@ TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test
   pytest -q tests/test_rag_pgvector.py
 ```
 
-Current results: `129 passed, 6 skipped` without `TEST_DATABASE_URL`;
-`131 passed, 4 skipped` with it. The M4 offline ingestion produced 9 documents,
+Current results: `192 passed, 6 skipped` without `TEST_DATABASE_URL`;
+`194 passed, 4 skipped` with it. The M4 offline ingestion produced 9 documents,
 96 chunks, 14,523 estimated tokens, and 0 errors with `fake-hash-v1`; the report
 is `reports/ingestion/ing_20261212T062209Z_77d2499c.json`. Fake-embedding
 rankings are not retrieval-quality evidence. Live E-04/E-05/E-06 are blocked

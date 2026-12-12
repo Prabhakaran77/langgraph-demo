@@ -13,6 +13,17 @@ from pgvector.psycopg import register_vector
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from .access import (
+    AccessContextError,
+    DocumentAccess,
+    RetrievalAccess,
+    RetrievalAuthorizationError,
+    RetrievalSchemaError,
+    RetrievalValidationError,
+    authorize_document,
+    ensure_k,
+    ensure_retrieval_access,
+)
 from .embeddings import EmbeddingProvider
 from .migrations import apply_migrations, schema_status, validate_schema_name
 from .models import Chunk, DocumentSpec, LoadedDocument, RetrievalHit
@@ -420,9 +431,8 @@ class PgVectorStore:
         self,
         query_vector: Sequence[float],
         *,
+        access: RetrievalAccess,
         k: int = 4,
-        tenant_id: str = "demo",
-        acl_tags: Sequence[str] = ("employee",),
         strategy: str = "recursive",
         model: str = "gemini-embedding-2",
         dimension: int | None = None,
@@ -432,13 +442,16 @@ class PgVectorStore:
                 f"query dimension {len(query_vector)} does not match "
                 f"schema dimension {dimension or self.dimension}"
             )
-        if not 1 <= k <= 20:
-            raise StoreError("k must be between 1 and 20")
+        try:
+            k = ensure_k(k)
+        except RetrievalValidationError as exc:
+            raise StoreError(str(exc)) from exc
+        access = ensure_retrieval_access(access)
         with self._connect() as conn:
             with conn.cursor() as cursor:
                 cursor.execute(
                     "SELECT c.id, c.content, c.page, c.section, c.metadata, "
-                    "d.id, d.title, dv.version, "
+                    "d.id, d.title, dv.version, d.tenant_id, d.acl_tags, "
                     "GREATEST(0.0, LEAST(1.0, 1 - (c.embedding <=> %s))) AS score "
                     "FROM chunks c "
                     "JOIN document_versions dv ON dv.id = c.document_version_id "
@@ -456,8 +469,8 @@ class PgVectorStore:
                         strategy,
                         model,
                         dimension or self.dimension,
-                        tenant_id,
-                        list(acl_tags),
+                        access.tenant_id,
+                        list(access.acl_tags),
                         Vector(list(query_vector)),
                         k,
                     ),
@@ -465,6 +478,20 @@ class PgVectorStore:
                 rows = cursor.fetchall()
         hits = []
         for rank, row in enumerate(rows, start=1):
+            try:
+                document_access = DocumentAccess(
+                    tenant_id=str(row[8] or ""),
+                    acl_tags=tuple(row[9] or ()),
+                )
+            except AccessContextError as exc:
+                raise RetrievalSchemaError(
+                    "retrieval row has malformed document access"
+                ) from exc
+            decision = authorize_document(document_access, access)
+            if not decision.allowed:
+                raise RetrievalAuthorizationError(
+                    "retrieval row failed authorization"
+                )
             hits.append(
                 RetrievalHit(
                     chunk_id=row[0],
@@ -475,7 +502,8 @@ class PgVectorStore:
                     document_id=row[5],
                     title=row[6],
                     version=row[7],
-                    score=float(row[8]) if row[8] is not None else None,
+                    document_access=document_access,
+                    score=float(row[10]) if row[10] is not None else None,
                     rank=rank,
                     backend="pgvector",
                 )

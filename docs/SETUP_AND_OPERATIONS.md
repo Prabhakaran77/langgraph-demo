@@ -99,8 +99,11 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `DATABASE_URL` | Only for pgvector | — | PostgreSQL DSN for the opt-in M4 backend. |
 | `TEST_DATABASE_URL` | Only for pgvector tests | — | Test DSN; enables `tests/test_rag_pgvector.py`. |
 | `RETRIEVAL_BACKEND` | No | `faiss` | `faiss` (default) or `pgvector` (opt-in). |
-| `RETRIEVAL_FALLBACK_ENABLED` | No | `1` | Use FAISS only when pgvector fails; reported as `faiss-fallback`. |
-| `RETRIEVAL_ACL_TAGS` | No | `employee` | Comma-separated ACL tags for retrieval. |
+| `RETRIEVAL_FALLBACK_ENABLED` | No | `false` | When explicitly enabled, use FAISS only for a transient pgvector failure; reported as `faiss-fallback`. Never used for authorization, configuration, schema, validation, or programming failures. |
+| `RETRIEVAL_K` | No | `4` | Final authorized result count (clamped to 1–20). |
+| `RETRIEVAL_TENANT_ID` | CLI/local web | — | Explicit authenticated tenant for the local bootstrap. No anonymous default. |
+| `RETRIEVAL_PRINCIPAL_ID` | CLI/local web | — | Explicit authenticated principal for the local bootstrap. |
+| `RETRIEVAL_ACL_TAGS` | CLI/local web | — | Comma-separated ACL tags for the local bootstrap; at least one is required. |
 | `RAG_SCHEMA` | No | `nexus` | PostgreSQL schema for M4 tables. |
 | `RAG_CHUNK_STRATEGY` | No | `recursive` | `fixed`, `recursive`, `heading`, or `sentence`; `semantic` fails closed. |
 | `EMBEDDING_PROVIDER` | No | `gemini` | `gemini` or `fake` for offline pipeline tests. |
@@ -158,6 +161,7 @@ docker compose exec postgres createdb -U nexus nexus_test   # once
 export DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus"
 export TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test"
 export EMBEDDING_PROVIDER=fake EMBEDDING_DIM=1536 RETRIEVAL_BACKEND=pgvector
+export RETRIEVAL_TENANT_ID=demo RETRIEVAL_PRINCIPAL_ID=local-employee RETRIEVAL_ACL_TAGS=employee
 
 python ingest_corpus.py --dry-run
 python ingest_corpus.py --embedding-provider fake
@@ -227,6 +231,31 @@ You: It works now.
 Agent: ...updates the ticket to resolved...
 ```
 
+### Retrieval authorization and fallback
+
+Every knowledge-base query requires an explicit `RetrievalAccess` containing
+`tenant_id`, `principal_id`, and at least one `acl_tags` entry. A trusted
+boundary constructs it; the graph receives it through
+`RunnableConfig.configurable["access_context"]`, never from model tool
+arguments or the HTTP request body.
+
+- Tenant IDs must match exactly. ACLs use set intersection (OR). Missing, empty,
+  or malformed document metadata is denied, never treated as public.
+- The CLI and local web app read `RETRIEVAL_TENANT_ID`,
+  `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS` at startup. If any is
+  missing, retrieval fails closed with a configuration error.
+- A deployed web app should pass a trusted `access_resolver` to `create_app()`.
+  Missing/invalid access returns HTTP 401. Sessions are bound to the access
+  fingerprint and return HTTP 403 if reused with a different identity.
+- The graph verifies the KB tool's authorization artifact before accepting
+  content or citations, and refuses to continue a conversation with a changed
+  or missing access context.
+
+`RETRIEVAL_FALLBACK_ENABLED` defaults to `false`. When enabled, fallback is
+allowed only for `RetrievalTransientError`/timeout failures. Authorization,
+configuration, schema, validation, and programming failures are never
+downgraded to a fallback, and fallback hits are re-authorized before use.
+
 ## 10. Run the tests
 
 Deterministic suite:
@@ -244,13 +273,13 @@ python -m pytest -o addopts='' -q
 Expected:
 
 ```text
-129 passed, 6 skipped
+192 passed, 6 skipped
 ```
 
 With `TEST_DATABASE_URL` pointing at the local `nexus_test` database:
 
 ```text
-131 passed, 4 skipped
+194 passed, 4 skipped
 ```
 
 The two opt-in live tests and two optional-framework tests are skipped; the two
@@ -303,6 +332,10 @@ Tracing sends conversation content to LangSmith. Review retention/privacy before
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `GEMINI_API_KEY` missing/auth error | No key or invalid key | Set a valid key in `.env` or the environment. |
+| `Configuration error: Authenticated retrieval access is required` | Missing `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, or `RETRIEVAL_ACL_TAGS` | Set all three explicitly; there is no anonymous or demo fallback. |
+| Web returns `401 Authentication required` | No trusted resolver and no explicit local access context | Configure `access_resolver` or the local identity variables. |
+| Web returns `403` for an existing session | The session belongs to a different access fingerprint | Start a new session under the current identity. |
+| KB tool returns only a permission error | Access context is missing, malformed, or unauthorized | Check the identity variables/resolver and the document tenant/ACL metadata. |
 | Model 404/not found | `GEMINI_MODEL` unavailable to the account | Set a model your account can use, or remove the override to use `gemini-3.1-flash-lite`. |
 | 400 about `thinking_level` | Model rejects `minimal` | Set `GEMINI_THINKING_LEVEL=` (empty) or change model. |
 | 429/503/504 or timeout | Quota/overload/network | Retry later; increase quota; try another model. Planner falls back, executor escalates, judge marks unverified. |
@@ -340,6 +373,7 @@ Tracing sends conversation content to LangSmith. Review retention/privacy before
 - **FAISS index deserialization is trusted-input only.** `allow_dangerous_deserialization=True` should only be used with repository-controlled index files.
 - **No migration framework.** SQLite schema changes rely on `CREATE TABLE IF NOT EXISTS`; M4 uses a small plain-SQL migration runner for pgvector.
 - **M4 pgvector is opt-in.** FAISS remains the default until E-04 and G4. Live E-04/E-05/E-06 are blocked on key rotation.
+- **Retrieval identity is a trusted boundary, not a full auth provider.** The CLI/local web bootstrap reads explicit env values; deployments must supply a trusted `access_resolver`. Authentication-provider integration and ACL administration remain later work.
 - **M4 gold labels are provisional.** `rag-gold-v1` is not frozen.
 - **Empty-draft/executor-error pass guard is incomplete.** See `docs/PROMPTS_AND_EVALUATION.md`.
 
@@ -350,11 +384,11 @@ For a new environment:
 1. `python3 -m venv .venv`
 2. `source .venv/bin/activate`
 3. `pip install -r requirements-dev.txt`
-4. `cp .env.example .env` and set `GEMINI_API_KEY`
+4. `cp .env.example .env` and set `GEMINI_API_KEY`, `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS`
 5. confirm `faiss_index/` exists
 6. `python init_db.py`
 7. optional: `docker compose up -d`, set `TEST_DATABASE_URL`, and run the pgvector tests
-8. `pytest -q` → 129 passed, 6 skipped (131/4 with `TEST_DATABASE_URL`)
+8. `pytest -q` → 192 passed, 6 skipped (194/4 with `TEST_DATABASE_URL`)
 9. `ruff check . --exclude .venv`
 10. `python main.py` → ask a VPN question
 11. optionally `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py` **only after key rotation**

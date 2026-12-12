@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import string
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import Any
 
 from langchain_core.tools import tool
 
@@ -23,8 +23,6 @@ def build_kb_tool(
     retriever: Any,
     *,
     k: int = 4,
-    tenant_id: str = "demo",
-    acl_tags: Sequence[str] = ("employee",),
 ):
     """Build the knowledge-base tool around a retriever.
 
@@ -34,9 +32,7 @@ def build_kb_tool(
 
     from .rag.tool import build_kb_tool as _build_rag_kb_tool
 
-    return _build_rag_kb_tool(
-        retriever, k=k, tenant_id=tenant_id, acl_tags=acl_tags
-    )
+    return _build_rag_kb_tool(retriever, k=k)
 
 
 @tool

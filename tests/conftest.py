@@ -7,11 +7,19 @@ from typing import Any, Optional, Sequence
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from pydantic import BaseModel
 
 from support_agent.db import ensure_base_schema, get_db_path
 from support_agent.improvement import ensure_improvement_schema
+from support_agent.rag.access import (
+    RETRIEVAL_POLICY_VERSION,
+    AccessContextError,
+    RetrievalAccess,
+    optional_access,
+    with_access,
+)
 from support_agent.state import carry_state
 from support_agent.tools import (
     check_vpn_user,
@@ -21,16 +29,80 @@ from support_agent.tools import (
 )
 from support_agent.tracing import run_config
 
+TEST_ACCESS = RetrievalAccess(
+    tenant_id="demo",
+    principal_id="test:employee",
+    acl_tags=("employee",),
+)
 
-@tool
-def search_vpn_knowledge_base(query: str) -> str:
+TEST_ADMIN_ACCESS = RetrievalAccess(
+    tenant_id="demo",
+    principal_id="test:admin",
+    acl_tags=("admin", "employee"),
+)
+
+
+@pytest.fixture()
+def access_context() -> RetrievalAccess:
+    return TEST_ACCESS
+
+
+@pytest.fixture()
+def admin_access_context() -> RetrievalAccess:
+    return TEST_ADMIN_ACCESS
+
+
+@tool("search_vpn_knowledge_base", response_format="content_and_artifact")
+def search_vpn_knowledge_base(query: str, config: RunnableConfig) -> tuple[str, dict]:
     """Search the demo VPN knowledge base."""
 
-    return (
+    access = optional_access(config)
+    if access is None:
+        raise AccessContextError(
+            "Authenticated retrieval access is required."
+        )
+    content = (
         "VPN installation: download the Acme VPN client, sign in with your "
         "Acme account, and approve the MFA prompt. Restart the client after "
         f"installation. Query: {query}"
     )
+    citations = [
+        {
+            "chunk_id": "chk_demo_vpn_install",
+            "document_id": "doc_demo_vpn_guide",
+            "title": "Demo VPN Guide",
+            "version": "1.0",
+            "section": "Installing",
+            "snippet": "download the Acme VPN client",
+            "score": 0.9,
+        }
+    ]
+    retrieval = {
+        "backend": "demo",
+        "k": 1,
+        "latency_ms": 0.0,
+        "hit_count": 1,
+        "zero_hit": False,
+        "top_score": 0.9,
+        "policy_version": RETRIEVAL_POLICY_VERSION,
+        "authorized_hit_count": 1,
+        "candidate_count": 1,
+        "denied_count": 0,
+        "fallback_used": False,
+        "primary_error_category": "",
+    }
+    artifact = {
+        "query": query,
+        "citations": citations,
+        "retrieval": retrieval,
+        "authorization": {
+            "policy_version": RETRIEVAL_POLICY_VERSION,
+            "access_fingerprint": access.fingerprint(),
+            "authorized_hit_count": 1,
+            "denied_count": 0,
+        },
+    }
+    return content, artifact
 
 
 class ScriptedStructuredLLM:
@@ -190,10 +262,13 @@ def support_tools():
     ]
 
 
-def run_turn(graph, state: dict, text: str):
+def run_turn(graph, state: dict, text: str, *, access: RetrievalAccess | None = None):
     """Invoke one user turn and return result plus carried state."""
 
     state = dict(state or {})
     state["messages"] = list(state.get("messages") or []) + [HumanMessage(content=text)]
-    result = graph.invoke(state, config=run_config(run_name="test-agent"))
+    config = run_config(run_name="test-agent")
+    if access is not None:
+        config = with_access(config, access)
+    result = graph.invoke(state, config=config)
     return result, carry_state(result)

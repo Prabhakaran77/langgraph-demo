@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .access import RETRIEVAL_POLICY_VERSION, DocumentAccess
+
 
 @dataclass(frozen=True)
 class ManifestDefaults:
@@ -72,6 +74,7 @@ class RetrievalHit:
     title: str
     version: str
     content: str
+    document_access: DocumentAccess
     page: Optional[int] = None
     section: str = ""
     score: Optional[float] = None
@@ -107,3 +110,26 @@ class RetrievalOutcome:
     k: int
     latency_ms: float
     zero_hit: bool
+
+
+@dataclass(frozen=True)
+class RetrievalResult:
+    """An authorization-scoped retrieval page.
+
+    Every hit in ``hits`` has already passed tenant and ACL authorization for
+    the request identified by ``access_fingerprint``.
+    """
+
+    hits: Tuple[RetrievalHit, ...]
+    backend: str
+    requested_k: int
+    candidate_count: int
+    denied_count: int
+    policy_version: str = RETRIEVAL_POLICY_VERSION
+    access_fingerprint: str = ""
+    fallback_used: bool = False
+    primary_error_category: str = ""
+
+    @property
+    def zero_hit(self) -> bool:
+        return not self.hits

@@ -8,6 +8,17 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from support_agent.rag.access import (
+    AccessContextError,
+    RetrievalAuthorizationError,
+    RetrievalConfigurationError,
+    RetrievalPermanentError,
+    RetrievalProgrammingError,
+    RetrievalSchemaError,
+    RetrievalTimeoutError,
+    RetrievalTransientError,
+    RetrievalValidationError,
+)
 from support_agent.tool_contract import (
     ErrorCategory,
     ToolKind,
@@ -120,6 +131,15 @@ def test_timeout_is_classified_and_bounded() -> None:
         (FileNotFoundError("no ticket"), ErrorCategory.NOT_FOUND),
         (RuntimeError("connection refused"), ErrorCategory.TRANSIENT),
         (RuntimeError("unexpected"), ErrorCategory.INTERNAL),
+        (AccessContextError("missing"), ErrorCategory.PERMISSION),
+        (RetrievalAuthorizationError("denied"), ErrorCategory.PERMISSION),
+        (RetrievalPermanentError("denied"), ErrorCategory.PERMISSION),
+        (RetrievalValidationError("bad"), ErrorCategory.VALIDATION),
+        (RetrievalTransientError("temporary"), ErrorCategory.TRANSIENT),
+        (RetrievalTimeoutError("slow"), ErrorCategory.TIMEOUT),
+        (RetrievalConfigurationError("config"), ErrorCategory.INTERNAL),
+        (RetrievalSchemaError("schema"), ErrorCategory.INTERNAL),
+        (RetrievalProgrammingError("bug"), ErrorCategory.INTERNAL),
     ],
 )
 def test_classify_exception_returns_stable_categories(

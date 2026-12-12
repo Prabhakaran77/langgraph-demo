@@ -27,10 +27,12 @@ from langchain_community.docstore.in_memory import InMemoryDocstore
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
+from .access import RetrievalAccess
 from .manifest import Manifest, ManifestError, load_manifest
 from .models import DocumentSpec
 from .retrieval import (
     FaissRetriever,
+    _as_page,
     document_id_from_source,
     legacy_chunk_id,
 )
@@ -967,11 +969,18 @@ def _retrieval_parity(
     }
 
 
-def _adapter_contract(candidate: IndexSnapshot) -> Dict[str, Any]:
+def _adapter_contract(
+    candidate: IndexSnapshot, access: RetrievalAccess
+) -> Dict[str, Any]:
     retriever = FaissRetriever(
         vectorstore=_StaticVectorStore(candidate.documents)
     )
-    hits = retriever.search("migration contract probe", k=min(3, candidate.count))
+    result = retriever.search(
+        "migration contract probe",
+        access=access,
+        k=min(3, candidate.count),
+    )
+    hits = list(result.hits)
     if not hits:
         raise MigrationError("adapter contract check returned no hits")
     citations = [hit.citation() for hit in hits]
@@ -991,13 +1000,20 @@ def _adapter_contract(candidate: IndexSnapshot) -> Dict[str, Any]:
 def _chunk_id_parity(
     reference: IndexSnapshot, candidate: IndexSnapshot
 ) -> Dict[str, Any]:
-    legacy_retriever = FaissRetriever(
-        vectorstore=_StaticVectorStore(reference.documents)
-    )
-    legacy_ids = [
-        legacy_retriever._hit(document, 0.0, rank).chunk_id
-        for rank, document in enumerate(reference.documents, start=1)
-    ]
+    legacy_ids = []
+    for document in reference.documents:
+        metadata = dict(document.metadata or {})
+        source = str(metadata.get("source") or "vpn_user_guide.pdf")
+        document_id = str(
+            metadata.get("document_id") or document_id_from_source(source)
+        )
+        legacy_ids.append(
+            legacy_chunk_id(
+                document_id,
+                _as_page(metadata),
+                str(document.page_content or ""),
+            )
+        )
     migrated_ids = [
         str(document.metadata.get("chunk_id") or "")
         for document in candidate.documents
@@ -1052,7 +1068,12 @@ def validate_candidate(
     vectors = _vector_parity(reference, candidate)
     parity = _retrieval_parity(reference, candidate)
     chunk_ids = _chunk_id_parity(reference, candidate)
-    adapter = _adapter_contract(candidate)
+    access = RetrievalAccess(
+        tenant_id=plan.spec.tenant_id,
+        principal_id="svc:faiss-migration",
+        acl_tags=tuple(plan.spec.acl_tags),
+    )
+    adapter = _adapter_contract(candidate, access)
 
     return {
         "ok": True,

@@ -1,5 +1,24 @@
 """NEXUS M4 retrieval-augmented generation package."""
 
+from .access import (
+    RETRIEVAL_POLICY_VERSION,
+    AccessContextError,
+    DocumentAccess,
+    RetrievalAccess,
+    RetrievalAuthorizationError,
+    RetrievalConfigurationError,
+    RetrievalError,
+    RetrievalPermanentError,
+    RetrievalProgrammingError,
+    RetrievalSchemaError,
+    RetrievalTimeoutError,
+    RetrievalTransientError,
+    RetrievalValidationError,
+    authorize_document,
+    ensure_retrieval_access,
+    require_access,
+    with_access,
+)
 from .citations import build_citations, citation_key, format_context
 from .embeddings import (
     BudgetedEmbeddingProvider,
@@ -16,6 +35,7 @@ from .models import (
     LoadedDocument,
     RetrievalHit,
     RetrievalOutcome,
+    RetrievalResult,
     TextBlock,
 )
 from .retrieval import (
@@ -23,16 +43,17 @@ from .retrieval import (
     FallbackRetriever,
     InMemoryRetriever,
     PgVectorRetriever,
-    RetrievalError,
     build_retriever,
 )
 from .settings import ConfigurationError, RagSettings
 from .tool import KnowledgeBaseTool, build_kb_tool, build_runtime_kb_tool
 
 __all__ = [
+    "AccessContextError",
     "BudgetedEmbeddingProvider",
     "Chunk",
     "ConfigurationError",
+    "DocumentAccess",
     "DocumentSpec",
     "EmbeddingBudgetExceeded",
     "EmbeddingError",
@@ -46,18 +67,33 @@ __all__ = [
     "Manifest",
     "ManifestError",
     "PgVectorRetriever",
+    "RETRIEVAL_POLICY_VERSION",
     "RagSettings",
+    "RetrievalAccess",
+    "RetrievalAuthorizationError",
+    "RetrievalConfigurationError",
     "RetrievalError",
     "RetrievalHit",
     "RetrievalOutcome",
+    "RetrievalPermanentError",
+    "RetrievalProgrammingError",
+    "RetrievalResult",
+    "RetrievalSchemaError",
+    "RetrievalTimeoutError",
+    "RetrievalTransientError",
+    "RetrievalValidationError",
     "TextBlock",
+    "authorize_document",
     "build_citations",
     "build_embedding_provider",
     "build_kb_tool",
     "build_retriever",
     "build_runtime_kb_tool",
     "citation_key",
+    "ensure_retrieval_access",
     "format_context",
     "load_manifest",
     "manifest_summary",
+    "require_access",
+    "with_access",
 ]

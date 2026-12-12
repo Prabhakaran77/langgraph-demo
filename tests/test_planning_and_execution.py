@@ -7,8 +7,10 @@ import sqlite3
 from langchain_core.messages import HumanMessage
 
 from support_agent.graph import build_agent
+from support_agent.rag.access import with_access
 from support_agent.tracing import run_config
 from tests.conftest import (
+    TEST_ACCESS,
     ScriptedChatLLM,
     ScriptedStructuredLLM,
     evaluation_response,
@@ -51,7 +53,9 @@ def test_planner_executes_rag_tool_then_passes_evaluation(
     graph = build_agent(executor, planner, judge, support_tools)
     result = graph.invoke(
         {"messages": [HumanMessage(content="How do I install the VPN on Windows?")]},
-        config=run_config(run_name="test-planning"),
+        config=with_access(
+            run_config(run_name="test-planning"), TEST_ACCESS
+        ),
     )
 
     assert result["user_goal"] == "Explain Windows VPN installation"

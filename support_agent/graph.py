@@ -16,6 +16,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
@@ -29,6 +30,12 @@ from .prompts import (
     JUDGE_SYSTEM_PROMPT,
     PLANNER_SYSTEM_PROMPT,
     PROMPT_VERSION,
+)
+from .rag.access import (
+    RETRIEVAL_POLICY_VERSION,
+    AccessContextError,
+    RetrievalAccess,
+    optional_access,
 )
 from .state import AgentState
 from .tool_contract import (
@@ -62,6 +69,80 @@ def _safe_error(exc: Any) -> str:
     text = f"{type(exc).__name__}: {exc}"
     text = _SECRET_PATTERN.sub(r"\1\2<redacted>", text)
     return text[:400]
+
+
+def _is_authorized_kb_tool(tool: Any) -> bool:
+    """Return True for every tool occupying the knowledge-base boundary.
+
+    Detection is by name, not by shape. A tool that returns plain content
+    without the authorization artifact must be denied rather than trusted,
+    otherwise a misconfigured or legacy KB tool would bypass the evidence
+    check.
+    """
+
+    return getattr(tool, "name", "") == "search_vpn_knowledge_base"
+
+
+def _kb_artifact_error(artifact: Any, access: RetrievalAccess) -> str:
+    """Validate the authorization evidence attached by the KB tool.
+
+    The graph never trusts a tool's content just because the call succeeded.
+    A missing, stale, or mismatched evidence record makes the whole result
+    unusable, and the original content is never forwarded to the model.
+    """
+
+    if not isinstance(artifact, dict):
+        return "The knowledge-base result has no authorization evidence."
+    authorization = artifact.get("authorization")
+    if not isinstance(authorization, dict):
+        return "The knowledge-base result has no authorization evidence."
+    if authorization.get("policy_version") != RETRIEVAL_POLICY_VERSION:
+        return "The knowledge-base authorization policy is not current."
+    if authorization.get("access_fingerprint") != access.fingerprint():
+        return "The knowledge-base result belongs to a different access context."
+    try:
+        authorized_hits = int(authorization.get("authorized_hit_count"))
+        denied = int(authorization.get("denied_count", 0))
+    except (TypeError, ValueError):
+        return "The knowledge-base authorization evidence is malformed."
+    if authorized_hits < 0 or denied < 0:
+        return "The knowledge-base authorization evidence is malformed."
+    retrieval = artifact.get("retrieval")
+    if not isinstance(retrieval, dict):
+        return "The knowledge-base result has no retrieval evidence."
+    try:
+        retrieval_hits = int(retrieval.get("authorized_hit_count"))
+    except (TypeError, ValueError):
+        return "The knowledge-base retrieval evidence is malformed."
+    if retrieval_hits != authorized_hits:
+        return "The knowledge-base authorization evidence is inconsistent."
+    citations = artifact.get("citations")
+    if not isinstance(citations, list) or len(citations) > authorized_hits:
+        return "The knowledge-base citations do not match the authorization evidence."
+    return ""
+
+
+def _bound_access(
+    state: dict, config: Any
+) -> Optional[RetrievalAccess]:
+    """Return the request access context, refusing cross-turn rebinding.
+
+    A conversation that already produced retrieval evidence is bound to the
+    access fingerprint of that turn. A later turn with a different or missing
+    identity must not see the earlier knowledge-base content.
+    """
+
+    access = optional_access(config)
+    prior = str(state.get("retrieval_access_fingerprint") or "")
+    if prior and access is None:
+        raise AccessContextError(
+            "retrieval access context is required to continue this conversation"
+        )
+    if prior and access is not None and prior != access.fingerprint():
+        raise AccessContextError(
+            "retrieval access context changed within this conversation"
+        )
+    return access
 
 PLACEHOLDER_NAMES = {
     "employee",
@@ -673,12 +754,15 @@ def build_agent(
     # ------------------------------------------------------------------
     # Planner
     # ------------------------------------------------------------------
-    def planner_node(state: AgentState) -> dict:
+    def planner_node(state: AgentState, config: RunnableConfig) -> dict:
         messages = state.get("messages") or []
         turn_id = _human_turn_id(messages)
+        access = _bound_access(state, config)
         previous_turn = state.get("current_turn")
         is_new_turn = previous_turn != turn_id
         updates: Dict[str, Any] = {}
+        if access is not None:
+            updates["retrieval_access_fingerprint"] = access.fingerprint()
 
         if is_new_turn:
             updates.update(
@@ -983,12 +1067,13 @@ def build_agent(
     # ------------------------------------------------------------------
     # Tool execution with policy enforcement and idempotency
     # ------------------------------------------------------------------
-    def tools_node(state: AgentState) -> dict:
+    def tools_node(state: AgentState, config: RunnableConfig) -> dict:
         messages = state.get("messages") or []
         last_message = _last_ai_message(messages)
         if last_message is None or not getattr(last_message, "tool_calls", None):
             return {"execution_status": "evaluating"}
 
+        access = _bound_access(state, config)
         turn_id = state.get("current_turn") or _human_turn_id(messages)
         ledger = dict(state.get("completed_operations") or {})
         active_tickets = dict(state.get("active_tickets") or {})
@@ -1022,6 +1107,7 @@ def build_agent(
             duration_ms = 0.0
             citations: List[dict] = []
             retrieval: Dict[str, Any] = {}
+            authorization: Dict[str, Any] = {}
 
             key = _operation_key(tool_name, args, turn_id)
             cached = ledger.get(key) if tool_name in SIDE_EFFECT_TOOL_NAMES else None
@@ -1046,12 +1132,17 @@ def build_agent(
                     blocked = True
                     error = policy_error
                     error_category = ErrorCategory.PERMISSION.value
+                elif _is_authorized_kb_tool(tool) and access is None:
+                    blocked = True
+                    error = "Authenticated retrieval access is required."
+                    error_category = ErrorCategory.PERMISSION.value
                 else:
                     run = execute_tool(
                         tool,
                         args,
                         policy=tool_policy(tool_name),
                         tool_call_id=call_id,
+                        config=config,
                     )
                     attempts = run.attempts
                     duration_ms = run.duration_ms
@@ -1069,8 +1160,27 @@ def build_agent(
                     if run.success:
                         result = run.value
                         success = True
-                        if tool_name == "create_support_ticket" and not _ticket_ids_from_text(
-                            result
+                        if _is_authorized_kb_tool(tool):
+                            evidence_error = _kb_artifact_error(artifact, access)
+                            if evidence_error:
+                                success = False
+                                error = evidence_error
+                                error_category = ErrorCategory.PERMISSION.value
+                                citations = []
+                                retrieval = {}
+                                authorization = {}
+                                LOGGER.error(
+                                    "Tool %s result failed authorization verification",
+                                    tool_name,
+                                )
+                            else:
+                                authorization = dict(
+                                    artifact.get("authorization") or {}
+                                )
+                        if (
+                            success
+                            and tool_name == "create_support_ticket"
+                            and not _ticket_ids_from_text(result)
                         ):
                             success = False
                             error = (
@@ -1108,6 +1218,7 @@ def build_agent(
                 timestamp=datetime.now(timezone.utc).isoformat(),
                 citations=citations,
                 retrieval=retrieval,
+                authorization=authorization,
             ).model_dump()
             result_records.append(record)
 
@@ -1168,6 +1279,7 @@ def build_agent(
                         "content": result,
                         "citations": citations,
                         "retrieval": retrieval,
+                        "authorization": authorization,
                     }
                 )
 

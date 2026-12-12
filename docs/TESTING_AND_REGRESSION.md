@@ -19,6 +19,10 @@ tests/
 ├── test_rag_metrics.py
 ├── test_rag_retrieval.py
 ├── test_rag_pgvector.py
+├── test_retrieval_graph_boundary.py
+├── test_retrieval_sql_policy.py
+├── test_faiss_index_policy.py
+├── test_web_access.py
 ├── test_web_citations.py
 └── test_live_integrations.py
 ```
@@ -37,11 +41,11 @@ markers = [
 Current result in the repository environment:
 
 ```text
-129 passed, 6 skipped          # no test database
-131 passed, 4 skipped          # TEST_DATABASE_URL points at nexus_test
+192 passed, 6 skipped          # no test database
+194 passed, 4 skipped          # TEST_DATABASE_URL points at nexus_test
 ```
 
-There are 135 collected tests total. The two opt-in live tests and two
+There are 198 collected tests total. The two opt-in live tests and two
 optional-framework tests are always skipped without explicit live settings; the
 two pgvector integration tests are skipped when `TEST_DATABASE_URL` is absent.
 
@@ -62,6 +66,10 @@ two pgvector integration tests are skipped when `TEST_DATABASE_URL` is absent.
 | Observability/correlation IDs | `test_observability.py` | No |
 | Web API/SSE contract | `test_web_ui.py` | No (scripted LLMs) |
 | M4 citations in SSE/history | `test_web_citations.py` | No (in-memory retriever) |
+| P0-2 web access/session binding | `test_web_access.py` | No (FastAPI test client) |
+| P0-2 graph authorization boundary | `test_retrieval_graph_boundary.py` | No (scripted LLMs, in-memory retriever) |
+| P0-2 pgvector SQL policy | `test_retrieval_sql_policy.py` | No (recorded cursor; no database) |
+| P0-2 committed FAISS index policy | `test_faiss_index_policy.py` | No (offline embeddings) |
 | M4 ingestion/chunking/manifest | `test_rag_ingestion.py` | No |
 | M4 retrieval adapters/citations | `test_rag_retrieval.py` | No |
 | M4 gold metrics | `test_rag_metrics.py` | No |
@@ -205,7 +213,11 @@ A minimal fake for the executor:
 | File | What it verifies |
 | --- | --- |
 | `tests/test_rag_ingestion.py` | Manifest validation, path/extension/size limits, PDF/Markdown/HTML loaders, cleaning, section metadata, deterministic chunk IDs, four chunkers, semantic fail-closed, versioning, gold-set validation. |
-| `tests/test_rag_retrieval.py` | Retriever protocol, k clamping, ACL filtering, citations, FAISS adapter/fallback, zero hits, error mapping. |
+| `tests/test_rag_retrieval.py` | Retriever protocol, k clamping, strict access validation, tenant/ACL filtering, FAISS over-fetch and final authorized k, legacy-metadata denial, pgvector post-check, transient-only fallback, citations, zero hits, and error mapping. |
+| `tests/test_retrieval_graph_boundary.py` | Graph re-checks KB authorization evidence, suppresses tampered/unauthorized content and citations, denies content-only KB tools without an artifact, requires access for the KB tool, and rejects cross-turn access rebinding. |
+| `tests/test_retrieval_sql_policy.py` | pgvector tenant/ACL predicates run before ordering/limiting, returned rows are post-checked, malformed metadata fails closed, and access is mandatory. |
+| `tests/test_faiss_index_policy.py` | The committed 59-document index has complete P0-1 metadata and returns only authorized hits with stable ranks. |
+| `tests/test_web_access.py` | Missing access returns HTTP 401; sessions are bound to the resolved access fingerprint and mismatched reuse returns HTTP 403. |
 | `tests/test_rag_metrics.py` | Gold-set recall@k, MRR, nDCG@5, context precision, leakage, and negative cases. |
 | `tests/test_rag_pgvector.py` | Opt-in migration idempotency/health and ingestion/search/ACL round trip against `TEST_DATABASE_URL`; fixtures isolate and drop schemas. |
 | `tests/test_web_citations.py` | Final SSE payload, tool payload, timeline detail, and history carry citations; zero-hit turn has no fabricated sources. |
@@ -234,14 +246,14 @@ or, without activation:
 
 The `-o addopts=''` form is useful when a global pytest configuration would otherwise override `-q`; the repository's own `addopts` is already `-q`.
 
-Expected: `129 passed, 6 skipped`. With a local pgvector test database:
+Expected: `192 passed, 6 skipped`. With a local pgvector test database:
 
 ```bash
 TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test" \
   pytest -o addopts='' -q
 ```
 
-Expected: `131 passed, 4 skipped`.
+Expected: `194 passed, 4 skipped`.
 
 ### Specific categories
 
@@ -352,7 +364,10 @@ Covered by deterministic tests:
 - tracing disabled/configured metadata;
 - M4 manifest/loaders/chunkers, deterministic IDs, citation dedupe, FAISS fallback;
 - M4 pgvector migrations, health, ingestion/search, ACL exclusion (opt-in database);
-- M4 SSE citation/time-line/history payloads and zero-hit behavior.
+- M4 SSE citation/time-line/history payloads and zero-hit behavior;
+- P0-2 fail-closed access validation, FAISS over-fetch/final-k authorization,
+  pgvector SQL predicates and row post-checks, graph authorization-artifact
+  verification, transient-only fallback, web 401/403, and session binding.
 
 Covered only by opt-in live tests (currently **unverified** pre-rotation):
 

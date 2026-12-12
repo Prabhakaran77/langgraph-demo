@@ -9,9 +9,11 @@ from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
 from support_agent.graph import _safe_error, build_agent
+from support_agent.rag.access import with_access
 from support_agent.state import PERSISTENT_TURN_KEYS, carry_state
 from support_agent.tracing import run_config
 from tests.conftest import (
+    TEST_ACCESS,
     ScriptedChatLLM,
     ScriptedStructuredLLM,
     evaluation_response,
@@ -43,7 +45,9 @@ class CapturingStructuredLLM(ScriptedStructuredLLM):
 def _invoke(graph, text: str):
     return graph.invoke(
         {"messages": [HumanMessage(content=text)]},
-        config=run_config(run_name="test-edge-case"),
+        config=with_access(
+            run_config(run_name="test-edge-case"), TEST_ACCESS
+        ),
     )
 
 

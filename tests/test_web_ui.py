@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from support_agent.graph import build_agent
 from support_agent.web import AgentRuntime, create_app
 from tests.conftest import (
+    TEST_ACCESS,
     ScriptedChatLLM,
     ScriptedStructuredLLM,
     evaluation_response,
@@ -61,13 +62,22 @@ def make_client(
     *,
     demo_graph: Any = None,
     default_demo_mode: bool = False,
+    access_resolver: Any = None,
 ) -> TestClient:
     runtime = AgentRuntime(
         production_agent=graph,
         demo_agent_factory=(lambda: demo_graph) if demo_graph is not None else None,
         model_name="Scripted Gemini",
     )
-    app = create_app(runtime, default_demo_mode=default_demo_mode)
+    app = create_app(
+        runtime,
+        default_demo_mode=default_demo_mode,
+        access_resolver=(
+            access_resolver
+            if access_resolver is not None
+            else (lambda request: TEST_ACCESS)
+        ),
+    )
     return TestClient(app)
 
 
