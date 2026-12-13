@@ -26,6 +26,7 @@ tests/
 ├── test_web_citations.py
 ├── test_public_payloads.py
 ├── test_public_boundaries.py
+├── test_m13_integration.py
 └── test_live_integrations.py
 ```
 
@@ -43,11 +44,11 @@ markers = [
 Current result in the repository environment:
 
 ```text
-277 passed, 6 skipped          # no test database (M5-M13, 2026-12-13)
+282 passed, 6 skipped          # no test database (M5-M13, 2026-12-13)
 194 passed, 4 skipped          # last recorded run with TEST_DATABASE_URL (pre-P0-3)
 ```
 
-There are 283 collected tests total. The two opt-in live tests and two
+There are 288 collected tests total. The two opt-in live tests and two
 optional-framework tests are always skipped without explicit live settings; the
 two pgvector integration tests are skipped when `TEST_DATABASE_URL` is absent.
 
@@ -61,6 +62,7 @@ Platform and roadmap suites (all offline):
 | `tests/test_eval_smoke.py` | 4 | Evaluation report and CI release gate |
 | `tests/test_perf_benchmark.py` | 6 | p50/p95, cache, concurrency, cost |
 | `tests/test_security_scan.py` | 5 | High-signal secret detection |
+| `tests/test_m13_integration.py` | 5 | Seven-scenario demo, retrieval variants, full benchmark, gate regression |
 
 Frontend checks:
 
@@ -99,6 +101,7 @@ node --test web/contract.test.js # vanilla public-contract module
 | M4 gold metrics | `test_rag_metrics.py` | No |
 | M4 pgvector integration | `test_rag_pgvector.py` | PostgreSQL (opt-in `TEST_DATABASE_URL`) |
 | M1 fundamentals lab | `test_m1_lab.py` | No (offline mode) |
+| M13 integration/demo/benchmark | `test_m13_integration.py` | No (scripted LLMs, fake embeddings, temp SQLite) |
 | Live Gemini/FAISS | `test_live_integrations.py` | Yes, opt-in |
 
 ## Fixtures and test doubles (`tests/conftest.py`)
@@ -270,7 +273,9 @@ or, without activation:
 
 The `-o addopts=''` form is useful when a global pytest configuration would otherwise override `-q`; the repository's own `addopts` is already `-q`.
 
-Expected: `192 passed, 6 skipped`. With a local pgvector test database:
+Expected: `282 passed, 6 skipped`. With a local pgvector test database the
+expected total is higher; the last recorded PostgreSQL run predates the M5–M13
+additions and should be rerun by the owner.
 
 ```bash
 TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test" \
@@ -391,7 +396,10 @@ Covered by deterministic tests:
 - M4 SSE citation/time-line/history payloads and zero-hit behavior;
 - P0-2 fail-closed access validation, FAISS over-fetch/final-k authorization,
   pgvector SQL predicates and row post-checks, graph authorization-artifact
-  verification, transient-only fallback, web 401/403, and session binding.
+  verification, transient-only fallback, web 401/403, and session binding;
+- M13 seven-scenario integration through the real graph/SSE adapter, consent and
+  duplicate-side-effect checks, safe degradation, ACL denial, six retrieval
+  variants on one gold set, and the combined offline gate.
 
 Covered only by opt-in live tests (currently **unverified** pre-rotation):
 

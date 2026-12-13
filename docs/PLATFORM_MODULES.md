@@ -1,4 +1,4 @@
-# NEXUS Platform Modules (M5–M12, offline implementation)
+# NEXUS Platform Modules (M5–M13, offline implementation)
 
 - **Status:** implemented and offline-validated
 - **Validated:** 2026-12-13
@@ -30,6 +30,7 @@ correction graph and the P0-1/P0-2/P0-3 security guarantees are unchanged.
 | UI | `frontend/src/components/PlatformConsole.tsx` | Operations console for catalog, evaluation, approvals, and audit | `npm test`, `npm run build` |
 | Performance | `experiments/perf/benchmark.py` | Offline p50/p95, cache hit ratio, throughput, cost | `tests/test_perf_benchmark.py` |
 | Eval smoke | `experiments/eval/run_eval.py` | CI-friendly quality gate | `tests/test_eval_smoke.py` |
+| M13 integration | `experiments/m13/` | Seven-scenario demo, retrieval comparison, performance/reliability aggregation, final offline gate | `tests/test_m13_integration.py` |
 | Packaging | `Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`, `compose.yaml` | Non-root backend image, static frontend image, one-command local stack | `docker build` |
 | CI | `.github/workflows/ci.yml` | Lint, tests, secret scan, eval gate, perf smoke, parity, frontend, images | workflow |
 | Secret scan | `scripts/security_scan.py` | High-signal repository secret detection | `tests/test_security_scan.py` |
@@ -148,6 +149,21 @@ orchestrator is a platform capability and experiment surface, not a replacement.
 `experiments/eval/run_eval.py --check` fails CI on missing cases, low
 faithfulness, dataset overlap, or more than one high-risk answer.
 
+### M13 integration gate
+
+`experiments/m13/benchmark.py` combines the M9 evaluation gate, a six-variant
+retrieval comparison, the M10 performance harness, and seven end-to-end demo
+scenarios into one artifact. The scenarios drive the real compiled graph and
+FastAPI/SSE adapter with scripted LLM responses; the benchmark is therefore
+integration and safety evidence, not live model-quality evidence. Its report
+sets `quality_evidence: false` and `live_calls: false`.
+
+The gate fails on evaluation regression, fewer than seven passing scenarios,
+duplicate side effects, an unsafe verified response, ACL leakage, a consent
+bypass, restricted-document exposure, NEXUS recall@5 below `0.5`, or a cost
+budget breach. See `docs/M13_INTEGRATION_BENCHMARK.md` and
+`reports/m13_integration_2026-12-13.json`.
+
 ---
 
 ## 9. Operations console
@@ -183,6 +199,10 @@ keys, prompts, internal evaluator records, or another tenant's data.
 # offline performance benchmark
 .venv/bin/python experiments/perf/benchmark.py --iterations 100 \
   --json-out reports/m10_performance_2026-12-13.json
+
+# M13 end-to-end demo + benchmark gate
+.venv/bin/python experiments/m13/benchmark.py --check \
+  --json-out reports/m13_integration_2026-12-13.json
 
 # secret scan
 .venv/bin/python scripts/security_scan.py

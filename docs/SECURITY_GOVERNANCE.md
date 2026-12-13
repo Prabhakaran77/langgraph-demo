@@ -165,8 +165,8 @@ shared Redis-backed limiter and an edge WAF.
 | --- | --- | --- |
 | Govern | Documented ADRs, approval gates, audit log, owner review items | `ARCHITECTURE.md`, `PROGRESS.md`, `audit.py` |
 | Map | Threat boundaries, data flows, role matrix | this document, `ARCHITECTURE.md` |
-| Measure | Retrieval/answer metrics, hallucination risk, calibration, benchmarks | `platform/evaluation.py`, `experiments/eval`, `experiments/perf` |
-| Manage | Release gate, incident runbook, rollback, blocked-action register | `run_eval.py`, `docs/DEPLOYMENT.md`, `PROGRESS.md` |
+| Measure | Retrieval/answer metrics, hallucination risk, calibration, safety/ACL integration checks, benchmarks | `platform/evaluation.py`, `experiments/eval`, `experiments/perf`, `experiments/m13` |
+| Manage | Release gate, incident runbook, rollback, blocked-action register | `run_eval.py`, `experiments/m13`, `docs/DEPLOYMENT.md`, `PROGRESS.md` |
 
 ---
 

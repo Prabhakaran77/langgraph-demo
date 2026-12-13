@@ -66,7 +66,7 @@ Platform layer (additive, offline by default)
 - `migrations/001_initial.sql` defines documents, versions, chunks, embedding cache, ingestion runs, tenant/ACL indexes, and an HNSW cosine index; Docker Compose provides `pgvector/pgvector:pg17` plus API and web services.
 - `frontend/` contains the React/TS client; `npm run lint`, Vitest, and `npm run build` pass; it renders citation cards and the platform operations console.
 - CI (`.github/workflows/ci.yml`) runs Ruff, secret scan, tests, evaluation gate, performance smoke, framework parity, frontend checks, and container builds.
-- Tests: `277 passed, 6 skipped` by default; live and pgvector suites remain opt-in.
+- Tests: `282 passed, 6 skipped` by default; live and pgvector suites remain opt-in.
 
 **Known constraints**
 

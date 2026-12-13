@@ -15,7 +15,7 @@ def test_scan_detects_high_signal_secret_patterns() -> None:
                 "google = 'AIza" + "A" * 35 + "'",
                 "openai = 'sk-" + "b" * 24 + "'",
                 "aws = 'AKIA" + "C" * 16 + "'",
-                "-----BEGIN PRIVATE KEY-----",
+                "-----BEGIN " + "PRIVATE KEY-----",
             ]
         ),
     )

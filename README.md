@@ -39,6 +39,7 @@ The implementation roadmap and living evidence live at the repository root:
 - [Concepts](CONCEPTS.md) — concept cards answering the 12 required questions.
 - [Target Architecture](ARCHITECTURE.md) — ADRs and the incremental migration path.
 - [M4 RAG Design](docs/M4_RAG_DESIGN.md) — approved design, implementation evidence, and E-04/E-05/E-06 plan.
+- [M13 Integration and Benchmark](docs/M13_INTEGRATION_BENCHMARK.md) — seven-scenario demo, retrieval comparison, gate, and offline limits.
 - [Hands-On Labs](HANDS_ON.md) — walkthroughs and review checkpoints.
 - [Experiments](EXPERIMENTS.md) — experiment protocol, registry, and results.
 - [Debugging](DEBUGGING.md) — failure taxonomy and runbooks.
@@ -140,6 +141,7 @@ compose.yaml            Local pgvector/pg17 Docker Compose service
 migrations/            Plain-SQL pgvector schema migrations
 corpus/                m4-corpus-v1 manifest + synthetic Markdown/HTML docs
 experiments/rag/       Gold set and deterministic retrieval metrics
+experiments/m13/       Seven-scenario demo, retrieval comparison, full offline gate
 eval_dataset.json       Fixed regression scenarios
 tests/                  Deterministic tests + opt-in live integration tests
 ```
@@ -637,6 +639,10 @@ databases. It covers:
   approvals and scoped memory; guardrails/DLP; audit; multi-agent routing;
   evaluation metrics and release gates; performance benchmarks; readiness and
   rate limiting; repository secret scanning.
+- M13 integration: seven end-to-end scenarios through the real graph and SSE
+  adapter, a six-variant retrieval comparison, performance aggregation, and a
+  single gate covering evaluation, consent, duplicate side effects, safe
+  degradation, ACL denial, and recall floor.
 
 ### Platform and roadmap tests
 
@@ -644,11 +650,34 @@ databases. It covers:
 .venv/bin/pytest -o addopts='' -q tests/test_rag_advanced.py \
   tests/test_platform.py tests/test_web_platform.py \
   tests/test_eval_smoke.py tests/test_perf_benchmark.py \
-  tests/test_security_scan.py
+  tests/test_security_scan.py tests/test_m13_integration.py
 ```
 
 These are offline: deterministic providers, in-memory retrieval, temporary
 databases. No live provider or cloud call is made.
+
+### M13 end-to-end demo and benchmark
+
+```bash
+# Seven real-graph scenarios with scripted LLM responses
+.venv/bin/python -c "from experiments.m13.scenarios import run_all; print(run_all()['passed'])"
+
+# Full offline benchmark: quality gate, six retrieval variants, demo, performance
+.venv/bin/python experiments/m13/benchmark.py --check \
+  --json-out reports/m13_integration_2026-12-13.json
+
+# CI-friendly gate without the performance section
+.venv/bin/python experiments/m13/benchmark.py --skip-perf --check
+```
+
+The committed report shows 7/7 scenarios, 0 duplicate or failed tools, 0 ACL
+leakage, 1 expected pre-consent block, and NEXUS recall@5 `0.7407` versus the
+dense baseline `0.5926`. The run is explicitly offline
+(`quality_evidence: false`): it exercises the real graph, HTTP/SSE adapter,
+tools, consent rules, retrieval authorization, evaluator/correction loop, and
+public projection, but uses scripted LLM responses and `fake-hash-v1`
+embeddings. See
+[docs/M13_INTEGRATION_BENCHMARK.md](docs/M13_INTEGRATION_BENCHMARK.md).
 
 ### M4 RAG and pgvector tests
 
@@ -661,7 +690,7 @@ TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test
   pytest -q tests/test_rag_pgvector.py
 ```
 
-Current results: `277 passed, 6 skipped` without `TEST_DATABASE_URL`; the
+Current results: `282 passed, 6 skipped` without `TEST_DATABASE_URL`; the
 PostgreSQL suite was not rerun for this work because this environment has no
 test database. The M4 offline ingestion produced 9 documents,
 96 chunks, 14,523 estimated tokens, and 0 errors with `fake-hash-v1`; the report

@@ -1,4 +1,4 @@
-# NEXUS Evaluation and Performance (M9–M10)
+# NEXUS Evaluation and Performance (M9–M13)
 
 - **Date:** 2026-12-13
 - **Status:** offline metrics and gates implemented; live traces and cloud
@@ -6,6 +6,7 @@
 - **Artifacts:**
   - `reports/m9_eval_2026-12-13.json`
   - `reports/m10_performance_2026-12-13.json`
+  - `reports/m13_integration_2026-12-13.json`
 
 All numbers below were produced locally with deterministic providers. They
 measure the harness, retrieval pipeline, caching, and evaluation code — not
@@ -117,6 +118,31 @@ Cost: deterministic provider costs `$0.00`; `CostTracker` remained within the
 Those require live credentials or GPU hardware and are recorded as blockers in
 `PROGRESS.md`.
 
+### M13 integrated offline result (2026-12-13)
+
+```bash
+.venv/bin/python experiments/m13/benchmark.py --check \
+  --json-out reports/m13_integration_2026-12-13.json
+```
+
+The M13 report aggregates the M9 evaluation gate, a six-variant retrieval
+comparison, the M10 performance harness, and seven end-to-end demo scenarios.
+The gate passed with 7/7 scenarios, 0 duplicate/failed tools, 0 ACL leakage,
+consent enforced, and restricted-document denial verified. Retrieval comparison
+on the shared provisional gold set:
+
+| Variant | Recall@5 | MRR | nDCG@5 | p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| `bm25_baseline` | 0.7778 | 0.5763 | 0.6039 | 0.582 |
+| `dense_baseline` | 0.5926 | 0.5237 | 0.5341 | 3.221 |
+| `nexus_agentic` | 0.7407 | 0.5639 | 0.5981 | 8.635 |
+
+NEXUS improves recall@5 by `+0.1481` over the dense baseline. BM25 remains
+strongest on this small keyword-heavy corpus. The run uses scripted LLM
+responses and `fake-hash-v1` embeddings, so the report sets
+`quality_evidence: false`; it is integration and safety evidence only. See
+`docs/M13_INTEGRATION_BENCHMARK.md`.
+
 ---
 
 ## 5. Release gate policy
@@ -146,6 +172,9 @@ after human review of `rag-gold-v1` and a larger answer set.
 
 # performance
 .venv/bin/python experiments/perf/benchmark.py --iterations 100
+
+# M13 integrated demo + benchmark gate
+.venv/bin/python experiments/m13/benchmark.py --check
 
 # framework parity (LangGraph baseline)
 .venv/bin/python experiments/frameworks/run_parity.py

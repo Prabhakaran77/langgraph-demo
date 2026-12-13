@@ -1,13 +1,13 @@
 # NEXUS Progress Dashboard
 
 - **Last updated:** 2026-12-13
-- **Current phase:** M5–M12 offline implementation complete; M13 evidence assembly
-- **Implementation status:** **M4 + advanced RAG + platform layer implemented and offline-validated** (M3 approved at G3; live E-04/E-05/E-06 blocked pending key rotation)
-- **Current milestone:** M13 integration evidence; G1/G2 deferred by owner; G0 key rotation unconfirmed
+- **Current phase:** M13 offline integration, demo, and benchmark complete; gate sign-offs pending
+- **Implementation status:** **M4 + advanced RAG + platform layer + M13 integration harness implemented and offline-validated** (M3 approved at G3; live E-04/E-05/E-06 blocked pending key rotation)
+- **Current milestone:** M13 offline evidence complete; GF/live demo pending credentials and owner review; G1/G2 deferred; G0 key rotation unconfirmed
 - **M4 design:** `docs/M4_RAG_DESIGN.md` (approved and implemented 2026-12-12)
 - **Platform design:** `docs/PLATFORM_MODULES.md` (implemented 2026-12-13)
 - **Branch:** `latest`
-- **Current tests:** `277 passed, 6 skipped` (offline; live/pgvector suites opt-in)
+- **Current tests:** `282 passed, 6 skipped` (offline; live/pgvector suites opt-in)
 - **Frontend checks:** `npm run lint`, `npm run build`, and Vitest `npm test`
 - **Repository cleanup commit:** `adfe2478` (pushed to `origin/latest`)
 - **M4 implementation commits:** `4402783e` (implementation), `05417945` (pgvector bootstrap fix), `45bdea8b` (G4 evidence package); all pushed to `origin/latest`
@@ -47,6 +47,7 @@
 | G4-P0-1 FAISS metadata | Complete; owner review pending | 59-doc in-place metadata migration; report, verified backup, journal, rollback/recovery rehearsal, 16 tests |
 | G4-P0-2 retrieval access | Complete; owner review pending | Fail-closed access contract, tenant/ACL filters, 401/403, session binding, policy tests |
 | G4-P0-3 public/internal payloads | Complete; owner review pending | `public_payloads.py` boundary, contract v1.4, SSE/final/history/error projection, React/vanilla allowlists, security tests |
+| M13 integration + demo | Complete (offline); GF pending | 7/7 scenarios, six-variant retrieval comparison, single gate, `reports/m13_integration_2026-12-13.json`; `quality_evidence: false` |
 
 ---
 
@@ -174,6 +175,33 @@ optional-framework parity tests, and the two pgvector tests that require
 P0-3. The optional PostgreSQL suite must be rerun by the owner when a test
 database is available.
 
+### M13 integration, demo, and benchmark (2026-12-13)
+
+```text
+Command: .venv/bin/python experiments/m13/benchmark.py --check \
+  --json-out reports/m13_integration_2026-12-13.json
+Gate: M13 GATE PASSED
+Scenarios: 7/7; tool calls 10; blocked 1 (expected); duplicate 0; failed 0
+Reliability: ACL leakage 0; consent enforced; restricted document denied;
+  unsafe verified responses 0; verification mismatches 0
+Retrieval (30-case provisional gold set, 96 chunks / 9 docs):
+  nexus_agentic recall@5 0.7407, MRR 0.5639, nDCG@5 0.5981, leakage 0
+  dense_baseline recall@5 0.5926; delta +0.1481
+  bm25_baseline recall@5 0.7778 (keyword-heavy corpus)
+Quality fixtures: faithfulness 0.8734, coverage 0.8333; release gate passed
+Performance harness: 0.98 prompt-cache hit ratio; 40 requests / 8 workers;
+  cost $0.00 of $0.05 budget
+Tests: 282 passed, 6 skipped; Ruff clean
+```
+
+The run is explicitly offline (`quality_evidence: false`,
+`live_provider_calls: false`). It exercises the real graph, HTTP/SSE adapter,
+tools, consent rules, retrieval authorization, evaluator/correction loop,
+SQLite schema, and public projection, but uses scripted LLM responses and
+`fake-hash-v1` embeddings. The retrieval comparison is internally fair but is
+not live-embedding quality evidence. See
+`docs/M13_INTEGRATION_BENCHMARK.md`.
+
 ### Repository state after cleanup
 
 - tracked files: 64 before the M0 documentation/code additions;
@@ -210,7 +238,7 @@ database is available.
 | M10 Performance | Implemented offline | G10 | Offline p50/p95, cache, throughput, cost report; GPU/vLLM blocked |
 | M11 Backend + cloud | Packaging/CI complete; cloud not deployed | G11 | Docker, Compose, CI, provider adapters, health/readiness; Cloud Run not run |
 | M12 Security + readiness | Implemented offline | G12 | Guardrails, DLP, approvals, audit, rate limiting, OWASP/NIST mapping; external review blocked |
-| M13 Integration + benchmark | In progress | GF | E2E offline benchmark + console; live demo pending credentials |
+| M13 Integration + benchmark | Complete (offline); GF pending | GF | 7/7 scenarios, six-variant retrieval comparison, performance/reliability gate; live demo pending credentials |
 | UI track U1–U3 | U1 complete (G3 approved) | — | Parallel to M3–M13; U2/U3 remain |
 
 ---
@@ -375,9 +403,20 @@ database is available.
   (`docs/SECURITY_GOVERNANCE.md`, `docs/DEPLOYMENT.md`) and platform/eval docs.
 - [x] Validated `277 passed, 6 skipped`; Ruff clean; React lint/Vitest/build
   clean; secret scan clean (170 tracked files).
+- [x] Added `experiments/m13/` with seven end-to-end scenarios through the real
+  graph and FastAPI/SSE adapter, a six-variant retrieval comparison on the shared
+  gold set, performance/reliability aggregation, and a single gate.
+- [x] Verified 7/7 scenarios, 0 duplicate/failed tools, 1 expected pre-consent
+  block, 0 ACL leakage, and 12 citations; NEXUS recall@5 0.7407 versus dense
+  baseline 0.5926 on the provisional offline gold set.
+- [x] Added `tests/test_m13_integration.py` and the CI M13 gate; full suite
+  `282 passed, 6 skipped`; Ruff clean.
+- [x] Recorded `reports/m13_integration_2026-12-13.json` and
+  `docs/M13_INTEGRATION_BENCHMARK.md` with explicit offline limitations.
 - [ ] Owner review of the expanded scope and gate sign-offs.
-- [ ] Live provider, pgvector, LangSmith, Cloud Run, and GPU benchmarks remain
-  blocked on credentials, infrastructure, or explicit deployment approval.
+- [ ] Live seven-scenario browser demo and credentialed benchmark remain
+  blocked on rotated keys, pgvector, LangSmith, Cloud Run, GPU, and owner
+  approval.
 
 ---
 
@@ -439,6 +478,23 @@ database is available.
   P0-1/P0-2/P0-3.**
 - [ ] Review the evidence package and sign G4. **M5–M13 work is recorded above;
   gate signatures remain an owner action.**
+
+### M13 closeout
+
+- [x] Implement the seven-scenario end-to-end harness against the real graph and
+  HTTP/SSE adapter.
+- [x] Add regression tests (`tests/test_m13_integration.py`) and a CI gate.
+- [x] Compare BM25, dense, hybrid, rewrite, agentic, and graph retrieval on the
+  same corpus, gold set, and access context.
+- [x] Aggregate quality, retrieval, performance, and reliability checks into one
+  gate and committed report.
+- [x] Document the offline scope, results, limitations, and interview
+  walkthrough in `docs/M13_INTEGRATION_BENCHMARK.md`.
+- [ ] Run the seven scenarios in a browser against the deployed stack with live
+  Gemini responses after key rotation.
+- [ ] Replace the provisional gold set and recall floor with owner-reviewed
+  labels and calibrated targets.
+- [ ] Review the final evidence package and sign GF.
 
 ### Remaining documentation polish
 
@@ -521,6 +577,8 @@ database is available.
 | `HANDS_ON.md` | Draft + M3/M4 run instructions | After each lab |
 | `EXPERIMENTS.md` | E-00–E-03 recorded; E-04–E-06 blocked; M4 offline validation noted | After live experiments |
 | `docs/M4_RAG_DESIGN.md` | Approved + implemented; G4 pending | After G4 review |
+| `docs/M13_INTEGRATION_BENCHMARK.md` | Complete for offline evidence; live demo pending | After credentialed run |
+| `reports/m13_integration_2026-12-13.json` | Offline gate passed; not quality evidence | Regenerate after live run |
 | `DEBUGGING.md` | Baseline | After every fixed bug |
 | `INTERVIEW_QUESTIONS.md` | Baseline | After each milestone |
 | `PROGRESS.md` | Living | Every session |
@@ -679,6 +737,31 @@ database is available.
 - **No live provider, pgvector, LangSmith, Cloud Run, or GPU call was made.**
   Remaining blockers are credentials, infrastructure, and owner approvals.
 
+### 2026-12-13 — M13 integration, demo, and benchmark (offline)
+
+- Added `experiments/m13/retrieval.py`: corpus loading, deterministic dense-hash
+  and BM25 baselines, hybrid/rewrite/agentic/graph variants, and the cached
+  scenario retriever. Every variant applies the real tenant/ACL contract.
+- Added `experiments/m13/scenarios.py`: seven scenarios that drive the real
+  compiled graph and FastAPI/SSE adapter, with scripted LLM responses, a fresh
+  SQLite database per scenario, and assertions on public payloads plus database
+  state.
+- Added `experiments/m13/benchmark.py`: M9 quality gate, retrieval comparison,
+  M10 performance aggregation, demo/reliability summary, final gate, CLI, and
+  JSON report.
+- Results: 7/7 scenarios; 10 tool calls, 1 expected pre-consent block, 0
+  duplicate/failed tools, 12 citations; no ACL leakage, consent bypass, or false
+  verified response. NEXUS recall@5 0.7407 vs dense 0.5926 (delta +0.1481);
+  BM25 0.7778 on the keyword-heavy provisional corpus. Gate passed.
+- Added `tests/test_m13_integration.py`; full suite `282 passed, 6 skipped`;
+  Ruff clean. Added the CI M13 gate (`--skip-perf --check`).
+- Recorded `reports/m13_integration_2026-12-13.json` and
+  `docs/M13_INTEGRATION_BENCHMARK.md`, explicitly marked
+  `quality_evidence: false`.
+- **No live Gemini, embedding, pgvector, LangSmith, Cloud Run, or GPU call was
+  made.** Live seven-scenario demo and credentialed quality runs remain blocked.
+  Owner gate sign-offs (G0–G2, G4–G12, GF) remain outstanding.
+
 ---
 
 ## 11. Approval
@@ -706,10 +789,13 @@ database is available.
 | G4 sign-off | **Pending evidence review** |
 | Full roadmap authorization | **Granted 2026-12-13 by the owner request** |
 | M5–M13 offline implementation | **Implemented 2026-12-13; gate signatures pending** |
+| M13 offline integration + benchmark | **Complete 2026-12-13; GF/live demo pending** |
 
 **Stop point:** M3 is approved at G3. M4 is implemented and offline-validated,
 and G4 remediation P0-1/P0-2/P0-3 are complete. On 2026-12-13 the owner
 authorized the full roadmap; M5–M13 capabilities were implemented additively and
-recorded above. G4 and later gate sign-offs, live E-04/E-05/E-06, LangSmith,
-Cloud Run deployment, GPU benchmarks, and owner key rotation remain outstanding.
+recorded above. M13 now has a passing offline integration/demo gate, but this is
+not live quality or deployment evidence. G4 and later gate sign-offs, live
+E-04/E-05/E-06, a browser seven-scenario demo, LangSmith, Cloud Run deployment,
+GPU benchmarks, and owner key rotation remain outstanding.
 No secret values are recorded here.

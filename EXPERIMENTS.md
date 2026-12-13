@@ -2,7 +2,7 @@
 
 - **Version:** 0.5
 - **Date:** 2026-12-13
-- **Status:** E-00–E-03 recorded; E-04–E-06 designed and blocked on key rotation; E-07–E-25 implementations and offline harnesses recorded (live/GPU comparisons blocked). Results are added only after a reproducible run
+- **Status:** E-00–E-03 recorded; E-04–E-06 designed and blocked on key rotation; E-07–E-25 implementations and offline harnesses recorded; M13 integrated offline benchmark recorded (live/GPU/cloud comparisons blocked). Results are added only after a reproducible run
 - **Rule:** every comparison uses the same dataset, model, hardware, and metrics unless the experiment explicitly studies one of those variables.
 
 ---
@@ -606,6 +606,27 @@ evidence**, not claims that one variant beats another.
 
 Artifacts: `reports/m9_eval_2026-12-13.json`,
 `reports/m10_performance_2026-12-13.json`.
+
+### M13 integrated offline benchmark (2026-12-13)
+
+- **Command:** `.venv/bin/python experiments/m13/benchmark.py --check
+  --json-out reports/m13_integration_2026-12-13.json`
+- **Environment:** deterministic scripted LLMs, `fake-hash-v1` embeddings,
+  temporary SQLite, real FastAPI/SSE adapter and compiled graph.
+- **Demo:** 7/7 scenarios; 10 tool calls; 1 expected pre-consent block; 0
+  duplicate/failed tools; 12 citations; 0 ACL leakage; consent and
+  restricted-document denial verified.
+- **Retrieval:** `nexus_agentic` recall@5 0.7407, MRR 0.5639, nDCG@5 0.5981,
+  leakage 0; `dense_baseline` recall@5 0.5926 (delta +0.1481);
+  `bm25_baseline` 0.7778 on the keyword-heavy provisional corpus.
+- **Quality fixtures:** faithfulness 0.8734, coverage 0.8333, 0 high
+  hallucination risk; release gate passed.
+- **Performance:** 0.98 prompt-cache hit ratio; 40 concurrent requests; $0.00 of
+  a $0.05 budget.
+- **Gate:** passed all nine checks.
+- **Limitations:** `quality_evidence: false`, no live provider, pgvector,
+  LangSmith, cloud, or GPU call. The gold labels remain provisional. See
+  `docs/M13_INTEGRATION_BENCHMARK.md`.
 
 ### What remains blocked
 

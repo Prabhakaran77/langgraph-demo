@@ -1,9 +1,9 @@
 # NEXUS Requirements Checklist
 
-- **Version:** 1.3 (M5–M13 offline platform implementation)
+- **Version:** 1.4 (M13 offline integration, demo, and benchmark)
 - **Date:** 2026-12-13
 - **Scope:** every requirement in the NEXUS specification, from governance through final benchmarking
-- **Implementation status:** **M4 + advanced RAG + platform layer implemented and offline-validated** (M3 approved at G3 on 2026-12-12); M5–M13 implemented additively; live providers, pgvector integration, LangSmith, Cloud Run deployment, GPU benchmarks, and owner key rotation remain blocked
+- **Implementation status:** **M4 + advanced RAG + platform layer + M13 integration harness implemented and offline-validated** (M3 approved at G3 on 2026-12-12); M5–M13 implemented additively; live providers, browser demo, pgvector integration, LangSmith, Cloud Run deployment, GPU benchmarks, and owner key rotation remain blocked
 - **Source of truth:** the original NEXUS brief plus verified repository evidence in `REPOSITORY_AUDIT.md`
 
 ## How to use this checklist
@@ -153,7 +153,7 @@ Every listed resource must be used for the relevant topics. Additional links are
 | [~] | USE-09 | Maintain conversation context. | Partial | M7 | Session + scoped memory; durable graph checkpointer missing |
 | [x] | USE-10 | Evaluate answer and retrieval quality. | Partial | M9 | Evaluation report + CI gate |
 | [~] | USE-11 | Trace and debug agent execution. | Partial | M9 | Structured traces locally; LangSmith blocked |
-| [~] | USE-12 | Demonstrate all use cases end-to-end in the UI. | Missing | M13 | Console + citations implemented; recorded seven-scenario demo pending |
+| [~] | USE-12 | Demonstrate all use cases end-to-end in the UI. | Missing | M13 | Console + citations implemented; 7/7 scenarios verified through the real graph/SSE adapter; live browser walkthrough pending |
 
 ---
 
@@ -426,14 +426,14 @@ is verified. `section` remains the legacy default `Knowledge base` with
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [x] | M13-01 | Integrate all approved capabilities into one coherent platform. | Missing | M13 | Integrated platform + console offline |
-| [~] | M13-02 | Run the full benchmark suite. | Missing | M13 | Offline benchmark only |
-| [~] | M13-03 | Compare NEXUS against baseline and alternatives. | Missing | M13 | Offline baseline only; live comparison blocked |
-| [~] | M13-04 | Complete the enterprise UI and demo. | Missing | M13 | Console/citations ready; live demo pending |
-| [~] | M13-05 | Verify all seven demo scenarios. | Missing | M13 | Automated demo tests; live seven-scenario run pending |
-| [x] | M13-06 | Produce final architecture, ops, and security documentation. | Partial | M13 | Architecture/ops/security docs complete |
-| [~] | M13-07 | Produce the interview-ready explanation. | Partial | M13 | Interview bank exists; walkthrough pending |
-| [~] | M13-08 | Pass GF final review. | Missing | GF | Owner sign-off pending |
+| [x] | M13-01 | Integrate all approved capabilities into one coherent platform. | Missing | M13 | Integrated platform + console + `experiments/m13/` harness |
+| [x] | M13-02 | Run the full benchmark suite. | Missing | M13 | `reports/m13_integration_2026-12-13.json`: quality, retrieval, performance, demo, reliability, gate |
+| [x] | M13-03 | Compare NEXUS against baseline and alternatives. | Missing | M13 | Six variants on one gold set; NEXUS recall@5 0.7407 vs dense 0.5926; offline only |
+| [~] | M13-04 | Complete the enterprise UI and demo. | Missing | M13 | Console/citations + automated scenarios ready; live browser demo pending |
+| [x] | M13-05 | Verify all seven demo scenarios. | Missing | M13 | 7/7 automated scenarios through real graph/SSE; live seven-scenario run remains DEMO-10 |
+| [x] | M13-06 | Produce final architecture, ops, and security documentation. | Partial | M13 | Architecture/ops/security docs complete; M13 evidence doc added |
+| [x] | M13-07 | Produce the interview-ready explanation. | Partial | M13 | `docs/M13_INTEGRATION_BENCHMARK.md` walkthrough + interview bank |
+| [~] | M13-08 | Pass GF final review. | Missing | GF | Offline evidence complete; live demo and owner sign-off pending |
 
 ---
 
@@ -530,7 +530,7 @@ is verified. `section` remains the legacy default `Knowledge base` with
 | [x] | EVA-09 | Tracing and execution monitoring | Partial | M9 | Structured turn logs + request/turn correlation |
 | [x] | EVA-10 | Debugging agent workflows | Partial | M9 | DEBUGGING.md runbooks + trace fields |
 | [x] | EVA-11 | Failure analysis | Partial | M9 | summarize_failures taxonomy + report |
-| [x] | EVA-12 | Regression testing | Existing | M9 | 277 passed, 6 skipped; CI |
+| [x] | EVA-12 | Regression testing | Existing | M9 | 282 passed, 6 skipped; CI including M13 gate |
 | [x] | EVA-13 | Performance benchmarking | Missing | M10 | M10 report; offline deterministic |
 | [~] | EVA-14 | Judge calibration | Partial | M9 | Cohen's kappa implemented; human labels pending |
 | [x] | EVA-15 | Cost and token tracking | Missing | M9 | UsageLedger + CostTracker + tests |
@@ -692,7 +692,7 @@ is verified. `section` remains the legacy default `Knowledge base` with
 | [~] | DEMO-07 | Human approval for sensitive actions. | Partial | M13 | Approval queue implemented; chat resume pending |
 | [x] | DEMO-08 | Error path and retry shown gracefully. | Existing | M13 | Error paths return user-safe messages |
 | [x] | DEMO-09 | Demo works on desktop and mobile. | Existing | M13 | Automated UI/API tests cover the flow |
-| [~] | DEMO-10 | Demo can run end-to-end without terminal commands. | Partial | M13 | Live credentialed walkthrough pending |
+| [~] | DEMO-10 | Demo can run end-to-end without terminal commands. | Partial | M13 | Seven scenarios run headlessly through HTTP/SSE; live browser walkthrough pending |
 
 ---
 
@@ -710,7 +710,7 @@ is verified. `section` remains the legacy default `Knowledge base` with
 | [x] | NFR-08 | Observability: traces, metrics, logs correlated by request/turn. | Partial | M9/M11 | Correlated request/turn telemetry + readiness |
 | [x] | NFR-09 | Cost: measure cost per successful task and set budgets. | Missing | M10/M11 | UsageLedger + CostTracker + budget |
 | [x] | NFR-10 | Maintainability: modular code, typed contracts, docs. | Partial | All | Typed modules + docs |
-| [x] | NFR-11 | Testability: deterministic tests for core logic. | Existing | All | 277 deterministic tests |
+| [x] | NFR-11 | Testability: deterministic tests for core logic. | Existing | All | 282 deterministic tests |
 | [x] | NFR-12 | Portability: provider and deployment abstraction. | Missing | M11 | Provider/deployment abstraction |
 | [x] | NFR-13 | Data integrity: transactions, idempotency, migrations. | Partial | M11/M12 | Transactions, idempotent approvals, migrations |
 | [x] | NFR-14 | Backward compatibility during migration. | Partial | All | Additive contract 1.4 + full regression |

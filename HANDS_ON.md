@@ -404,6 +404,26 @@ For each: record quality, latency, tokens, cost, and failure cases. Keep only te
 5. Record the stakeholder demo.
 6. Write the final architecture and interview walkthrough.
 
+**Status:** the offline integration harness is complete in `experiments/m13/`.
+It drives the real graph and FastAPI/SSE adapter through seven scenarios
+(`install_guidance`, `troubleshooting`, `ticket_creation`, `status_consent`,
+`provisioning`, `self_correction`, `safe_degradation`) with scripted LLM
+responses. The combined gate also compares six retrieval variants and aggregates
+performance/reliability checks.
+
+```bash
+.venv/bin/python experiments/m13/benchmark.py --check \
+  --json-out reports/m13_integration_2026-12-13.json
+.venv/bin/pytest -o addopts='' -q tests/test_m13_integration.py
+```
+
+**Done when:** all seven scenarios pass, safety invariants hold, the benchmark
+gate passes, and the result is documented. **Evidence:** 7/7 scenarios, 0
+duplicate/failed tools, 1 expected pre-consent block, 0 ACL leakage, and a
+passing gate; see `docs/M13_INTEGRATION_BENCHMARK.md`. The run is explicitly
+offline (`quality_evidence: false`). A live browser demo, credentialed quality
+run, accessibility pass, and stakeholder recording remain blocked/pending.
+
 ---
 
 ## 5. UI Labs
