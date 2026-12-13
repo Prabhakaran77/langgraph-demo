@@ -13,6 +13,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from .metrics import PROVIDER_COST, PROVIDER_REQUESTS, PROVIDER_TOKENS
 from .models import ModelSpec, ProviderResponse
 
 
@@ -342,12 +343,18 @@ class ProviderRegistry:
         temperature: float = 0.0,
     ) -> ProviderResponse:
         provider = self.provider_for(model)
-        response = provider.complete(
-            messages,
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
+        try:
+            response = provider.complete(
+                messages,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        except Exception:
+            PROVIDER_REQUESTS.inc(
+                {"provider": provider.name, "model": model, "outcome": "error"}
+            )
+            raise
         spec = self.model(model)
         response = ProviderResponse(
             text=response.text,
@@ -359,6 +366,11 @@ class ProviderRegistry:
             latency_ms=response.latency_ms,
             metadata=response.metadata,
         )
+        labels = {"provider": response.provider, "model": response.model}
+        PROVIDER_REQUESTS.inc({**labels, "outcome": "success"})
+        PROVIDER_TOKENS.inc({**labels, "kind": "input"}, response.input_tokens)
+        PROVIDER_TOKENS.inc({**labels, "kind": "output"}, response.output_tokens)
+        PROVIDER_COST.inc(labels, response.cost_usd)
         return response
 
     def public(self) -> List[Dict[str, Any]]:

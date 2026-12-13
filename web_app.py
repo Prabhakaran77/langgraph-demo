@@ -11,14 +11,25 @@ created by :mod:`tech_support_agent`; this module only adds an HTTP/SSE layer.
 
 from __future__ import annotations
 
+import atexit
 import os
 
 import tech_support_agent as support_agent
+from support_agent.platform.checkpoint import checkpoint_status, create_checkpointer
+from support_agent.platform.idempotency import get_operation_ledger
+from support_agent.platform.metrics import configure_telemetry
+from support_agent.platform.oidc import OIDCAuth, OIDCSettings
 from support_agent.platform.services import build_platform_services
 from support_agent.rag.access import AccessContextError
 from support_agent.rag.retrieval import FaissRetriever
 from support_agent.tracing import langsmith_status
 from support_agent.web import AgentRuntime, create_app
+
+# OIDC is opt-in through explicit environment configuration. Invalid settings
+# abort startup instead of silently running with a weaker auth mode.
+_oidc_settings = OIDCSettings.from_env()
+_oidc_auth = OIDCAuth(_oidc_settings) if _oidc_settings is not None else None
+_telemetry = configure_telemetry()
 
 try:
     local_access = support_agent.local_access_from_env()
@@ -34,20 +45,74 @@ platform = build_platform_services(
     tools=support_agent.tools,
     retriever=platform_retriever,
 )
+_supervisor_tool = platform.supervisor_tool()
+_extra_tools = [_supervisor_tool] if _supervisor_tool is not None else []
+
+# Durable execution is enabled by default. An operator can opt out only for a
+# local, explicitly ephemeral run; the production container never sets this.
+_durable = os.getenv("NEXUS_DURABLE_EXECUTION", "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+_checkpointer = create_checkpointer() if _durable else None
+_operation_ledger = get_operation_ledger() if _durable else None
+_hitl_enabled = _durable and os.getenv("NEXUS_HITL_ENABLED", "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+
+production_agent = support_agent.build_web_agent(
+    checkpointer=_checkpointer,
+    approval_manager=platform.approvals if _hitl_enabled else None,
+    operation_ledger=_operation_ledger,
+    hitl_enabled=_hitl_enabled,
+    extra_tools=_extra_tools,
+)
 
 runtime = AgentRuntime(
-    production_agent=support_agent.agent,
-    demo_agent_factory=support_agent.build_demo_agent,
+    production_agent=production_agent,
+    demo_agent_factory=(
+        lambda: support_agent.build_web_agent(
+            checkpointer=_checkpointer,
+            approval_manager=platform.approvals if _hitl_enabled else None,
+            operation_ledger=_operation_ledger,
+            hitl_enabled=_hitl_enabled,
+            demo_mode=True,
+            extra_tools=_extra_tools,
+        )
+    ),
     model_name=support_agent.GEMINI_MODEL,
     tracing_enabled=langsmith_status()["enabled"],
-    access_context=local_access,
+    access_context=None if _oidc_auth is not None else local_access,
     platform=platform,
+    checkpointer=_checkpointer,
+    checkpointed=_checkpointer is not None,
 )
 
 app = create_app(
     runtime,
     default_demo_mode=support_agent.demo_self_correction_requested(),
+    durable_sessions=_durable,
+    oidc_auth=_oidc_auth,
 )
+
+# The job worker is intentionally in-process for the single-instance
+# deployment. Claims are transactional, so a dedicated worker service can use
+# the same loop later. Operators can disable it with NEXUS_JOBS_WORKER=0 when
+# running workers separately.
+_jobs_worker_enabled = os.getenv("NEXUS_JOBS_WORKER", "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+if _jobs_worker_enabled and platform.jobs is not None:
+    platform.jobs.start_worker()
+    atexit.register(platform.jobs.stop_worker)
 
 
 def main() -> None:
@@ -56,6 +121,15 @@ def main() -> None:
     host = os.getenv("WEB_HOST", "127.0.0.1")
     port = int(os.getenv("WEB_PORT", "8000"))
     print(f"Acme VPN Support chat UI: http://{host}:{port}")
+    print(f"Durable execution: {checkpoint_status(_checkpointer)}")
+    print(
+        "OpenTelemetry: "
+        + (
+            f"enabled ({_telemetry.get('exporter')})"
+            if _telemetry.get("enabled")
+            else f"disabled ({_telemetry.get('reason')})"
+        )
+    )
     print("Press Ctrl+C to stop.")
     uvicorn.run(app, host=host, port=port, log_level="info")
 

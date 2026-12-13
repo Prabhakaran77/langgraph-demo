@@ -8,7 +8,9 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from support_agent.platform.services import build_platform_services
-from support_agent.rag.access import RetrievalAccess
+from support_agent.rag.access import DocumentAccess, RetrievalAccess
+from support_agent.rag.models import RetrievalHit
+from support_agent.rag.retrieval import InMemoryRetriever
 from support_agent.web import AgentRuntime, create_app
 
 EMPLOYEE = RetrievalAccess(
@@ -47,9 +49,71 @@ def test_catalog_exposes_public_capabilities_without_secrets(temp_db) -> None:
     assert body["contract_version"]
     assert body["tools"] == []
     assert body["mcp"]["endpoint"] == "/api/platform/mcp"
+    assert body["mcp"]["external"]["configured"] is False
     assert body["access"] == {"is_admin": False}
     assert all("api_key" not in model for model in body["models"])
     assert "prompt_injection_patterns" in body["guardrails"]
+
+
+def _hit() -> RetrievalHit:
+    return RetrievalHit(
+        chunk_id="c1",
+        document_id="doc-vpn",
+        title="VPN guide",
+        version="1.0",
+        content="Install the VPN client and approve the MFA prompt.",
+        document_access=DocumentAccess(tenant_id="demo", acl_tags=("employee",)),
+        page=1,
+        section="Install",
+        score=0.9,
+        metadata={},
+        backend="memory",
+    )
+
+
+def test_orchestrate_endpoint_runs_bounded_specialists(temp_db) -> None:
+    platform = build_platform_services(
+        retriever=InMemoryRetriever([_hit()]),
+        db_path=Path(temp_db),
+        discover_mcp=False,
+    )
+    runtime = AgentRuntime(
+        production_agent=_Graph(), model_name="Offline", platform=platform
+    )
+    client = TestClient(create_app(runtime, access_resolver=lambda request: EMPLOYEE))
+
+    response = client.post(
+        "/api/platform/orchestrate",
+        json={
+            "session_id": "s1",
+            "message": "How do I install the VPN?",
+            "specialists": ["triage", "account"],
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["agent"] == "knowledge"
+    assert body["verified"] is True
+    assert "triage" in body["delegated_to"]
+    assert len(body["delegated_to"]) <= 2
+    assert body["failures"] == []
+
+    explicit = client.post(
+        "/api/platform/orchestrate",
+        json={
+            "session_id": "s1",
+            "message": "How do I install the VPN?",
+            "agent": "knowledge",
+        },
+    )
+    assert explicit.status_code == 200
+    assert explicit.json()["agent"] == "knowledge"
+
+    missing = client.post(
+        "/api/platform/orchestrate",
+        json={"session_id": "s1", "message": "hello", "agent": "ghost"},
+    )
+    assert missing.status_code == 404
 
 
 def test_catalog_requires_authentication(temp_db, monkeypatch) -> None:

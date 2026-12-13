@@ -53,6 +53,11 @@ DEFAULT_EVALUATION_THRESHOLD = 80
 DEFAULT_MAX_CORRECTION_ATTEMPTS = 2
 DEFAULT_MAX_TOOL_ITERATIONS = 6
 
+# Sensitive tools that require a durable human approval when HITL is enabled.
+# Ticket creation is already guarded by the consent/business rules and remains
+# available without a separate administrator approval by default.
+DEFAULT_HITL_TOOLS = frozenset({"provision_vpn_user", "update_ticket"})
+
 # Verification states exposed in ``state["evaluation"]``. A response is only
 # ever marked ``verified`` when the LLM judge actually returned a decision.
 VERIFICATION_VERIFIED = "verified"
@@ -120,6 +125,65 @@ def _kb_artifact_error(artifact: Any, access: RetrievalAccess) -> str:
     if not isinstance(citations, list) or len(citations) > authorized_hits:
         return "The knowledge-base citations do not match the authorization evidence."
     return ""
+
+
+def _interpret_tool_run(
+    run: Any,
+    tool_name: str,
+    access: Optional[RetrievalAccess],
+    tool: Any,
+) -> tuple:
+    """Validate a tool run and return the graph's normalized fields."""
+
+    success = False
+    result = ""
+    error = ""
+    error_category = ""
+    citations: List[dict] = []
+    retrieval: Dict[str, Any] = {}
+    authorization: Dict[str, Any] = {}
+    artifact = run.artifact if isinstance(run.artifact, dict) else {}
+    citations = (
+        artifact.get("citations") if isinstance(artifact.get("citations"), list) else []
+    )
+    retrieval = (
+        artifact.get("retrieval") if isinstance(artifact.get("retrieval"), dict) else {}
+    )
+    if run.success:
+        result = run.value
+        success = True
+        if _is_authorized_kb_tool(tool):
+            evidence_error = _kb_artifact_error(artifact, access)
+            if evidence_error:
+                success = False
+                error = evidence_error
+                error_category = ErrorCategory.PERMISSION.value
+                citations = []
+                retrieval = {}
+                authorization = {}
+                LOGGER.error(
+                    "Tool %s result failed authorization verification", tool_name
+                )
+            else:
+                authorization = dict(artifact.get("authorization") or {})
+        if (
+            success
+            and tool_name == "create_support_ticket"
+            and not _ticket_ids_from_text(result)
+        ):
+            success = False
+            error = (
+                "create_support_ticket returned no ticket ID; the ticket was not "
+                "created."
+            )
+            error_category = ErrorCategory.VALIDATION.value
+            LOGGER.error(
+                "Tool %s returned no ticket ID; treating as failure", tool_name
+            )
+    else:
+        error = _safe_error(run.error)
+        error_category = run.category.value
+    return success, result, error, error_category, citations, retrieval, authorization
 
 
 def _bound_access(
@@ -556,6 +620,33 @@ def _operation_key(tool_name: str, args: dict, turn_id: int) -> str:
     return f"{turn_id}:{tool_name}:{identity}"
 
 
+def _config_string(config: Any, key: str) -> str:
+    if not isinstance(config, dict):
+        return ""
+    configurable = config.get("configurable") or {}
+    if isinstance(configurable, dict) and configurable.get(key):
+        return str(configurable.get(key))
+    metadata = config.get("metadata") or {}
+    if isinstance(metadata, dict) and metadata.get(key):
+        return str(metadata.get(key))
+    return ""
+
+
+def _durable_operation_key(
+    session_id: str, turn_id: int, tool_name: str, args: dict
+) -> str:
+    """Build a restart-safe key that is stable across graph invocations."""
+
+    from .platform.idempotency import operation_key
+
+    return operation_key(
+        session_id=session_id or "local",
+        turn_id=turn_id,
+        tool=tool_name,
+        args=args,
+    )
+
+
 def _ticket_exists_for_employee(state: dict, employee_name: str) -> bool:
     employee_key = _normalize_identity(employee_name)
     if employee_key in (state.get("active_tickets") or {}):
@@ -725,12 +816,27 @@ def build_agent(
     max_tool_iterations: int = DEFAULT_MAX_TOOL_ITERATIONS,
     persist_evaluations: bool = True,
     demo_mode: bool = False,
+    checkpointer: Any = None,
+    operation_ledger: Any = None,
+    hitl_enabled: bool = False,
+    hitl_tools: Optional[Sequence[str]] = None,
+    approval_manager: Any = None,
 ):
     """Compile the autonomous support agent.
 
     All LLM dependencies are injectable so tests can use scripted models and no
     real API calls. The returned graph is a standard LangGraph runnable.
+
+    ``checkpointer`` and ``operation_ledger`` add restart-safe state and
+    side-effect deduplication. ``hitl_enabled`` adds a graph-level interrupt
+    before sensitive tools; resuming requires an approved, argument-bound
+    :class:`~support_agent.platform.approvals.ApprovalManager` record.
     """
+
+    if hitl_enabled and approval_manager is None:
+        raise ValueError("hitl_enabled requires an approval_manager")
+    if hitl_enabled and checkpointer is None:
+        raise ValueError("hitl_enabled requires a durable checkpointer")
 
     tool_list = list(tools or [])
     tool_registry = {tool.name: tool for tool in tool_list}
@@ -1065,6 +1171,131 @@ def build_agent(
         }
 
     # ------------------------------------------------------------------
+    # Human-in-the-loop approval (graph-level interrupt/resume)
+    # ------------------------------------------------------------------
+    def approval_node(state: AgentState, config: RunnableConfig) -> dict:
+        if not hitl_enabled:
+            return {}
+        messages = state.get("messages") or []
+        last_message = _last_ai_message(messages)
+        if last_message is None or not getattr(last_message, "tool_calls", None):
+            return {}
+        access = _bound_access(state, config)
+        thread_id = _config_string(config, "thread_id") or "local"
+        session_id = _config_string(config, "session_id") or thread_id
+        turn_id = state.get("current_turn") or _human_turn_id(messages)
+        completed = state.get("completed_operations") or {}
+        known_decisions = dict(state.get("approval_decisions") or {})
+        sensitive = set(hitl_tools or DEFAULT_HITL_TOOLS)
+        pending: List[Dict[str, Any]] = []
+        for index, call in enumerate(last_message.tool_calls or []):
+            tool_name = call.get("name") or ""
+            if tool_name not in sensitive:
+                continue
+            args = call.get("args") or {}
+            if not isinstance(args, dict):
+                args = {"input": args}
+            call_id = call.get("id") or f"call_{turn_id}_{index}"
+            if call_id in known_decisions:
+                continue
+            if _operation_key(tool_name, args, turn_id) in completed:
+                continue
+            approval = approval_manager.request(
+                tool=tool_name,
+                args=args,
+                requester=access.principal_id if access else "authenticated-user",
+                reason=f"Human approval required for {tool_name}",
+                idempotency_key=f"graph:{thread_id}:{turn_id}:{call_id}",
+            )
+            pending.append(
+                {
+                    "call_id": call_id,
+                    "approval_id": approval.id,
+                    "tool": tool_name,
+                    "args": args,
+                    "status": approval.status,
+                }
+            )
+        if not pending:
+            return {}
+
+        from langgraph.types import interrupt
+
+        resume_value = interrupt(
+            {
+                "type": "approval_required",
+                "turn_id": turn_id,
+                "session_id": session_id,
+                "approvals": pending,
+            }
+        )
+        if isinstance(resume_value, dict):
+            raw_decisions = resume_value.get("decisions")
+            if not isinstance(raw_decisions, list):
+                raw_decisions = [resume_value]
+        elif isinstance(resume_value, list):
+            raw_decisions = resume_value
+        else:  # pragma: no cover - malformed resume payload
+            raw_decisions = [{"decision": str(resume_value or "")}]
+
+        by_approval = {
+            str(item.get("approval_id") or ""): item
+            for item in raw_decisions
+            if isinstance(item, dict)
+        }
+        by_call = {
+            str(item.get("call_id") or ""): item
+            for item in raw_decisions
+            if isinstance(item, dict) and item.get("call_id")
+        }
+        decisions: Dict[str, dict] = {}
+        for item in pending:
+            raw = by_call.get(item["call_id"]) or by_approval.get(item["approval_id"]) or {}
+            decision = str(raw.get("decision") or "").strip().lower()
+            reason = str(raw.get("reason") or "")[:500]
+            record = {
+                "approval_id": item["approval_id"],
+                "tool": item["tool"],
+                "args": item["args"],
+                "status": "rejected",
+                "reason": reason or "No approval decision was provided.",
+                "decided_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if decision in {"approve", "approved"}:
+                try:
+                    approval_manager.verify(
+                        item["approval_id"], tool=item["tool"], args=item["args"]
+                    )
+                    record["status"] = "approved"
+                    record["reason"] = reason or "Approved by an administrator."
+                except Exception as exc:
+                    record["reason"] = (
+                        "The approval record is not valid for this exact tool call: "
+                        f"{_safe_error(exc)}"
+                    )
+            elif decision in {"reject", "rejected", "deny", "denied"}:
+                try:
+                    current = approval_manager.get(item["approval_id"])
+                    if current.status == "pending":
+                        approval_manager.reject(
+                            item["approval_id"],
+                            decided_by=(
+                                access.principal_id if access else "authenticated-user"
+                            ),
+                            reason=reason or "Rejected during graph resume.",
+                        )
+                except Exception:
+                    pass
+                record["reason"] = reason or "Rejected by an administrator."
+            else:
+                record["reason"] = (
+                    "The resume payload must include an explicit approve or reject "
+                    "decision; the sensitive tool was not executed."
+                )
+            decisions[item["call_id"]] = record
+        return {"approval_decisions": decisions, "execution_status": "executing"}
+
+    # ------------------------------------------------------------------
     # Tool execution with policy enforcement and idempotency
     # ------------------------------------------------------------------
     def tools_node(state: AgentState, config: RunnableConfig) -> dict:
@@ -1075,6 +1306,13 @@ def build_agent(
 
         access = _bound_access(state, config)
         turn_id = state.get("current_turn") or _human_turn_id(messages)
+        session_id = (
+            _config_string(config, "session_id")
+            or _config_string(config, "thread_id")
+            or "local"
+        )
+        approval_decisions = dict(state.get("approval_decisions") or {})
+        sensitive_tools = set(hitl_tools or DEFAULT_HITL_TOOLS) if hitl_enabled else set()
         ledger = dict(state.get("completed_operations") or {})
         active_tickets = dict(state.get("active_tickets") or {})
         pending_action = state.get("pending_consent_action") or ""
@@ -1121,22 +1359,94 @@ def build_agent(
                 success = True
                 result = str(cached.get("result", ""))
             else:
-                policy_error = _guard_tool_call(
-                    tool_name,
-                    args,
-                    state,
-                    turn_id,
-                    attempted_tools_this_turn=attempted_tools_this_turn,
-                )
-                if policy_error:
-                    blocked = True
-                    error = policy_error
-                    error_category = ErrorCategory.PERMISSION.value
-                elif _is_authorized_kb_tool(tool) and access is None:
-                    blocked = True
-                    error = "Authenticated retrieval access is required."
-                    error_category = ErrorCategory.PERMISSION.value
-                else:
+                if tool_name in sensitive_tools:
+                    decision = approval_decisions.get(call_id) or {}
+                    approval_id = str(decision.get("approval_id") or "")
+                    if decision.get("status") != "approved":
+                        blocked = True
+                        error = (
+                            "Human approval is required before running "
+                            f"{tool_name}. {decision.get('reason') or ''}"
+                        ).strip()
+                        error_category = ErrorCategory.PERMISSION.value
+                    else:
+                        try:
+                            approval_manager.verify(
+                                approval_id, tool=tool_name, args=args
+                            )
+                        except Exception as exc:
+                            blocked = True
+                            error = (
+                                "The human approval does not authorize this exact "
+                                f"tool call: {_safe_error(exc)}"
+                            )
+                            error_category = ErrorCategory.PERMISSION.value
+
+                if not blocked:
+                    policy_error = _guard_tool_call(
+                        tool_name,
+                        args,
+                        state,
+                        turn_id,
+                        attempted_tools_this_turn=attempted_tools_this_turn,
+                    )
+                    if policy_error:
+                        blocked = True
+                        error = policy_error
+                        error_category = ErrorCategory.PERMISSION.value
+                    elif _is_authorized_kb_tool(tool) and access is None:
+                        blocked = True
+                        error = "Authenticated retrieval access is required."
+                        error_category = ErrorCategory.PERMISSION.value
+
+                durable_key = ""
+                durable_claimed = False
+                if (
+                    not blocked
+                    and operation_ledger is not None
+                    and tool_name in SIDE_EFFECT_TOOL_NAMES
+                ):
+                    durable_key = _durable_operation_key(
+                        session_id, turn_id, tool_name, args
+                    )
+                    try:
+                        prior, claimed = operation_ledger.begin(
+                            key=durable_key,
+                            session_id=session_id,
+                            turn_id=turn_id,
+                            tool=tool_name,
+                            args=args,
+                        )
+                    except Exception as exc:  # pragma: no cover - storage failure
+                        LOGGER.error(
+                            "Durable operation ledger unavailable; refusing to run "
+                            "a side effect: %s",
+                            _safe_error(exc),
+                        )
+                        blocked = True
+                        error = (
+                            "The durable operation ledger is unavailable, so the "
+                            "side effect was not executed."
+                        )
+                        error_category = ErrorCategory.INTERNAL.value
+                    else:
+                        if not claimed:
+                            if prior.status == "completed":
+                                duplicate = True
+                                success = True
+                                result = prior.result
+                            else:
+                                blocked = True
+                                error = (
+                                    "This operation is already recorded as "
+                                    f"'{prior.status}' for this session. It was not "
+                                    "executed again; manual review is required."
+                                )
+                                error_category = ErrorCategory.DUPLICATE.value
+                        else:
+                            durable_claimed = True
+
+                if not blocked and not duplicate:
                     run = execute_tool(
                         tool,
                         args,
@@ -1146,55 +1456,28 @@ def build_agent(
                     )
                     attempts = run.attempts
                     duration_ms = run.duration_ms
-                    artifact = run.artifact if isinstance(run.artifact, dict) else {}
-                    citations = (
-                        artifact.get("citations")
-                        if isinstance(artifact.get("citations"), list)
-                        else []
-                    )
-                    retrieval = (
-                        artifact.get("retrieval")
-                        if isinstance(artifact.get("retrieval"), dict)
-                        else {}
-                    )
-                    if run.success:
-                        result = run.value
-                        success = True
-                        if _is_authorized_kb_tool(tool):
-                            evidence_error = _kb_artifact_error(artifact, access)
-                            if evidence_error:
-                                success = False
-                                error = evidence_error
-                                error_category = ErrorCategory.PERMISSION.value
-                                citations = []
-                                retrieval = {}
-                                authorization = {}
-                                LOGGER.error(
-                                    "Tool %s result failed authorization verification",
-                                    tool_name,
-                                )
+                    (
+                        success,
+                        result,
+                        error,
+                        error_category,
+                        citations,
+                        retrieval,
+                        authorization,
+                    ) = _interpret_tool_run(run, tool_name, access, tool)
+                    if durable_claimed and operation_ledger is not None:
+                        try:
+                            if success:
+                                operation_ledger.complete(durable_key, result=result)
                             else:
-                                authorization = dict(
-                                    artifact.get("authorization") or {}
+                                operation_ledger.fail(
+                                    durable_key, error=error or "tool failed"
                                 )
-                        if (
-                            success
-                            and tool_name == "create_support_ticket"
-                            and not _ticket_ids_from_text(result)
-                        ):
-                            success = False
-                            error = (
-                                "create_support_ticket returned no ticket ID; the "
-                                "ticket was not created."
-                            )
-                            error_category = ErrorCategory.VALIDATION.value
+                        except Exception as exc:  # pragma: no cover - storage failure
                             LOGGER.error(
-                                "Tool %s returned no ticket ID; treating as failure",
-                                tool_name,
+                                "Durable operation ledger update failed: %s",
+                                _safe_error(exc),
                             )
-                    else:
-                        error = _safe_error(run.error)
-                        error_category = run.category.value
 
             if blocked or (not success and error):
                 result = f"BLOCKED: {error}" if blocked else f"ERROR: {error}"
@@ -1827,6 +2110,7 @@ def build_agent(
     builder = StateGraph(AgentState)
     builder.add_node("planner", planner_node)
     builder.add_node("executor", executor_node)
+    builder.add_node("approval", approval_node)
     builder.add_node("tools", tools_node)
     builder.add_node("evaluator", evaluator_node)
     builder.add_node("correction", correction_node)
@@ -1836,9 +2120,14 @@ def build_agent(
     builder.add_edge("planner", "executor")
     builder.add_conditional_edges(
         "executor",
-        lambda state: route_after_executor(state, max_tool_iterations),
-        {"tools": "tools", "evaluator": "evaluator"},
+        lambda state: (
+            "approval"
+            if route_after_executor(state, max_tool_iterations) == "tools"
+            else "evaluator"
+        ),
+        {"approval": "approval", "evaluator": "evaluator"},
     )
+    builder.add_edge("approval", "tools")
     builder.add_edge("tools", "executor")
     builder.add_conditional_edges(
         "evaluator",
@@ -1852,7 +2141,7 @@ def build_agent(
     )
     builder.add_edge("finalize", END)
 
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)
 
 
 # ---------------------------------------------------------------------------

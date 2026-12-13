@@ -61,6 +61,9 @@ class AgentState(TypedDict, total=False):
     active_tickets: Annotated[Dict[str, str], merge_dicts]
     correction_ticket_attempt_count: int
 
+    # Human-in-the-loop approval bindings (call id -> decision record)
+    approval_decisions: Annotated[Dict[str, dict], merge_dicts]
+
     # Diagnostics
     error: str
     retrieval_access_fingerprint: str
@@ -78,6 +81,7 @@ PERSISTENT_TURN_KEYS = (
     "current_turn",
     "tool_failures",
     "retrieval_access_fingerprint",
+    "approval_decisions",
 )
 
 

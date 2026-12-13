@@ -210,6 +210,7 @@ class AgentRun:
     delegated_to: Tuple[str, ...] = ()
     used_tools: Tuple[str, ...] = ()
     verified: bool = False
+    failures: Tuple[Dict[str, Any], ...] = ()
 
     def public(self) -> Dict[str, Any]:
         return {
@@ -220,4 +221,5 @@ class AgentRun:
             "delegated_to": list(self.delegated_to),
             "used_tools": list(self.used_tools),
             "verified": self.verified,
+            "failures": list(self.failures),
         }

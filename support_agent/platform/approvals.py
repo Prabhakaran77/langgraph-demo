@@ -142,6 +142,32 @@ class ApprovalManager:
                 ).fetchall()
         return [self._row(row) for row in rows]
 
+    def list_for_session(
+        self, session_id: str, *, status: Optional[str] = None, limit: int = 50
+    ) -> List[ApprovalRequest]:
+        """Return graph approvals for one durable chat thread.
+
+        Graph approvals use an idempotency key prefixed with the thread id, so
+        this query does not need an extra column or migration.
+        """
+
+        prefix = f"graph:{str(session_id)}:%"
+        limit = max(1, min(200, int(limit)))
+        with db_connection(self.db_path) as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM platform_approvals WHERE idempotency_key LIKE ? "
+                    "AND status = ? ORDER BY created_at ASC LIMIT ?",
+                    (prefix, str(status), limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM platform_approvals WHERE idempotency_key LIKE ? "
+                    "ORDER BY created_at ASC LIMIT ?",
+                    (prefix, limit),
+                ).fetchall()
+        return [self._row(row) for row in rows]
+
     def _decide(
         self,
         approval_id: str,

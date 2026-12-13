@@ -58,22 +58,36 @@ class SpecialistRouter:
             }
         )
 
-    def route(self, query: str, agents: Iterable[Agent]) -> str:
+    def candidates(self, query: str, agents: Iterable[Agent]) -> List[str]:
+        """Return available agents ranked by keyword relevance."""
+
         names = {agent.spec.name for agent in agents}
         lowered = str(query or "").casefold()
-        scores = {
-            name: sum(1 for keyword in keywords if keyword in lowered)
+        scores = [
+            (
+                name,
+                sum(1 for keyword in keywords if keyword in lowered),
+            )
             for name, keywords in self.rules.items()
             if name in names
-        }
-        if scores:
-            best = max(scores.items(), key=lambda item: item[1])
-            if best[1] > 0:
-                return best[0]
+        ]
+        ranked = [
+            name
+            for name, score in sorted(
+                scores, key=lambda item: (-item[1], item[0])
+            )
+            if score > 0
+        ]
         for fallback in ("knowledge", "triage"):
-            if fallback in names:
-                return fallback
-        return next(iter(names), "")
+            if fallback in names and fallback not in ranked:
+                ranked.append(fallback)
+        ranked.extend(sorted(names - set(ranked)))
+        return ranked
+
+    def route(self, query: str, agents: Iterable[Agent]) -> str:
+        agents = list(agents)
+        ranked = self.candidates(query, agents)
+        return ranked[0] if ranked else ""
 
 
 class MultiAgentOrchestrator:
@@ -83,16 +97,187 @@ class MultiAgentOrchestrator:
         *,
         router: Optional[SpecialistRouter] = None,
         max_delegations: int = 2,
+        audit: Any = None,
     ):
         self.agents: Dict[str, Agent] = {agent.spec.name: agent for agent in agents}
         self.router = router or SpecialistRouter()
         self.max_delegations = max(0, int(max_delegations))
+        self.audit = audit
 
     def public_agents(self) -> List[Dict[str, Any]]:
         return [agent.spec.public() for agent in self.agents.values()]
 
     def route(self, query: str) -> str:
         return self.router.route(query, self.agents.values())
+
+    def _audit_consultation(
+        self,
+        *,
+        context: AgentContext,
+        target: str,
+        consulted: Sequence[str],
+        failures: Sequence[Mapping[str, Any]],
+        outcome: str,
+    ) -> None:
+        if self.audit is None:
+            return
+        try:
+            self.audit.record(
+                actor=context.access.principal_id,
+                action="agent.consult",
+                resource=target or "unrouted",
+                outcome=outcome,
+                detail={
+                    "session_id": context.session_id,
+                    "consulted": list(consulted),
+                    "failure_count": len(failures),
+                    "failure_agents": [
+                        str(item.get("agent") or "") for item in failures
+                    ],
+                },
+            )
+        except Exception:  # pragma: no cover - audit must not break chat
+            pass
+
+    def consult(
+        self,
+        query: str,
+        *,
+        context: AgentContext,
+        specialists: Sequence[str] = (),
+        max_delegations: Optional[int] = None,
+        agent: str = "",
+    ) -> AgentRun:
+        """Run a bounded supervisor → specialist consultation.
+
+        The routed specialist always runs.  Additional specialists are only
+        consulted when explicitly named and within the delegation budget.
+        ``agent`` overrides routing with a known specialist name.
+        A specialist exception is captured as a failure and does not abort the
+        consultation, so a partial answer is still returned with evidence about
+        what failed.  Side effects remain behind the normal tool registry
+        permission/approval gate.
+        """
+
+        context.access = ensure_retrieval_access(context.access)
+        limit = self.max_delegations
+        if max_delegations is not None:
+            limit = max(0, min(limit, int(max_delegations)))
+        target = agent if agent in self.agents else self.route(query)
+        target = target or next(iter(self.agents), "")
+        if not target:
+            return AgentRun(
+                agent="",
+                query=query,
+                answer="No specialist agents are configured.",
+                verified=False,
+            )
+
+        ordered: List[str] = [target]
+        requested = [
+            str(name).strip()
+            for name in specialists
+            if str(name).strip() and str(name).strip() in self.agents
+        ]
+        for name in requested:
+            if name not in ordered and len(ordered) < 1 + limit:
+                ordered.append(name)
+
+        failures: List[Dict[str, Any]] = []
+        steps: List[Dict[str, Any]] = []
+        consulted: List[str] = []
+        used_tools: List[str] = []
+        primary_run: Optional[AgentRun] = None
+        last_success: Optional[AgentRun] = None
+        for name in ordered:
+            agent = self.agents.get(name)
+            if agent is None:
+                continue
+            try:
+                run = agent.handle(query, context)
+            except Exception as exc:
+                failures.append(
+                    {
+                        "agent": name,
+                        "error_type": type(exc).__name__,
+                        "message": str(exc)[:300],
+                    }
+                )
+                steps.append(
+                    {
+                        "step": "specialist",
+                        "agent": name,
+                        "ok": False,
+                        "error": f"{type(exc).__name__}: specialist failed",
+                    }
+                )
+                continue
+            consulted.append(name)
+            last_success = run
+            if name == target and primary_run is None:
+                primary_run = run
+            steps.extend(
+                {**step, "agent": name}
+                if isinstance(step, Mapping)
+                else {"step": "specialist", "agent": name, "detail": step}
+                for step in run.steps
+            )
+            used_tools.extend(run.used_tools)
+
+        final = primary_run or last_success
+        if final is None:
+            answer = (
+                "No specialist could complete the request. "
+                "Please try again or escalate to the IT team."
+            )
+            verified = False
+        else:
+            answer = final.answer
+            verified = final.verified and not failures
+            if failures:
+                answer = (
+                    f"{answer}\n\nSome specialist checks failed; the answer above "
+                    "is partial. A retry or human review may be required."
+                )
+        run = AgentRun(
+            agent=target,
+            query=query,
+            answer=answer,
+            steps=steps,
+            delegated_to=tuple(ordered[1:]),
+            used_tools=tuple(dict.fromkeys(used_tools)),
+            verified=verified,
+            failures=tuple(failures),
+        )
+        if context.memory is not None and context.session_id:
+            try:
+                context.memory.add(
+                    session_id=context.session_id,
+                    access=context.access,
+                    role="episode",
+                    content=f"Q: {query}\nA: {answer[:2000]}",
+                    metadata={
+                        "agent": target,
+                        "mode": "consultation",
+                        "consulted": consulted,
+                        "used_tools": list(run.used_tools),
+                        "failures": list(failures),
+                    },
+                )
+            except Exception:  # pragma: no cover - memory must not break chat
+                pass
+        self._audit_consultation(
+            context=context,
+            target=target,
+            consulted=consulted,
+            failures=failures,
+            outcome=(
+                "success"
+                if not failures
+                else ("partial" if final is not None else "failed")
+            ),
+        )
+        return run
 
     def run(
         self,
@@ -295,6 +480,7 @@ def build_default_orchestrator(
     tools: ToolRegistry,
     *,
     pipeline: Optional[AdvancedRagPipeline] = None,
+    audit: Any = None,
 ) -> MultiAgentOrchestrator:
     return MultiAgentOrchestrator(
         [
@@ -302,7 +488,8 @@ def build_default_orchestrator(
             account_agent(tools),
             ticket_agent(tools),
             triage_agent(),
-        ]
+        ],
+        audit=audit,
     )
 
 

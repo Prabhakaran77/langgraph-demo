@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from typing import Any, Sequence
 
 from dotenv import load_dotenv
 
@@ -53,6 +54,7 @@ __all__ = [
     "SYSTEM_PROMPT",
     "agent",
     "build_demo_agent",
+    "build_web_agent",
     "build_kb_tool",
     "check_vpn_user",
     "create_support_ticket",
@@ -207,15 +209,49 @@ def local_access_from_env(environ: dict[str, str] | None = None) -> RetrievalAcc
     )
 
 
-def build_demo_agent():
+def build_demo_agent(**overrides):
     """Build the demo graph that intentionally fails one evaluation first."""
 
-    return build_agent(
+    kwargs = dict(
         executor_llm=llm,
         planner_llm=llm,
         judge_llm=llm,
         tools=tools,
         demo_mode=True,
+    )
+    kwargs.update(overrides)
+    return build_agent(**kwargs)
+
+
+def build_web_agent(
+    *,
+    checkpointer=None,
+    approval_manager=None,
+    operation_ledger=None,
+    hitl_enabled: bool = False,
+    demo_mode: bool = False,
+    extra_tools: Sequence[Any] = (),
+):
+    """Build the durable graph used by the web runtime.
+
+    The CLI keeps the original stateless graph for backwards compatibility and
+    short-lived terminal sessions. The web runtime passes an explicit
+    checkpoint saver, durable operation ledger and approval manager so a
+    restarted process can resume interrupted workflows and cannot repeat a
+    sensitive side effect. ``extra_tools`` adds platform tools such as the
+    supervisor consultation without changing the CLI tool set.
+    """
+
+    return build_agent(
+        executor_llm=llm,
+        planner_llm=llm,
+        judge_llm=llm,
+        tools=[*tools, *extra_tools],
+        checkpointer=checkpointer,
+        approval_manager=approval_manager,
+        operation_ledger=operation_ledger,
+        hitl_enabled=hitl_enabled,
+        demo_mode=demo_mode,
     )
 
 

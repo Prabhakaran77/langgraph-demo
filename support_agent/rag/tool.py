@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Literal, Tuple
+import os
+from pathlib import Path
+from typing import Any, Dict, Literal, Optional, Sequence, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
@@ -91,6 +93,16 @@ class KnowledgeBaseTool(BaseTool):
                 "primary_error_category": result.primary_error_category,
             }
         )
+        iterations = getattr(result, "iterations", None)
+        if iterations is not None:
+            retrieval["iterative"] = {
+                "enabled": True,
+                "stopping_reason": str(getattr(result, "stopping_reason", "")),
+                "iterations": list(iterations),
+                "assessments": list(getattr(result, "assessments", ()) or ()),
+                "queries": list(getattr(result, "queries", ()) or ()),
+                "sources": list(getattr(result, "sources", ()) or ()),
+            }
         content = format_context(result.hits)
         return content, {
             "query": query,
@@ -130,6 +142,50 @@ def build_kb_tool(
     )
 
 
+def _env_flag(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def build_iterative_kb_tool(
+    base_retriever: Any,
+    *,
+    k: int = 4,
+    include_ticket_history: bool = True,
+    max_rounds: int = 3,
+    okf_bundle: Optional[str | Path] = None,
+    extra_sources: Sequence[Any] = (),
+) -> KnowledgeBaseTool:
+    """Wrap one or more authorized sources in the iterative RAG loop.
+
+    Ticket history is an authorized second source: its own employee/admin
+    scoping is applied before the iterative pipeline re-authorizes every hit.
+    An optional OKF bundle is loaded as another source; a configured but
+    unreadable bundle is a startup error, never a silent fallback.
+    """
+
+    from .iterative import (
+        IterativeRagConfig,
+        IterativeRagPipeline,
+        TicketHistoryRetriever,
+    )
+    from .okf import OKFRetriever
+
+    sources: list[Any] = [_wrap_retriever(base_retriever)]
+    if include_ticket_history:
+        sources.append(TicketHistoryRetriever())
+    if okf_bundle:
+        sources.append(OKFRetriever(okf_bundle))
+    sources.extend(extra_sources)
+    pipeline = IterativeRagPipeline(
+        sources,
+        config=IterativeRagConfig(max_rounds=max(1, int(max_rounds))),
+    )
+    return build_kb_tool(pipeline, k=k)
+
+
 def build_runtime_kb_tool(
     faiss_vectorstore: Any,
     *,
@@ -140,16 +196,32 @@ def build_runtime_kb_tool(
     Configuration/startup failures are never converted into a silent FAISS
     fallback.  A fallback adapter is only used when the settings explicitly
     enable it and both backends were constructed successfully.
+
+    ``NEXUS_ITERATIVE_RAG=1`` wraps the selected backend in the bounded
+    retrieve → assess → refine loop and adds authorized ticket history.
+    ``NEXUS_OKF_BUNDLE=<dir>`` adds a validated OKF v0.3 bundle as an
+    additional source and enables the iterative loop automatically.
     """
 
     if settings is None:
         settings = RagSettings.from_env()
 
     if settings.retrieval_backend == "faiss":
-        return build_kb_tool(
-            FaissRetriever(vectorstore=faiss_vectorstore),
-            k=settings.k,
+        base_retriever: Any = FaissRetriever(vectorstore=faiss_vectorstore)
+    else:
+        base_retriever = build_retriever(
+            settings, faiss_vectorstore=faiss_vectorstore
         )
 
-    retriever = build_retriever(settings, faiss_vectorstore=faiss_vectorstore)
-    return build_kb_tool(retriever, k=settings.k)
+    okf_bundle = (os.getenv("NEXUS_OKF_BUNDLE") or "").strip()
+    if _env_flag("NEXUS_ITERATIVE_RAG") or okf_bundle:
+        return build_iterative_kb_tool(
+            base_retriever,
+            k=settings.k,
+            include_ticket_history=_env_flag(
+                "NEXUS_TICKET_HISTORY_RAG", default=True
+            ),
+            max_rounds=int(os.getenv("NEXUS_ITERATIVE_RAG_ROUNDS") or 3),
+            okf_bundle=okf_bundle or None,
+        )
+    return build_kb_tool(base_retriever, k=settings.k)

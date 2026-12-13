@@ -1,0 +1,44 @@
+okf_version: '0.3'
+bundle: reports/rag/okf_e13/bundle
+concept_count: 9
+document_count: 9
+bundle_bytes: 73285
+generated_at: '2026-12-13T12:14:14+00:00'
+concepts:
+- concept_id: concepts/doc-vpn-user-guide
+  document_id: doc-vpn-user-guide
+  path: reports/rag/okf_e13/bundle/concepts/doc-vpn-user-guide.md
+  bytes: 40927
+- concept_id: concepts/doc-vpn-windows
+  document_id: doc-vpn-windows
+  path: reports/rag/okf_e13/bundle/concepts/doc-vpn-windows.md
+  bytes: 4882
+- concept_id: concepts/doc-vpn-macos
+  document_id: doc-vpn-macos
+  path: reports/rag/okf_e13/bundle/concepts/doc-vpn-macos.md
+  bytes: 3393
+- concept_id: concepts/doc-vpn-linux
+  document_id: doc-vpn-linux
+  path: reports/rag/okf_e13/bundle/concepts/doc-vpn-linux.md
+  bytes: 3544
+- concept_id: concepts/doc-vpn-faq
+  document_id: doc-vpn-faq
+  path: reports/rag/okf_e13/bundle/concepts/doc-vpn-faq.md
+  bytes: 5196
+- concept_id: concepts/doc-vpn-faq-html
+  document_id: doc-vpn-faq-html
+  path: reports/rag/okf_e13/bundle/concepts/doc-vpn-faq-html.md
+  bytes: 2280
+- concept_id: concepts/doc-vpn-access-policy
+  document_id: doc-vpn-access-policy
+  path: reports/rag/okf_e13/bundle/concepts/doc-vpn-access-policy.md
+  bytes: 3891
+- concept_id: concepts/doc-vpn-resolution-notes
+  document_id: doc-vpn-resolution-notes
+  path: reports/rag/okf_e13/bundle/concepts/doc-vpn-resolution-notes.md
+  bytes: 3848
+- concept_id: concepts/doc-vpn-admin-runbook
+  document_id: doc-vpn-admin-runbook
+  path: reports/rag/okf_e13/bundle/concepts/doc-vpn-admin-runbook.md
+  bytes: 3375
+index: index.md

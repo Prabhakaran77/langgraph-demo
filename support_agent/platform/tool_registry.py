@@ -10,6 +10,7 @@ from ..rag.access import RetrievalAccess, ensure_retrieval_access
 from .approvals import ApprovalError, ApprovalManager
 from .audit import AuditLog
 from .guardrails import GuardrailPipeline
+from .metrics import TOOL_CALLS
 from .models import ToolResult, ToolSpec
 
 READ_RISK = {"read"}
@@ -153,11 +154,13 @@ class ToolRegistry:
         try:
             spec = self.get(name)
         except ToolNotFound:
+            TOOL_CALLS.inc({"tool": str(name)[:80], "outcome": "unknown"})
             self._audit(actor=actor, tool=name, outcome="denied", detail={"reason": "unknown_tool"})
             return ToolResult(tool=name, ok=False, error="unknown tool")
 
         required = set(spec.required_tags)
         if required and not required.intersection(access.acl_tags):
+            TOOL_CALLS.inc({"tool": str(name)[:80], "outcome": "denied"})
             audit_id = self._audit(
                 actor=actor,
                 tool=name,
@@ -173,6 +176,7 @@ class ToolRegistry:
 
         guard = self.guardrails.inspect(" ".join(str(value) for value in args.values()))
         if not guard.allowed:
+            TOOL_CALLS.inc({"tool": str(name)[:80], "outcome": "blocked"})
             audit_id = self._audit(
                 actor=actor,
                 tool=name,
@@ -190,6 +194,9 @@ class ToolRegistry:
         if spec.requires_approval:
             if not approval_id:
                 if self.approvals is None:
+                    TOOL_CALLS.inc(
+                        {"tool": str(name)[:80], "outcome": "approval_required"}
+                    )
                     return ToolResult(tool=name, ok=False, error="approval required")
                 request = self.approvals.request(
                     tool=name,
@@ -203,6 +210,9 @@ class ToolRegistry:
                     outcome="pending_approval",
                     detail={"approval_id": request.id},
                 )
+                TOOL_CALLS.inc(
+                    {"tool": str(name)[:80], "outcome": "approval_required"}
+                )
                 return ToolResult(
                     tool=name,
                     ok=False,
@@ -211,10 +221,16 @@ class ToolRegistry:
                     audit_id=audit_id,
                 )
             if self.approvals is None:
+                TOOL_CALLS.inc(
+                    {"tool": str(name)[:80], "outcome": "approval_required"}
+                )
                 return ToolResult(tool=name, ok=False, error="approval required")
             try:
                 approval = self.approvals.verify(approval_id, tool=name, args=args)
             except ApprovalError as exc:
+                TOOL_CALLS.inc(
+                    {"tool": str(name)[:80], "outcome": "approval_denied"}
+                )
                 audit_id = self._audit(
                     actor=actor,
                     tool=name,
@@ -232,6 +248,7 @@ class ToolRegistry:
         try:
             output = _call_handler(spec.handler, args, access)
         except Exception as exc:
+            TOOL_CALLS.inc({"tool": str(name)[:80], "outcome": "error"})
             audit_id = self._audit(
                 actor=actor,
                 tool=name,
@@ -251,6 +268,7 @@ class ToolRegistry:
             outcome="success",
             detail={"approval_id": approval.id if approval else "", "risk": spec.risk},
         )
+        TOOL_CALLS.inc({"tool": str(name)[:80], "outcome": "success"})
         return ToolResult(
             tool=name,
             ok=True,

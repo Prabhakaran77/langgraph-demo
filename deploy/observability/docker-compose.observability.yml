@@ -1,0 +1,46 @@
+# Local Prometheus + Grafana stack for the NEXUS metrics endpoint.
+#
+# Usage:
+#   docker compose -f deploy/observability/docker-compose.observability.yml up -d
+#   open http://localhost:9090  (Prometheus)
+#   open http://localhost:3000  (Grafana, anonymous viewer enabled)
+#
+# This profile is for local/staging verification. Production should use the
+# managed observability service of the target platform and secret-managed
+# credentials. Nothing here contacts an external service until the app emits
+# metrics and Prometheus scrapes it.
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: nexus-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    container_name: nexus-grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me}
+    volumes:
+      - ./grafana-dashboard.json:/var/lib/grafana/dashboards/nexus.json:ro
+      - ./grafana-provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  prometheus-data:
+  grafana-data:

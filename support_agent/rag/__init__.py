@@ -28,6 +28,15 @@ from .embeddings import (
     LiveProviderBlocked,
     build_embedding_provider,
 )
+from .iterative import (
+    IterativeRagConfig,
+    IterativeRagPipeline,
+    IterativeRetrievalResult,
+    RetrievalAssessment,
+    TicketHistoryRetriever,
+    assess_retrieval,
+    refine_query,
+)
 from .manifest import Manifest, ManifestError, load_manifest, manifest_summary
 from .models import (
     Chunk,
@@ -38,6 +47,19 @@ from .models import (
     RetrievalResult,
     TextBlock,
 )
+from .okf import (
+    OKF_VERSION,
+    OKFBundle,
+    OKFConcept,
+    OKFError,
+    OKFRetriever,
+    OKFValidation,
+    bundle_checksum,
+    export_documents,
+    export_manifest,
+    load_bundle,
+    validate_bundle,
+)
 from .retrieval import (
     FaissRetriever,
     FallbackRetriever,
@@ -46,7 +68,12 @@ from .retrieval import (
     build_retriever,
 )
 from .settings import ConfigurationError, RagSettings
-from .tool import KnowledgeBaseTool, build_kb_tool, build_runtime_kb_tool
+from .tool import (
+    KnowledgeBaseTool,
+    build_iterative_kb_tool,
+    build_kb_tool,
+    build_runtime_kb_tool,
+)
 
 __all__ = [
     "AccessContextError",
@@ -61,15 +88,25 @@ __all__ = [
     "FaissRetriever",
     "FallbackRetriever",
     "InMemoryRetriever",
+    "IterativeRagConfig",
+    "IterativeRagPipeline",
+    "IterativeRetrievalResult",
     "KnowledgeBaseTool",
     "LiveProviderBlocked",
     "LoadedDocument",
     "Manifest",
     "ManifestError",
+    "OKF_VERSION",
+    "OKFBundle",
+    "OKFConcept",
+    "OKFError",
+    "OKFRetriever",
+    "OKFValidation",
     "PgVectorRetriever",
     "RETRIEVAL_POLICY_VERSION",
     "RagSettings",
     "RetrievalAccess",
+    "RetrievalAssessment",
     "RetrievalAuthorizationError",
     "RetrievalConfigurationError",
     "RetrievalError",
@@ -83,17 +120,26 @@ __all__ = [
     "RetrievalTransientError",
     "RetrievalValidationError",
     "TextBlock",
+    "TicketHistoryRetriever",
+    "assess_retrieval",
     "authorize_document",
     "build_citations",
     "build_embedding_provider",
+    "build_iterative_kb_tool",
     "build_kb_tool",
     "build_retriever",
     "build_runtime_kb_tool",
+    "bundle_checksum",
     "citation_key",
     "ensure_retrieval_access",
+    "export_documents",
+    "export_manifest",
     "format_context",
+    "load_bundle",
     "load_manifest",
     "manifest_summary",
+    "refine_query",
     "require_access",
+    "validate_bundle",
     "with_access",
 ]
