@@ -5,6 +5,9 @@ import {
   emptyAssistant,
   mergeCitations,
   normalizeAssistant,
+  normalizeCorrection,
+  normalizeEvaluation,
+  normalizePlan,
   normalizeTimeline,
   normalizeTool,
 } from '../api/normalize'
@@ -369,7 +372,9 @@ export function useChat(): ChatController {
                 const data = event.data
                 patchAssistant(messageId, (assistant) => ({
                   ...assistant,
-                  plan: data.plan || assistant.plan,
+                  plan: data.plan
+                    ? normalizePlan(data.plan)
+                    : assistant.plan,
                   timeline: Array.isArray(data.timeline)
                     ? normalizeTimeline(data.timeline)
                     : assistant.timeline,
@@ -410,7 +415,10 @@ export function useChat(): ChatController {
                 patchAssistant(messageId, (assistant) => ({
                   ...assistant,
                   evaluations: data.evaluation
-                    ? [...assistant.evaluations, data.evaluation]
+                    ? [
+                        ...assistant.evaluations,
+                        normalizeEvaluation(data.evaluation),
+                      ]
                     : assistant.evaluations,
                   timeline: Array.isArray(data.timeline)
                     ? normalizeTimeline(data.timeline)
@@ -424,7 +432,10 @@ export function useChat(): ChatController {
                 patchAssistant(messageId, (assistant) => ({
                   ...assistant,
                   corrections: data.correction
-                    ? [...assistant.corrections, data.correction]
+                    ? [
+                        ...assistant.corrections,
+                        normalizeCorrection(data.correction),
+                      ]
                     : assistant.corrections,
                   correction_attempts: data.correction
                     ? assistant.correction_attempts + 1

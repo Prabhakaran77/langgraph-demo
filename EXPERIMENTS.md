@@ -1,8 +1,8 @@
 # NEXUS Experiments Register
 
-- **Version:** 0.4
-- **Date:** 2026-12-12
-- **Status:** E-00 baseline, E-01 prompting, E-02 framework parity, and E-03 partial UI/stream parity recorded; E-04–E-06 are designed for M4 but not run. Results are added only after a reproducible run
+- **Version:** 0.5
+- **Date:** 2026-12-13
+- **Status:** E-00–E-03 recorded; E-04–E-06 designed and blocked on key rotation; E-07–E-25 implementations and offline harnesses recorded (live/GPU comparisons blocked). Results are added only after a reproducible run
 - **Rule:** every comparison uses the same dataset, model, hardware, and metrics unless the experiment explicitly studies one of those variables.
 
 ---
@@ -108,25 +108,25 @@
 | E-04 | M4 | What is retrieval quality on the VPN corpus? | FAISS, pgvector exact, HNSW, IVFFlat | Designed (not run) |
 | E-05 | M4 | Which chunking strategy is best? | fixed, recursive, heading-aware, sentence-window, semantic (optional) | Designed (not run) |
 | E-06 | M4 | Which embedding dimension is best? | Gemini 768, 1536, optional 3072 halfvec | Designed (not run) |
-| E-07 | M5 | Does hybrid search beat dense? | dense, BM25, hybrid, RRF | Planned |
-| E-08 | M5 | Does reranking earn its latency? | none, cross-encoder, LLM | Planned |
-| E-09 | M5 | Do rewriting/decomposition improve recall? | original, rewrite, decompose | Planned |
-| E-10 | M5 | Does sentence-window improve answers? | chunk vs window | Planned |
-| E-11 | M5 | Does auto-merging improve context? | chunk vs auto-merge | Planned |
-| E-12 | M5 | Does compression preserve quality? | none vs compress | Planned |
-| E-13 | M5 | Does OKF packaging help? | traditional vs OKF | Planned |
-| E-14 | M5 | When is CAG worth it? | RAG vs cache | Planned |
-| E-15 | M5 | Do GraphRAG/KAG help VPN questions? | vector vs graph | Planned |
-| E-16 | M6 | Does agentic RAG beat single-shot? | single, agentic, GraphRAG | Planned |
-| E-17 | M7 | MCP vs direct tool binding? | direct vs MCP | Planned |
-| E-18 | M8 | Does multi-agent help? | single, supervisor, graph | Planned |
-| E-19 | M9 | Can we detect hallucinations reliably? | judge, NLI, rules | Planned |
-| E-20 | M10 | What does prompt/KV caching save? | cache off/on | Planned |
-| E-21 | M10 | What does quantization cost in quality? | FP16 vs quantized | Planned |
-| E-22 | M10 | What throughput does vLLM provide? | managed vs vLLM | Planned |
-| E-23 | M10 | Where does latency/throughput break? | concurrency levels | Planned |
-| E-24 | M10 | Which model is best per task? | model matrix | Planned |
-| E-25 | M11 | Can we swap providers safely? | Gemini/Bedrock/Azure/Vertex | Planned |
+| E-07 | M5 | Does hybrid search beat dense? | dense, BM25, hybrid, RRF | Complete offline (technique + harness; live quality comparison blocked) |
+| E-08 | M5 | Does reranking earn its latency? | none, cross-encoder, LLM | Complete offline (technique + harness; live quality comparison blocked) |
+| E-09 | M5 | Do rewriting/decomposition improve recall? | original, rewrite, decompose | Complete offline (rewrite/decompose tests; live comparison blocked) |
+| E-10 | M5 | Does sentence-window improve answers? | chunk vs window | Complete offline (window tests; live comparison blocked) |
+| E-11 | M5 | Does auto-merging improve context? | chunk vs auto-merge | Complete offline (merge tests; live comparison blocked) |
+| E-12 | M5 | Does compression preserve quality? | none vs compress | Complete offline (compression tests; live comparison blocked) |
+| E-13 | M5 | Does OKF packaging help? | traditional vs OKF | Designed (not run) |
+| E-14 | M5 | When is CAG worth it? | RAG vs cache | Complete offline (0.99 cache hit ratio) |
+| E-15 | M5 | Do GraphRAG/KAG help VPN questions? | vector vs graph | Complete offline (impl + tests; live comparison blocked) |
+| E-16 | M6 | Does agentic RAG beat single-shot? | single, agentic, GraphRAG | Complete offline (router + tests; live comparison blocked) |
+| E-17 | M7 | MCP vs direct tool binding? | direct vs MCP | Complete offline (MCP server/client + tests; latency comparison blocked) |
+| E-18 | M8 | Does multi-agent help? | single, supervisor, graph | Complete offline (orchestrator + tests; quality comparison blocked) |
+| E-19 | M9 | Can we detect hallucinations reliably? | judge, NLI, rules | Complete offline (heuristic + fixtures; human calibration blocked) |
+| E-20 | M10 | What does prompt/KV caching save? | cache off/on | Complete offline (prompt-cache proxy) |
+| E-21 | M10 | What does quantization cost in quality? | FP16 vs quantized | Blocked (GPU/model) |
+| E-22 | M10 | What throughput does vLLM provide? | managed vs vLLM | Blocked (GPU) |
+| E-23 | M10 | Where does latency/throughput break? | concurrency levels | Complete offline harness; production load test blocked |
+| E-24 | M10 | Which model is best per task? | model matrix | Model matrix recorded; live quality comparison blocked |
+| E-25 | M11 | Can we swap providers safely? | Gemini/Bedrock/Azure/Vertex | Contract-tested offline; live calls blocked |
 
 ---
 
@@ -576,6 +576,44 @@ E-06 result and must not be cited as retrieval-quality evidence.
 default and keep E-04/E-05/E-06 blocked until keys are rotated. The fake-hash
 rankings are meaningless for quality and are excluded from any model/default
 decision.
+
+---
+
+## 7A. E-07–E-25 offline implementation results (2026-12-13)
+
+The techniques below are implemented and tested offline. Unless stated, no live
+model-quality comparison was run, so these entries are **implementation
+evidence**, not claims that one variant beats another.
+
+| Experiment | Artifact | Offline evidence |
+| --- | --- | --- |
+| E-07 hybrid search | `support_agent/rag/advanced.py` (`BM25Index`, `HybridRetriever`) | `tests/test_rag_advanced.py`; M10 retrieval p50 0.002 ms / p95 0.003 ms |
+| E-08 reranking | `rerank_hits` | rerank tests; deterministic lexical proxy |
+| E-09 query transformation | `rewrite_query`, `decompose_query` | rewrite/decompose tests |
+| E-10 sentence-window | `sentence_window` | window boundary tests |
+| E-11 auto-merge | `auto_merge` | adjacency/merge tests |
+| E-12 compression | `compress_hits` | budget/retention tests |
+| E-14 CAG | `ContextCache` | 96/100 retrieval cache hits; prompt-cache proxy 0.99 hit ratio |
+| E-15 GraphRAG/KAG | `KnowledgeGraph` | entity-expansion tests |
+| E-16 agentic RAG | `AgenticRagRouter` | plan-selection tests |
+| E-17 MCP | `MCPServer`, `MCPClient` | initialize/list/call, unknown-tool `-32601`, web binding tests |
+| E-18 multi-agent | `MultiAgentOrchestrator` | routing, bounded delegation, memory writeback tests |
+| E-19 hallucination detection | `answer_faithfulness`, `hallucination_risk` | 5 offline answer fixtures, 0 high risk |
+| E-20 prompt/KV caching | `experiments/perf/benchmark.py` | 1 miss + 99 hits over 100 iterations |
+| E-23 load harness | threaded provider benchmark | 40 requests, 8 workers, ~52.9k req/s harness throughput |
+| E-24 model selection | `ProviderRegistry.public()` | model/cost matrix; no live quality run |
+| E-25 provider swap | Gemini/Bedrock/Azure/Vertex adapters | contract tests with injected transports; no live call |
+
+Artifacts: `reports/m9_eval_2026-12-13.json`,
+`reports/m10_performance_2026-12-13.json`.
+
+### What remains blocked
+
+- E-04/E-05/E-06: Gemini key rotation and authorization.
+- E-13: OKF packaging experiment not implemented.
+- E-21/E-22: GPU/model weights for quantization and vLLM.
+- Live quality comparison for E-07–E-12, E-15–E-19, E-24, E-25.
+- Human labeling for the 30-case gold set and judge calibration.
 
 ---
 

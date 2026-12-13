@@ -24,6 +24,8 @@ tests/
 ├── test_faiss_index_policy.py
 ├── test_web_access.py
 ├── test_web_citations.py
+├── test_public_payloads.py
+├── test_public_boundaries.py
 └── test_live_integrations.py
 ```
 
@@ -41,13 +43,33 @@ markers = [
 Current result in the repository environment:
 
 ```text
-192 passed, 6 skipped          # no test database
-194 passed, 4 skipped          # TEST_DATABASE_URL points at nexus_test
+277 passed, 6 skipped          # no test database (M5-M13, 2026-12-13)
+194 passed, 4 skipped          # last recorded run with TEST_DATABASE_URL (pre-P0-3)
 ```
 
-There are 198 collected tests total. The two opt-in live tests and two
+There are 283 collected tests total. The two opt-in live tests and two
 optional-framework tests are always skipped without explicit live settings; the
 two pgvector integration tests are skipped when `TEST_DATABASE_URL` is absent.
+
+Platform and roadmap suites (all offline):
+
+| Suite | Tests | Scope |
+| --- | ---: | --- |
+| `tests/test_rag_advanced.py` | 10 | BM25, hybrid RRF, rerank, rewrite/decompose, window/merge/compress, GraphRAG, CAG, agentic routing, ACL re-checks |
+| `tests/test_platform.py` | 31 | Providers/routing, guardrails, audit, memory isolation, approvals, tool registry/MCP, multi-agent, evaluation |
+| `tests/test_web_platform.py` | 13 | Auth/admin gates, 503, readiness, 429 limiter, MCP, approvals |
+| `tests/test_eval_smoke.py` | 4 | Evaluation report and CI release gate |
+| `tests/test_perf_benchmark.py` | 6 | p50/p95, cache, concurrency, cost |
+| `tests/test_security_scan.py` | 5 | High-signal secret detection |
+
+Frontend checks:
+
+```bash
+cd frontend && npm test          # Vitest public-contract normalizers
+cd frontend && npm run lint
+cd frontend && npm run build
+node --test web/contract.test.js # vanilla public-contract module
+```
 
 ## Test categories
 
@@ -66,6 +88,8 @@ two pgvector integration tests are skipped when `TEST_DATABASE_URL` is absent.
 | Observability/correlation IDs | `test_observability.py` | No |
 | Web API/SSE contract | `test_web_ui.py` | No (scripted LLMs) |
 | M4 citations in SSE/history | `test_web_citations.py` | No (in-memory retriever) |
+| P0-3 public projection unit | `test_public_payloads.py` | No (pure functions) |
+| P0-3 SSE/history/error security | `test_public_boundaries.py` | No (scripted LLMs, in-memory retriever) |
 | P0-2 web access/session binding | `test_web_access.py` | No (FastAPI test client) |
 | P0-2 graph authorization boundary | `test_retrieval_graph_boundary.py` | No (scripted LLMs, in-memory retriever) |
 | P0-2 pgvector SQL policy | `test_retrieval_sql_policy.py` | No (recorded cursor; no database) |

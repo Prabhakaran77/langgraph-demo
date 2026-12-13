@@ -14,9 +14,20 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 CONTRACT_VERSION = "1.4"
+PROJECTION_POLICY_VERSION = "p0-3.1"
 
 SNIPPET_CHARS = 240
 SUMMARY_CHARS = 400
@@ -45,6 +56,18 @@ class PublicContext:
     turn_id: str = ""
     sensitive_texts: List[str] = field(default_factory=list)
     allowed_snippets: List[str] = field(default_factory=list)
+    blocked_terms: List[str] = field(default_factory=list)
+
+    def note_blocked(self, value: Any) -> None:
+        """Remember a tool name that must never appear in public payloads."""
+
+        if not isinstance(value, str):
+            return
+        term = value.strip()
+        if len(term) < 3 or term in TOOL_REGISTRY:
+            return
+        if term not in self.blocked_terms:
+            self.blocked_terms.append(term)
 
     def note_sensitive(self, value: Any) -> None:
         if not isinstance(value, str):
@@ -141,6 +164,13 @@ def _redact(text: str, context: PublicContext) -> str:
     return "".join(pieces)
 
 
+def _scrub_blocked(text: str, context: PublicContext) -> str:
+    for term in context.blocked_terms:
+        if term in text:
+            text = text.replace(term, "unsupported action")
+    return text
+
+
 def protect_text(
     value: Any,
     context: Optional[PublicContext],
@@ -155,6 +185,7 @@ def protect_text(
         return ""
     if context is not None:
         text = _redact(text, context)
+        text = _scrub_blocked(text, context)
     return _clean(text, max_chars=max_chars, collapse=False)
 
 
@@ -542,6 +573,7 @@ def project_tool(
     if not isinstance(record, Mapping):
         return _denied_tool(index, {})
     tool_name = str(record.get("tool") or "")
+    context.note_blocked(tool_name)
     spec = TOOL_REGISTRY.get(tool_name)
     if spec is None:
         return _denied_tool(index, record)
@@ -678,6 +710,7 @@ def project_tool_timeline(
             "tool": "unsupported",
         }
     tool_name = str(record.get("tool") or "")
+    context.note_blocked(tool_name)
     spec = TOOL_REGISTRY.get(tool_name)
     if spec is None:
         return {
@@ -783,6 +816,83 @@ def project_plan_object(plan: Any, context: PublicContext) -> Optional[Dict[str,
     }
 
 
+def _failed_criteria_pairs(
+    failed_criteria: Any,
+    context: PublicContext,
+) -> List[Tuple[str, str]]:
+    """Return ``(reason, criterion label)`` pairs for public issue rewriting."""
+
+    criteria: List[Tuple[str, str]] = []
+    for item in failed_criteria or []:
+        if isinstance(item, str):
+            reason = item.strip()
+            criterion = ""
+        elif isinstance(item, Mapping):
+            reason = str(item.get("reason") or "").strip()
+            criterion = protect_text(
+                item.get("criterion"), context, max_chars=80, collapse=True
+            )
+        else:
+            continue
+        if reason:
+            criteria.append((reason, criterion))
+    return criteria
+
+
+def _replace_criteria_reasons(
+    text: str, criteria: Sequence[Tuple[str, str]]
+) -> str:
+    for reason, criterion in criteria:
+        if reason and reason in text:
+            text = text.replace(
+                reason,
+                f"the {criterion} check" if criterion else "a required quality check",
+            )
+    return text
+
+
+def _collect_failed_criteria(data: Mapping[str, Any]) -> List[Any]:
+    """Collect failed criteria from top-level, singular and list evaluations."""
+
+    collected: List[Any] = []
+    for key in ("failed_criteria",):
+        value = data.get(key)
+        if isinstance(value, list):
+            collected.extend(value)
+    evaluation = data.get("evaluation")
+    if isinstance(evaluation, Mapping):
+        value = evaluation.get("failed_criteria")
+        if isinstance(value, list):
+            collected.extend(value)
+    for item in data.get("evaluations") or []:
+        if isinstance(item, Mapping):
+            value = item.get("failed_criteria")
+            if isinstance(value, list):
+                collected.extend(value)
+    return collected
+
+
+def _public_issues(
+    raw_issues: Any,
+    failed_criteria: Any,
+    context: PublicContext,
+) -> List[str]:
+    """Return bounded public issues without exposing raw failed-criteria text."""
+
+    criteria = _failed_criteria_pairs(failed_criteria, context)
+    issues = [
+        protect_text(item, context, max_chars=300, collapse=True)
+        for item in (raw_issues or [])
+        if isinstance(item, str) and item.strip()
+    ]
+    safe_issues: List[str] = []
+    for issue in issues:
+        issue = _replace_criteria_reasons(issue, criteria)
+        if issue:
+            safe_issues.append(issue)
+    return safe_issues[:MAX_ITEMS]
+
+
 def project_evaluation(
     evaluation: Any,
     score: int,
@@ -806,11 +916,9 @@ def project_evaluation(
             data.get("response_completeness"), maximum=100
         ),
     }
-    issues = [
-        protect_text(item, context, max_chars=300, collapse=True)
-        for item in (data.get("issues") or [])
-        if isinstance(item, str) and item.strip()
-    ]
+    safe_issues = _public_issues(
+        data.get("issues"), data.get("failed_criteria"), context
+    )
     return {
         "score": _positive_int(score, maximum=100),
         "passed": bool(data.get("passed")),
@@ -821,7 +929,7 @@ def project_evaluation(
             collapse=True,
         ),
         "threshold": _positive_int(threshold, maximum=100),
-        "issues": [item for item in issues if item][:MAX_ITEMS],
+        "issues": safe_issues,
         "feedback": protect_text(
             data.get("feedback"), context, max_chars=600, collapse=True
         ),
@@ -872,11 +980,22 @@ def _project_timeline(
     return entries
 
 
+def project_timeline(
+    timeline: Any, context: Optional[PublicContext] = None
+) -> List[Dict[str, Any]]:
+    """Return the public allowlisted form of a timeline for streaming events."""
+
+    return _project_timeline(timeline, context or PublicContext())
+
+
 def project_corrections(
-    corrections: Any, context: PublicContext
+    corrections: Any,
+    context: PublicContext,
+    failed_criteria: Any = None,
 ) -> List[Dict[str, Any]]:
     if not isinstance(corrections, list):
         return []
+    criteria = _failed_criteria_pairs(failed_criteria, context)
     public: List[Dict[str, Any]] = []
     for item in corrections[:MAX_ITEMS]:
         if not isinstance(item, Mapping):
@@ -884,11 +1003,11 @@ def project_corrections(
         target = str(item.get("target") or "")
         if target not in _SAFE_TARGETS:
             target = "executor"
-        issues = [
-            protect_text(issue, context, max_chars=300, collapse=True)
-            for issue in (item.get("issues") or [])
-            if isinstance(issue, str) and issue.strip()
-        ]
+        issues = _public_issues(item.get("issues"), failed_criteria, context)
+        reason = protect_text(
+            item.get("reason"), context, max_chars=300, collapse=True
+        )
+        reason = _replace_criteria_reasons(reason, criteria)
         public.append(
             {
                 "attempt": _positive_int(item.get("attempt"), maximum=100),
@@ -896,11 +1015,8 @@ def project_corrections(
                     item.get("max_attempts"), default=2, maximum=100
                 ),
                 "target": target,
-                "issues": [issue for issue in issues if issue][:MAX_ITEMS],
-                "reason": protect_text(
-                    item.get("reason"), context, max_chars=300, collapse=True
-                )
-                or "The evaluator rejected the previous draft.",
+                "issues": issues,
+                "reason": reason or "The evaluator rejected the previous draft.",
             }
         )
     return public
@@ -913,6 +1029,15 @@ def project_assistant(
 
     context = context or PublicContext()
     data = assistant if isinstance(assistant, Mapping) else {}
+
+    # Learn any unknown tool names before projecting free text so evaluator
+    # issue strings cannot echo them back to the client.
+    for tool in data.get("tools") or []:
+        if isinstance(tool, Mapping):
+            context.note_blocked(tool.get("tool"))
+    for entry in data.get("timeline") or []:
+        if isinstance(entry, Mapping):
+            context.note_blocked(entry.get("tool"))
 
     tools: List[Dict[str, Any]] = []
     for index, tool in enumerate(data.get("tools") or []):
@@ -937,11 +1062,8 @@ def project_assistant(
 
     citations = project_citations(data.get("citations"), context)
 
-    issues = [
-        protect_text(item, context, max_chars=300, collapse=True)
-        for item in (data.get("issues") or [])
-        if isinstance(item, str) and item.strip()
-    ]
+    failed_criteria = _collect_failed_criteria(data)
+    issues = _public_issues(data.get("issues"), failed_criteria, context)
 
     payload: Dict[str, Any] = {
         "id": protect_text(data.get("id"), None, max_chars=80, collapse=True),
@@ -966,7 +1088,8 @@ def project_assistant(
         or "In progress",
         "score": data.get("score"),
         "best_score": data.get("best_score"),
-        "threshold": _positive_int(data.get("threshold"), default=80, maximum=100),        "execution_status": protect_text(
+        "threshold": _positive_int(data.get("threshold"), default=80, maximum=100),
+        "execution_status": protect_text(
             data.get("execution_status"), None, max_chars=40, collapse=True
         ),
         "issues": [item for item in issues if item][:MAX_ITEMS],
@@ -977,7 +1100,9 @@ def project_assistant(
         "tools": tools,
         "plan": project_plan_object(data.get("plan"), context),
         "evaluations": evaluations,
-        "corrections": project_corrections(data.get("corrections"), context),
+        "corrections": project_corrections(
+            data.get("corrections"), context, failed_criteria
+        ),
         "correction_attempts": _positive_int(
             data.get("correction_attempts"), maximum=100
         ),
@@ -1016,6 +1141,12 @@ def project_assistant(
 
 
 def project_history_turn(turn: Any, context: Optional[PublicContext] = None) -> Dict[str, Any]:
+    """Project one stored conversation turn into the public history schema.
+
+    History is re-projected on every read, not just when a turn is written, so a
+    legacy or manually injected record cannot bypass the public boundary.
+    """
+
     context = context or PublicContext()
     data = turn if isinstance(turn, Mapping) else {}
     assistant = project_assistant(data.get("assistant"), context)
@@ -1029,3 +1160,18 @@ def project_history_turn(turn: Any, context: Optional[PublicContext] = None) -> 
             data.get("created_at"), None, max_chars=64, collapse=True
         ),
     }
+
+
+def project_history(
+    history: Any, context: Optional[PublicContext] = None
+) -> List[Dict[str, Any]]:
+    """Project a complete stored history for API/session responses."""
+
+    if not isinstance(history, list):
+        return []
+    context = context or PublicContext()
+    return [
+        project_history_turn(turn, context)
+        for turn in history
+        if isinstance(turn, Mapping)
+    ]

@@ -868,7 +868,7 @@ M4 uses snippet cards. A document viewer, page anchors, and download links are d
 | M4-05 embedding comparison | Blocked | 1,536 candidate configured; E-06 blocked |
 | M4-06 pgvector storage/indexing | Done | compose + migrations + integration tests |
 | M4-07 similarity/top-k | Done (quality blocked) | retriever tests + offline smoke; E-04 blocked |
-| M4-08 citations | Done | API contract v1.2 + UI tests + citation contract tests; live citation audit blocked |
+| M4-08 citations | Done | API contract v1.4 + UI tests + citation/evidence contract tests; live citation audit blocked |
 | M4-09 gold set/recall | Provisional | 30-case `rag-gold-v1`; metrics tested; labels unreviewed; E-04 blocked |
 | M4-10 FAISS fallback | Done | adapter tests + runtime flag; disabled by default, transient-only, re-authorized |
 | P0-2 fail-closed retrieval authorization | Done | shared access contract; FAISS/pgvector/memory filters; graph/web boundary tests; HTTP 401/403 |

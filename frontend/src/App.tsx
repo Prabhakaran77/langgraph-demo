@@ -5,6 +5,7 @@ import ChatComposer from './components/ChatComposer'
 import ChatHeader from './components/ChatHeader'
 import ErrorBanner from './components/ErrorBanner'
 import MessageList from './components/MessageList'
+import PlatformConsole from './components/PlatformConsole'
 import Sidebar from './components/Sidebar'
 import { useChat } from './hooks/useChat'
 import { classNames, titleFromMessage } from './lib/format'
@@ -12,6 +13,7 @@ import { classNames, titleFromMessage } from './lib/format'
 export default function App() {
   const chat = useChat()
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [platformOpen, setPlatformOpen] = useState(false)
   const chatRef = useRef(chat)
 
   useEffect(() => {
@@ -90,6 +92,7 @@ export default function App() {
         model={chat.model}
         connection={chat.connection}
         busy={chat.streaming || chat.switching}
+        onOpenPlatform={() => setPlatformOpen(true)}
       />
 
       <button
@@ -145,6 +148,11 @@ export default function App() {
           {chat.streaming ? chat.currentStatus : ''}
         </div>
       </main>
+
+      <PlatformConsole
+        open={platformOpen}
+        onClose={() => setPlatformOpen(false)}
+      />
     </div>
   )
 }

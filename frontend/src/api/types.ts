@@ -36,17 +36,29 @@ export interface RetrievalMetadata {
   top_score?: number | null
 }
 
+export type ResultKind = 'summary' | 'legacy' | 'denied' | string
+
+export interface ToolEvidence {
+  chunk_id?: string
+  document_id?: string
+  snippet: string
+  truncated?: boolean
+}
+
 export interface ToolCall {
   id: string
   tool: string
   label: string
+  summary?: string
   args?: Record<string, unknown>
   result?: string
+  result_kind?: ResultKind
   success?: boolean
   blocked?: boolean
   duplicate?: boolean
   timestamp?: string
   citations?: Citation[]
+  evidence?: ToolEvidence[]
   retrieval?: RetrievalMetadata
 }
 
@@ -61,11 +73,8 @@ export interface Evaluation {
   threshold: number
   issues: string[]
   feedback?: string
-  evaluation_reason?: string
   judge_fallback?: boolean
   needs_replan?: boolean
-  failed_criteria?: string[]
-  suggested_correction?: string
   dimensions?: EvaluationDimensionMap
   attempt?: number
 }
@@ -146,6 +155,7 @@ export interface SessionResponse {
   model: string
   max_correction_attempts: number
   examples: string[]
+  contract_version?: string
 }
 
 export interface HealthResponse {
@@ -154,6 +164,7 @@ export interface HealthResponse {
   tracing: boolean
   demo_available: boolean
   max_correction_attempts: number
+  contract_version?: string
 }
 
 export interface ChatRequest {
@@ -167,6 +178,7 @@ export interface FinalEventData {
   session_id: string
   request_id: string
   turn_id: string
+  contract_version?: string
 }
 
 export interface ErrorEventData {
@@ -176,6 +188,7 @@ export interface ErrorEventData {
   turn_id?: string
   timeline?: TimelineEntry[]
   current_status?: string
+  contract_version?: string
 }
 
 export interface StatusEventData {
@@ -183,6 +196,7 @@ export interface StatusEventData {
   current_status?: string
   request_id?: string
   turn_id?: string
+  contract_version?: string
 }
 
 export interface PlanEventData extends StatusEventData {
@@ -205,6 +219,7 @@ export interface AssistantStartEventData {
   assistant: Assistant
   request_id?: string
   turn_id?: string
+  contract_version?: string
 }
 
 export interface ChatEventMap {
@@ -232,4 +247,102 @@ export interface UiMessage {
   assistant?: Assistant
   pending?: boolean
   error?: boolean
+}
+
+export interface PlatformModel {
+  name: string
+  provider: string
+  context_window: number
+  capabilities: string[]
+  local: boolean
+  available: boolean
+  input_cost_per_1k: number
+  output_cost_per_1k: number
+}
+
+export interface PlatformTool {
+  name: string
+  description: string
+  risk: string
+  required_tags: string[]
+  requires_approval: boolean
+}
+
+export interface PlatformAgent {
+  name: string
+  role: string
+  description: string
+  tools: string[]
+  capabilities: string[]
+}
+
+export interface PlatformGuardrails {
+  prompt_injection_patterns: string[]
+  unsafe_patterns: string[]
+  pii_types: string[]
+  pii_redaction: boolean
+}
+
+export interface ApprovalItem {
+  id: string
+  tool: string
+  args: Record<string, unknown>
+  requester: string
+  reason: string
+  status: string
+  created_at: string
+  decided_at?: string | null
+  decided_by?: string | null
+  decision_reason?: string
+}
+
+export interface AuditItem {
+  id: string
+  actor: string
+  action: string
+  resource: string
+  outcome: string
+  detail: Record<string, unknown>
+  created_at: string
+}
+
+export interface PlatformCatalog {
+  models: PlatformModel[]
+  tools: PlatformTool[]
+  agents: PlatformAgent[]
+  guardrails: PlatformGuardrails
+  approvals: { total: number; pending: number; approved: number; rejected: number }
+  usage: { requests: number; cost_usd: number }
+  costs: {
+    requests: number
+    cost_usd: number
+    budget_usd: number
+    remaining_usd: number
+    within_budget: boolean
+  }
+  memory: { total: number }
+  audit: { total: number; outcomes: Record<string, number> }
+  mcp: { protocol_version: string; server: string; endpoint: string }
+  access: { is_admin: boolean }
+  contract_version?: string
+}
+
+export interface PlatformEvaluation {
+  gold_version: string
+  retrieval: {
+    cases: number
+    k: number
+    metrics: Record<string, number>
+  }
+  answers: {
+    cases: number
+    metrics: Record<string, number>
+    hallucination_risk: { low: number; medium: number; high: number }
+  }
+  release_gate: { passed: boolean; checks: Record<string, boolean> }
+  contamination: {
+    contaminated: boolean
+    overlap: string[]
+    overlap_ratio: number
+  }
 }

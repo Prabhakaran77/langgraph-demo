@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.callbacks import UsageMetadataCallbackHandler
@@ -37,15 +37,19 @@ from .observability import (
     summarize_tool_records,
     usage_totals,
 )
+from .platform.approvals import ApprovalError, ApprovalNotFound
+from .platform.services import PlatformServices
 from .public_payloads import (
-    CONTRACT_VERSION,
     CONTENT_CHARS,
+    CONTRACT_VERSION,
     PublicContext,
     project_assistant,
     project_citations,
     project_evaluation,
+    project_history,
     project_history_turn,
     project_plan,
+    project_timeline,
     project_tool,
     project_tool_timeline,
     protect_text,
@@ -64,6 +68,7 @@ LOGGER = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 SESSION_TTL_SECONDS = 6 * 60 * 60
 MAX_SESSIONS = 200
+DEFAULT_RATE_LIMIT_PER_MINUTE = 120
 
 DEFAULT_EXAMPLES = [
     "My VPN stopped working. My name is Bob Smith.",
@@ -89,6 +94,7 @@ class AgentRuntime:
     max_correction_attempts: int = DEFAULT_MAX_CORRECTION_ATTEMPTS
     evaluation_threshold: int = DEFAULT_EVALUATION_THRESHOLD
     access_context: Optional[RetrievalAccess] = None
+    platform: Optional[PlatformServices] = None
     _demo_agent: Any = field(default=None, init=False, repr=False)
     _demo_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
@@ -107,6 +113,41 @@ class AgentRuntime:
 
 class SessionAccessError(RuntimeError):
     """Raised when a session is used with a different access context."""
+
+
+class RateLimiter:
+    """Small in-memory fixed-window limiter keyed by access fingerprint.
+
+    A single process is the deployment unit for the demo. Production should use
+    a shared store (Redis) so limits survive restarts and scale horizontally.
+    """
+
+    def __init__(self, *, limit: int, window_seconds: float = 60.0):
+        self.limit = max(0, int(limit))
+        self.window_seconds = max(1.0, float(window_seconds))
+        self._windows: Dict[str, Tuple[float, int]] = {}
+        self._lock = threading.Lock()
+
+    def check(self, key: str) -> Tuple[bool, int]:
+        if self.limit == 0:
+            return True, 0
+        now = time.monotonic()
+        with self._lock:
+            started, count = self._windows.get(key, (now, 0))
+            if now - started >= self.window_seconds:
+                started, count = now, 0
+            count += 1
+            self._windows[key] = (started, count)
+            if len(self._windows) > 4096:
+                self._windows = {
+                    name: value
+                    for name, value in self._windows.items()
+                    if now - value[0] < self.window_seconds
+                }
+        if count > self.limit:
+            retry_after = max(1, int(self.window_seconds - (now - started)))
+            return False, retry_after
+        return True, 0
 
 
 @dataclass
@@ -220,6 +261,17 @@ class ChatRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
     message: str = Field(min_length=1, max_length=8000)
     demo_mode: Optional[bool] = None
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: str = Field(pattern="^(approve|reject)$")
+    reason: str = Field(default="", max_length=500)
+
+
+class MemorySearchRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+    query: str = Field(min_length=1, max_length=2000)
+    k: int = Field(default=5, ge=1, le=20)
 
 
 # ---------------------------------------------------------------------------
@@ -392,7 +444,7 @@ class TurnRecorder:
         """Return the public, versioned activity contract for this turn."""
 
         return activity_from_timeline(
-            self.assistant["timeline"],
+            project_timeline(self.assistant["timeline"], self.public_context),
             request_id=self.request_id,
             turn_id=self.turn_id,
         )
@@ -403,7 +455,9 @@ class TurnRecorder:
             "contract_version": CONTRACT_VERSION,
             "request_id": self.request_id,
             "turn_id": self.turn_id,
-            "timeline": self.assistant["timeline"],
+            "timeline": project_timeline(
+                self.assistant["timeline"], self.public_context
+            ),
             "activity": self.activity(),
             "current_status": self.current_status,
         }
@@ -606,6 +660,8 @@ class TurnRecorder:
             verification, label = "failed", "Failed"
 
         for record in state.get("tool_results") or []:
+            if isinstance(record, dict):
+                self.public_context.note_blocked(record.get("tool"))
             if (
                 isinstance(record, dict)
                 and record.get("tool") == "search_vpn_knowledge_base"
@@ -732,7 +788,9 @@ def _stream_turn(
         yield _sse(
             "assistant_start",
             {
-                "assistant": recorder.assistant,
+                "assistant": project_assistant(
+                    recorder.assistant, recorder.public_context
+                ),
                 "activity": recorder.activity(),
                 "request_id": request_id,
                 "turn_id": turn_id,
@@ -744,7 +802,9 @@ def _stream_turn(
             {
                 "request_id": request_id,
                 "turn_id": turn_id,
-                "timeline": recorder.assistant["timeline"],
+                "timeline": project_timeline(
+                    recorder.assistant["timeline"], recorder.public_context
+                ),
                 "activity": recorder.activity(),
                 "current_status": recorder.current_status,
             },
@@ -790,13 +850,18 @@ def _stream_turn(
         session.state = carry_state(last_values)
         session.demo_mode = demo_mode
         session.updated_at = time.time()
+        # Only the projected public assistant record is persisted in the
+        # user-visible history. Internal graph state stays in session.state.
         session.history.append(
-            {
-                "id": assistant["id"],
-                "user": message,
-                "assistant": assistant,
-                "created_at": assistant["created_at"],
-            }
+            project_history_turn(
+                {
+                    "id": assistant["id"],
+                    "user": message,
+                    "assistant": assistant,
+                    "created_at": assistant["created_at"],
+                },
+                recorder.public_context,
+            )
         )
         tool_stats = summarize_tool_records(turn_records)
         log_turn_event(
@@ -872,20 +937,23 @@ def _stream_turn(
             tokens=usage_totals(usage.usage_metadata),
             error=f"{type(exc).__name__}: {exc}",
         )
+        public_assistant = project_assistant(
+            recorder.assistant, recorder.public_context
+        )
         yield _sse(
             "error",
             {
-                "message": assistant["content"],
-                "assistant": assistant,
+                "message": public_assistant["content"],
+                "assistant": public_assistant,
                 "request_id": request_id,
                 "turn_id": turn_id,
-                "timeline": assistant["timeline"],
+                "timeline": public_assistant["timeline"],
                 "activity": activity_from_timeline(
-                    assistant["timeline"],
+                    public_assistant["timeline"],
                     request_id=request_id,
                     turn_id=turn_id,
                 ),
-                "current_status": assistant["verification_label"],
+                "current_status": public_assistant["verification_label"],
             },
         )
     finally:
@@ -905,6 +973,7 @@ def create_app(
     default_demo_mode: bool = False,
     examples: Optional[List[str]] = None,
     access_resolver: Optional[Callable[[Request], Any]] = None,
+    rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE,
 ) -> FastAPI:
     """Create the FastAPI app.
 
@@ -920,6 +989,7 @@ def create_app(
 
     web_dir = Path(web_dir) if web_dir is not None else WEB_DIR
     store = SessionStore()
+    limiter = RateLimiter(limit=rate_limit_per_minute)
 
     app = FastAPI(
         title="Acme VPN Support Agent",
@@ -944,6 +1014,15 @@ def create_app(
             raise HTTPException(
                 status_code=401, detail="Authentication required."
             ) from exc
+
+    def enforce_rate_limit(access: RetrievalAccess) -> None:
+        allowed, retry_after = limiter.check(access.fingerprint())
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please retry shortly.",
+                headers={"Retry-After": str(retry_after)},
+            )
 
     def session_for(
         *,
@@ -985,8 +1064,20 @@ def create_app(
             "model": runtime.model_name,
             "tracing": runtime.tracing_enabled,
             "demo_available": runtime.demo_agent_factory is not None,
+            "platform_available": runtime.platform is not None,
             "max_correction_attempts": runtime.max_correction_attempts,
+            "contract_version": CONTRACT_VERSION,
         }
+
+    @app.get("/api/ready")
+    def ready() -> Dict[str, Any]:
+        checks = {
+            "agent": runtime.production_agent is not None,
+            "sessions": app.state.store is not None,
+            "platform": runtime.platform is not None,
+        }
+        status = "ready" if all(checks.values()) else "degraded"
+        return {"status": status, "checks": checks, "contract_version": CONTRACT_VERSION}
 
     @app.get("/health", include_in_schema=False)
     def health_alias() -> Dict[str, Any]:
@@ -1004,11 +1095,12 @@ def create_app(
         )
         return {
             "session_id": session.id,
-            "history": _json_safe(session.history),
+            "history": _json_safe(project_history(session.history)),
             "demo_mode": session.demo_mode,
             "model": runtime.model_name,
             "max_correction_attempts": runtime.max_correction_attempts,
             "examples": examples or DEFAULT_EXAMPLES,
+            "contract_version": CONTRACT_VERSION,
         }
 
     @app.delete("/api/session/{session_id}")
@@ -1038,6 +1130,7 @@ def create_app(
                 status_code=422, detail="Message cannot be empty."
             )
         access = resolve_access(http_request)
+        enforce_rate_limit(access)
         session = session_for(
             session_id=request.session_id,
             demo_mode=request.demo_mode,
@@ -1066,5 +1159,132 @@ def create_app(
                 "X-Turn-ID": turn_id,
             },
         )
+
+    # ------------------------------------------------------------------
+    # Platform catalog, approvals, audit, memory, MCP (M5-M12)
+    # ------------------------------------------------------------------
+
+    def platform_or_503() -> PlatformServices:
+        if runtime.platform is None:
+            raise HTTPException(
+                status_code=503, detail="Platform services are not configured."
+            )
+        return runtime.platform
+
+    def require_admin(access: RetrievalAccess) -> None:
+        if "admin" not in set(access.acl_tags):
+            raise HTTPException(
+                status_code=403, detail="Administrator role required."
+            )
+
+    @app.get("/api/platform/catalog")
+    def platform_catalog(http_request: Request) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        enforce_rate_limit(access)
+        services = platform_or_503()
+        catalog = services.capabilities()
+        catalog["contract_version"] = CONTRACT_VERSION
+        catalog["mcp"] = {
+            "protocol_version": "2024-11-05",
+            "server": "nexus-tools",
+            "endpoint": "/api/platform/mcp",
+        }
+        catalog["access"] = {
+            "is_admin": "admin" in set(access.acl_tags),
+        }
+        return _json_safe(catalog)
+
+    @app.get("/api/platform/evaluation")
+    def platform_evaluation(http_request: Request) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        enforce_rate_limit(access)
+        services = platform_or_503()
+        return _json_safe(services.evaluation_report())
+
+    @app.get("/api/platform/approvals")
+    def platform_approvals(
+        http_request: Request, status: Optional[str] = None, limit: int = 50
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        require_admin(access)
+        services = platform_or_503()
+        approvals = services.approvals.list(status=status, limit=limit)
+        return _json_safe(
+            {
+                "items": [approval.public() for approval in approvals],
+                "summary": services.approvals.summary(),
+            }
+        )
+
+    @app.post("/api/platform/approvals/{approval_id}")
+    def decide_approval(
+        approval_id: str,
+        request: ApprovalDecisionRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        enforce_rate_limit(access)
+        require_admin(access)
+        services = platform_or_503()
+        try:
+            if request.decision == "approve":
+                approval = services.approvals.approve(
+                    approval_id, decided_by=access.principal_id, reason=request.reason
+                )
+            else:
+                approval = services.approvals.reject(
+                    approval_id, decided_by=access.principal_id, reason=request.reason
+                )
+        except ApprovalNotFound as exc:
+            raise HTTPException(status_code=404, detail="Approval not found.") from exc
+        except ApprovalError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        services.audit.record(
+            actor=access.principal_id,
+            action=f"approval.{request.decision}",
+            resource=approval.id,
+            outcome=approval.status,
+            detail={"tool": approval.tool},
+        )
+        return _json_safe(approval.public())
+
+    @app.get("/api/platform/audit")
+    def platform_audit(
+        http_request: Request, limit: int = 50
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        require_admin(access)
+        services = platform_or_503()
+        return _json_safe(
+            {
+                "items": [event.public() for event in services.audit.list(limit=limit)],
+                "summary": services.audit.summary(),
+            }
+        )
+
+    @app.post("/api/platform/memory/search")
+    def platform_memory_search(
+        request: MemorySearchRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        services = platform_or_503()
+        records = services.memory.search(
+            request.query,
+            session_id=request.session_id,
+            access=access,
+            k=request.k,
+        )
+        return _json_safe(
+            {"items": [record.public() for record in records], "count": len(records)}
+        )
+
+    @app.post("/api/platform/mcp")
+    def platform_mcp(
+        request: Dict[str, Any], http_request: Request
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        enforce_rate_limit(access)
+        services = platform_or_503()
+        return _json_safe(services.mcp_server(access).handle(request))
 
     return app

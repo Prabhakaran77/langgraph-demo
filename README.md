@@ -627,6 +627,28 @@ databases. It covers:
   authorization-artifact verification at the graph boundary (content-only KB
   tools are denied), HTTP 401/403 behavior, session access binding, and the
   transient-only fallback matrix.
+- P0-3 public/internal payloads: a single projection boundary for SSE, final,
+  error, health/session, and history payloads; deny-by-default unknown tools;
+  bounded KB summaries with approved citation snippets; removal of evaluator
+  internals; `contract_version: "1.4"` on every event; React and vanilla
+  allowlists; and security regression tests.
+- M5–M13 platform: advanced retrieval stages with ACL re-checks; provider
+  routing and offline adapters; deny-by-default tool registry and MCP; durable
+  approvals and scoped memory; guardrails/DLP; audit; multi-agent routing;
+  evaluation metrics and release gates; performance benchmarks; readiness and
+  rate limiting; repository secret scanning.
+
+### Platform and roadmap tests
+
+```bash
+.venv/bin/pytest -o addopts='' -q tests/test_rag_advanced.py \
+  tests/test_platform.py tests/test_web_platform.py \
+  tests/test_eval_smoke.py tests/test_perf_benchmark.py \
+  tests/test_security_scan.py
+```
+
+These are offline: deterministic providers, in-memory retrieval, temporary
+databases. No live provider or cloud call is made.
 
 ### M4 RAG and pgvector tests
 
@@ -639,8 +661,9 @@ TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test
   pytest -q tests/test_rag_pgvector.py
 ```
 
-Current results: `192 passed, 6 skipped` without `TEST_DATABASE_URL`;
-`194 passed, 4 skipped` with it. The M4 offline ingestion produced 9 documents,
+Current results: `277 passed, 6 skipped` without `TEST_DATABASE_URL`; the
+PostgreSQL suite was not rerun for this work because this environment has no
+test database. The M4 offline ingestion produced 9 documents,
 96 chunks, 14,523 estimated tokens, and 0 errors with `fake-hash-v1`; the report
 is `reports/ingestion/ing_20261212T062209Z_77d2499c.json`. Fake-embedding
 rankings are not retrieval-quality evidence. Live E-04/E-05/E-06 are blocked

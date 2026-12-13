@@ -267,6 +267,38 @@ def test_citation_projection_keeps_only_approved_metadata() -> None:
     assert SECRET not in serialized
 
 
+def test_failed_criteria_echoes_are_scrubbed_across_legacy_sources() -> None:
+    payload = project_assistant(
+        {
+            "issues": ["CRITERIA-SENTINEL"],
+            "evaluations": [
+                {
+                    "score": 40,
+                    "passed": False,
+                    "failed_criteria": [
+                        {"criterion": "grounding", "reason": "CRITERIA-SENTINEL"}
+                    ],
+                }
+            ],
+            "corrections": [
+                {
+                    "attempt": 1,
+                    "max_attempts": 2,
+                    "target": "executor",
+                    "issues": ["CRITERIA-SENTINEL"],
+                    "reason": "CRITERIA-SENTINEL",
+                }
+            ],
+        }
+    )
+    serialized = json.dumps(payload)
+
+    assert "CRITERIA-SENTINEL" not in serialized
+    assert payload["issues"] == ["the grounding check"]
+    assert payload["corrections"][0]["issues"] == ["the grounding check"]
+    assert payload["corrections"][0]["reason"] == "the grounding check"
+
+
 def test_assistant_and_history_projection_are_allowlisted() -> None:
     assistant = {
         "id": "a1",

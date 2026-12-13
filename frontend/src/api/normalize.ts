@@ -7,6 +7,7 @@ import type {
   RetrievalMetadata,
   TimelineEntry,
   ToolCall,
+  ToolEvidence,
 } from './types'
 
 function record(value: unknown): Record<string, unknown> {
@@ -38,6 +39,43 @@ function boolean(value: unknown, fallback = false): boolean {
   return typeof value === 'boolean' ? value : fallback
 }
 
+const KNOWN_TOOLS = new Set([
+  'search_vpn_knowledge_base',
+  'check_vpn_user',
+  'create_support_ticket',
+  'update_ticket',
+  'provision_vpn_user',
+])
+
+const TOOL_ARGS: Record<string, string[]> = {
+  search_vpn_knowledge_base: ['query'],
+  check_vpn_user: ['employee_name'],
+  create_support_ticket: ['employee_name', 'issue_type'],
+  update_ticket: ['ticket_id', 'status'],
+  provision_vpn_user: ['employee_name'],
+}
+
+function publicToolName(value: unknown): string {
+  const name = text(value)
+  return KNOWN_TOOLS.has(name) ? name : 'unsupported'
+}
+
+function publicArgs(value: unknown, tool: string): Record<string, unknown> | undefined {
+  const raw = record(value)
+  const args: Record<string, unknown> = {}
+  for (const key of TOOL_ARGS[tool] ?? []) {
+    const item = raw[key]
+    if (
+      typeof item === 'string' ||
+      typeof item === 'number' ||
+      typeof item === 'boolean'
+    ) {
+      args[key] = item
+    }
+  }
+  return Object.keys(args).length ? args : undefined
+}
+
 export function verificationLabel(verification: string): string {
   switch (verification) {
     case 'verified':
@@ -56,15 +94,37 @@ export function normalizeTimeline(value: unknown): TimelineEntry[] {
   return value.flatMap((item, index) => {
     const entry = record(item)
     if (!entry.label && !entry.phase) return []
+    const tool = text(entry.tool)
+    const attempt = number(entry.attempt, -1)
+    const projected: TimelineEntry = {
+      id: text(entry.id, `timeline-${index}`),
+      phase: text(entry.phase, 'status'),
+      label: text(entry.label, 'Working'),
+      detail: text(entry.detail),
+      status: text(entry.status, 'running'),
+      kind: text(entry.kind, 'status'),
+    }
+    if (tool) projected.tool = publicToolName(tool)
+    if (attempt >= 0) projected.attempt = attempt
+    return [projected]
+  })
+}
+
+function normalizeEvidence(value: unknown): ToolEvidence[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item) => {
+    const evidence = record(item)
+    const snippet = text(evidence.snippet)
+    if (!snippet) return []
     return [
       {
-        ...entry,
-        id: text(entry.id, `timeline-${index}`),
-        phase: text(entry.phase, 'status'),
-        label: text(entry.label, 'Working'),
-        detail: text(entry.detail),
-        status: text(entry.status, 'running'),
-        kind: text(entry.kind, 'status'),
+        chunk_id: text(evidence.chunk_id) || undefined,
+        document_id: text(evidence.document_id) || undefined,
+        snippet,
+        truncated:
+          typeof evidence.truncated === 'boolean'
+            ? evidence.truncated
+            : undefined,
       },
     ]
   })
@@ -72,54 +132,81 @@ export function normalizeTimeline(value: unknown): TimelineEntry[] {
 
 export function normalizeTool(value: unknown): ToolCall | null {
   const tool = record(value)
-  const name = text(tool.tool)
-  if (!name) return null
-  const args = record(tool.args)
-  const citations = Array.isArray(tool.citations)
-    ? tool.citations
-        .map((citation) => normalizeCitation(citation))
-        .filter((citation): citation is Citation => citation !== null)
-    : []
+  if (!text(tool.tool)) return null
+  const name = publicToolName(tool.tool)
+  const denied = name === 'unsupported'
+  const citations =
+    !denied && Array.isArray(tool.citations)
+      ? tool.citations
+          .map((citation) => normalizeCitation(citation))
+          .filter((citation): citation is Citation => citation !== null)
+      : []
+  const evidence = denied ? [] : normalizeEvidence(tool.evidence)
   const rawRetrieval = record(tool.retrieval)
-  const retrieval: RetrievalMetadata | undefined = Object.keys(rawRetrieval).length
-    ? {
-        backend: text(rawRetrieval.backend) || undefined,
-        k: number(rawRetrieval.k) || undefined,
-        latency_ms:
-          typeof rawRetrieval.latency_ms === 'number'
-            ? rawRetrieval.latency_ms
-            : undefined,
-        hit_count:
-          typeof rawRetrieval.hit_count === 'number'
-            ? rawRetrieval.hit_count
-            : undefined,
-        zero_hit:
-          typeof rawRetrieval.zero_hit === 'boolean'
-            ? rawRetrieval.zero_hit
-            : undefined,
-        top_score:
-          typeof rawRetrieval.top_score === 'number'
-            ? rawRetrieval.top_score
-            : null,
-      }
-    : undefined
+  const retrieval: RetrievalMetadata | undefined =
+    !denied && Object.keys(rawRetrieval).length
+      ? {
+          backend: text(rawRetrieval.backend) || undefined,
+          k: number(rawRetrieval.k) || undefined,
+          latency_ms:
+            typeof rawRetrieval.latency_ms === 'number'
+              ? rawRetrieval.latency_ms
+              : undefined,
+          hit_count:
+            typeof rawRetrieval.hit_count === 'number'
+              ? rawRetrieval.hit_count
+              : undefined,
+          zero_hit:
+            typeof rawRetrieval.zero_hit === 'boolean'
+              ? rawRetrieval.zero_hit
+              : undefined,
+          top_score:
+            typeof rawRetrieval.top_score === 'number'
+              ? rawRetrieval.top_score
+              : null,
+        }
+      : undefined
+  const requestedKind = text(tool.result_kind)
+  const resultKind = denied
+    ? 'denied'
+    : requestedKind === 'legacy'
+      ? 'legacy'
+      : 'summary'
   return {
     id: text(tool.id, `tool-${name}`),
     tool: name,
-    label: text(tool.label, name),
-    args: Object.keys(args).length ? args : undefined,
-    result: text(tool.result),
-    success: typeof tool.success === 'boolean' ? tool.success : undefined,
-    blocked: typeof tool.blocked === 'boolean' ? tool.blocked : undefined,
-    duplicate:
-      typeof tool.duplicate === 'boolean' ? tool.duplicate : undefined,
+    label: denied ? 'Unsupported action' : text(tool.label, name),
+    summary: denied
+      ? 'This action is not available.'
+      : text(tool.summary) || undefined,
+    args: publicArgs(tool.args, name),
+    result: denied
+      ? 'This action was not executed.'
+      : text(tool.result) || undefined,
+    result_kind: resultKind,
+    success: denied
+      ? false
+      : typeof tool.success === 'boolean'
+        ? tool.success
+        : undefined,
+    blocked: denied
+      ? true
+      : typeof tool.blocked === 'boolean'
+        ? tool.blocked
+        : undefined,
+    duplicate: denied
+      ? false
+      : typeof tool.duplicate === 'boolean'
+        ? tool.duplicate
+        : undefined,
     timestamp: text(tool.timestamp) || undefined,
     citations: citations.length ? citations : undefined,
+    evidence: evidence.length ? evidence : undefined,
     retrieval,
   }
 }
 
-function normalizeEvaluation(value: unknown): Evaluation {
+export function normalizeEvaluation(value: unknown): Evaluation {
   const evaluation = record(value)
   return {
     score: number(evaluation.score),
@@ -128,11 +215,8 @@ function normalizeEvaluation(value: unknown): Evaluation {
     threshold: number(evaluation.threshold, 80),
     issues: strings(evaluation.issues),
     feedback: text(evaluation.feedback),
-    evaluation_reason: text(evaluation.evaluation_reason),
     judge_fallback: boolean(evaluation.judge_fallback),
     needs_replan: boolean(evaluation.needs_replan),
-    failed_criteria: strings(evaluation.failed_criteria),
-    suggested_correction: text(evaluation.suggested_correction),
     dimensions: Object.fromEntries(
       Object.entries(record(evaluation.dimensions)).filter(
         (entry): entry is [string, number] => typeof entry[1] === 'number',
@@ -142,30 +226,29 @@ function normalizeEvaluation(value: unknown): Evaluation {
   }
 }
 
-function normalizeCorrection(value: unknown): Correction {
+export function normalizeCorrection(value: unknown): Correction {
   const correction = record(value)
   return {
     attempt: number(correction.attempt),
     max_attempts: number(correction.max_attempts, 2),
-    target: text(correction.target),
+    target: correction.target === 'planner' ? 'planner' : 'executor',
     issues: strings(correction.issues),
     reason: text(correction.reason),
   }
 }
 
-function normalizePlan(value: unknown): Plan {
+export function normalizePlan(value: unknown): Plan {
   const plan = record(value)
   return {
     goal: text(plan.goal) || undefined,
     tasks: Array.isArray(plan.tasks)
       ? plan.tasks.map((task) => {
           const item = record(task)
+          const hint = text(item.tool_hint)
           return {
-            ...item,
             step: number(item.step),
             description: text(item.description),
-            tool_hint:
-              typeof item.tool_hint === 'string' ? item.tool_hint : null,
+            tool_hint: KNOWN_TOOLS.has(hint) ? hint : null,
           }
         })
       : [],

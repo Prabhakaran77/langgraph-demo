@@ -1,0 +1,36 @@
+{
+  "version": "nexus-answer-eval-v1",
+  "notes": "Deterministic offline answer-quality fixture. No live provider calls.",
+  "cases": [
+    {
+      "question": "How do I install the VPN client on Windows?",
+      "answer": "Open the Company Portal, install the VPN client, and restart the laptop.",
+      "context": "Open the Company Portal and install the VPN client. Restart the laptop after installation.",
+      "expected_terms": ["Company Portal", "install", "restart"]
+    },
+    {
+      "question": "My MFA prompt never arrives. What should I do?",
+      "answer": "Check the authenticator device, then use the self-service MFA reset page.",
+      "context": "If the MFA prompt does not arrive, verify the authenticator device and use the self-service MFA reset page.",
+      "expected_terms": ["authenticator", "reset"]
+    },
+    {
+      "question": "Is finance VPN access restricted?",
+      "answer": "Yes. Finance VPN access requires the finance ACL group.",
+      "context": "Finance VPN access is restricted to members of the finance ACL group.",
+      "expected_terms": ["finance", "ACL"]
+    },
+    {
+      "question": "How do I create a support ticket?",
+      "answer": "Ask the assistant to create a ticket with the issue summary and employee name.",
+      "context": "The assistant can create a support ticket containing the issue summary and employee name.",
+      "expected_terms": ["ticket", "employee"]
+    },
+    {
+      "question": "What should I do if the VPN client will not connect?",
+      "answer": "Reset the network adapter and reconnect the VPN tunnel.",
+      "context": "If the VPN client will not connect, reset the network adapter and reconnect the VPN tunnel.",
+      "expected_terms": ["network adapter", "reconnect"]
+    }
+  ]
+}

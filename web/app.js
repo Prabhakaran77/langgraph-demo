@@ -1,6 +1,11 @@
 (() => {
   "use strict";
 
+  const contract = window.NexusContract;
+  if (!contract) {
+    throw new Error("NexusContract failed to load.");
+  }
+
   const STORAGE_SESSION = "vpn-support-session";
   const STORAGE_DEMO = "vpn-support-demo";
 
@@ -210,30 +215,11 @@
     return fragment;
   }
 
+  // Public projection helpers live in contract.js so the browser and Node
+  // tests share one allowlist instead of drifting apart.
   function normalizeAssistant(raw) {
-    if (!raw) return null;
-    const assistant = {
-      ...raw,
-      role: "assistant",
-      pending: Boolean(raw.pending),
-      verification: raw.verification || "pending",
-      verificationLabel:
-        raw.verification_label || labelForVerification(raw.verification),
-      bestScore: raw.best_score ?? null,
-      correctionAttempts: raw.correction_attempts ?? 0,
-      demoMode: Boolean(raw.demo_mode),
-      executionStatus: raw.execution_status || "",
-      currentStatus: raw.current_status || "",
-      timeline: Array.isArray(raw.timeline) ? raw.timeline : [],
-      tools: Array.isArray(raw.tools) ? raw.tools : [],
-      citations: Array.isArray(raw.citations)
-        ? raw.citations.filter(isCitation)
-        : [],
-      evaluations: Array.isArray(raw.evaluations) ? raw.evaluations : [],
-      corrections: Array.isArray(raw.corrections) ? raw.corrections : [],
-      issues: Array.isArray(raw.issues) ? raw.issues : [],
-      plan: raw.plan || null,
-    };
+    const assistant = contract.normalizeAssistant(raw);
+    if (!assistant) return null;
     if (!assistant.id) {
       assistant.id = nowId("assistant");
     }
@@ -241,42 +227,19 @@
   }
 
   function isCitation(value) {
-    return Boolean(
-      value &&
-        typeof value === "object" &&
-        (value.chunk_id || value.document_id) &&
-        value.title
-    );
+    return contract.isCitation(value);
   }
 
   function citationKey(citation) {
-    if (citation.chunk_id) return `chunk:${citation.chunk_id}`;
-    return `doc:${citation.document_id}|${citation.page || ""}|${
-      citation.section || ""
-    }`;
+    return contract.citationKey(citation);
   }
 
   function mergeCitations(existing, incoming) {
-    const merged = new Map();
-    for (const citation of [...(existing || []), ...(incoming || [])]) {
-      if (!isCitation(citation)) continue;
-      const key = citationKey(citation);
-      if (!merged.has(key)) merged.set(key, citation);
-    }
-    return [...merged.values()];
+    return contract.mergeCitations(existing, incoming);
   }
 
   function labelForVerification(verification) {
-    switch (verification) {
-      case "verified":
-        return "Verified";
-      case "failed":
-        return "Failed";
-      case "unverified":
-        return "Unverified";
-      default:
-        return "In progress";
-    }
+    return contract.labelForVerification(verification);
   }
 
   function failRunningTimeline(message) {
@@ -651,7 +614,15 @@
     body.appendChild(
       renderPreBlock("Arguments", JSON.stringify(tool.args || {}, null, 2))
     );
-    body.appendChild(renderPreBlock("Result", tool.result || "(empty result)"));
+    if (tool.summary && tool.summary !== tool.result) {
+      body.appendChild(el("p", "tool-note", tool.summary));
+    }
+    body.appendChild(
+      renderPreBlock(
+        tool.result_kind === "denied" ? "Details" : "Result",
+        tool.result || tool.summary || "(empty result)"
+      )
+    );
 
     if (tool.duplicate) {
       body.appendChild(
@@ -1065,7 +1036,7 @@
         }
         case "status": {
           if (Array.isArray(payload.timeline)) {
-            assistant.timeline = payload.timeline;
+            assistant.timeline = contract.normalizeTimeline(payload.timeline);
           }
           if (payload.current_status) {
             assistant.currentStatus = payload.current_status;
@@ -1075,9 +1046,9 @@
           break;
         }
         case "plan": {
-          assistant.plan = payload.plan || null;
+          assistant.plan = contract.normalizePlan(payload.plan);
           if (Array.isArray(payload.timeline)) {
-            assistant.timeline = payload.timeline;
+            assistant.timeline = contract.normalizeTimeline(payload.timeline);
           }
           if (payload.current_status) {
             assistant.currentStatus = payload.current_status;
@@ -1088,14 +1059,17 @@
         }
         case "tool": {
           if (payload.tool) {
-            upsertById(assistant.tools, payload.tool);
-            assistant.citations = mergeCitations(
-              assistant.citations,
-              payload.tool.citations
-            );
+            const tool = contract.normalizeTool(payload.tool);
+            if (tool) {
+              upsertById(assistant.tools, tool);
+              assistant.citations = mergeCitations(
+                assistant.citations,
+                tool.citations
+              );
+            }
           }
           if (Array.isArray(payload.timeline)) {
-            assistant.timeline = payload.timeline;
+            assistant.timeline = contract.normalizeTimeline(payload.timeline);
           }
           if (payload.current_status) {
             assistant.currentStatus = payload.current_status;
@@ -1106,10 +1080,12 @@
         }
         case "evaluation": {
           if (payload.evaluation) {
-            assistant.evaluations.push(payload.evaluation);
+            assistant.evaluations.push(
+              contract.normalizeEvaluation(payload.evaluation)
+            );
           }
           if (Array.isArray(payload.timeline)) {
-            assistant.timeline = payload.timeline;
+            assistant.timeline = contract.normalizeTimeline(payload.timeline);
           }
           if (payload.current_status) {
             assistant.currentStatus = payload.current_status;
@@ -1120,10 +1096,12 @@
         }
         case "correction": {
           if (payload.correction) {
-            assistant.corrections.push(payload.correction);
+            assistant.corrections.push(
+              contract.normalizeCorrection(payload.correction)
+            );
           }
           if (Array.isArray(payload.timeline)) {
-            assistant.timeline = payload.timeline;
+            assistant.timeline = contract.normalizeTimeline(payload.timeline);
           }
           if (payload.current_status) {
             assistant.currentStatus = payload.current_status;

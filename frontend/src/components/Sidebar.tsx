@@ -19,6 +19,7 @@ interface SidebarProps {
   model: string
   connection: ConnectionState
   busy: boolean
+  onOpenPlatform: () => void
 }
 
 const CONNECTION_META: Record<
@@ -44,6 +45,7 @@ export default function Sidebar({
   model,
   connection,
   busy,
+  onOpenPlatform,
 }: SidebarProps) {
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
   const meta = CONNECTION_META[connection]
@@ -189,6 +191,23 @@ export default function Sidebar({
       </nav>
 
       <div className="sidebar__footer">
+        <button
+          type="button"
+          className="sidebar__platform"
+          onClick={onOpenPlatform}
+        >
+          <span className="sidebar__platform-icon" aria-hidden="true">
+            <Icon name="shield" size={15} />
+          </span>
+          <span className="sidebar__platform-body">
+            <span className="sidebar__platform-title">Platform console</span>
+            <span className="sidebar__platform-subtitle">
+              Models, approvals, audit, evaluation
+            </span>
+          </span>
+          <Icon name="external" size={13} />
+        </button>
+
         <button
           type="button"
           className={classNames(

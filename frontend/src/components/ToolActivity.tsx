@@ -115,10 +115,17 @@ export default function ToolActivity({ tools }: { tools: ToolCall[] }) {
                     ) : null}
                   </div>
                   {args ? <p className="tool-card__args">{args}</p> : null}
-                  {tool.result ? (
+                  {tool.summary && tool.summary !== tool.result ? (
+                    <p className="tool-card__summary">{tool.summary}</p>
+                  ) : null}
+                  {tool.result || tool.summary ? (
                     <details className="tool-card__result">
-                      <summary>View result</summary>
-                      <pre>{truncate(tool.result, 1800)}</pre>
+                      <summary>
+                        {tool.result_kind === 'denied'
+                          ? 'View details'
+                          : 'View result'}
+                      </summary>
+                      <pre>{truncate(tool.result || tool.summary || '', 1800)}</pre>
                     </details>
                   ) : null}
                 </div>

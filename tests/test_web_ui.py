@@ -522,10 +522,16 @@ def test_index_and_health_endpoints(temp_db, support_tools):
     index = client.get("/")
     assert index.status_code == 200
     assert "VPN Support Agent" in index.text
+    assert "/static/contract.js" in index.text
     assert "/static/app.js" in index.text
+
+    contract = client.get("/static/contract.js")
+    assert contract.status_code == 200
+    assert "NexusContract" in contract.text
 
     health = client.get("/api/health").json()
     assert health["status"] == "ok"
     assert health["model"] == "Scripted Gemini"
     assert health["demo_available"] is False
     assert health["max_correction_attempts"] == 2
+    assert health["contract_version"] == "1.4"

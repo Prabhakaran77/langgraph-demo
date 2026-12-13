@@ -128,7 +128,7 @@ Status legend:
 | Live full agent run | UNVERIFIED (pre-rotation) | Earlier run completed with `gemini-3.1-flash-lite`, verified, score 100; not valid current evidence |
 | M4 multi-source ingestion (offline) | COMPLETE | Fake embeddings: 9 documents, 96 chunks, 0 errors; report `reports/ingestion/ing_20261212T062209Z_77d2499c.json` |
 | M4 pgvector storage/migrations/ACL | COMPLETE | `tests/test_rag_pgvector.py` 2 passed with `TEST_DATABASE_URL` |
-| M4 citations in SSE/history/UI | COMPLETE | `tests/test_web_citations.py`; API contract v1.2 |
+| M4 citations in SSE/history/UI | COMPLETE | `tests/test_web_citations.py`; API contract v1.4 |
 | M4 live retrieval quality (E-04/E-05/E-06) | BLOCKED | Keys not rotated; no live calls made |
 | Live LangSmith trace | UNVERIFIED | No LangSmith key |
 | Live regression dataset | NOT RUN (optional) | `python -m support_agent.regression` requires live API calls; deterministic harness tested |

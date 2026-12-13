@@ -42,6 +42,14 @@ ingest_corpus.py ──► manifest + loaders + chunkers
 FastAPI/SSE adapter ──► in-memory SessionStore
 ├── Vanilla HTML/CSS/JS UI (default fallback)
 └── React + TypeScript client (opt-in preview, port 5173)
+
+Platform layer (additive, offline by default)
+├── ProviderRegistry / ModelRouter / UsageLedger
+├── ToolRegistry ──► approvals + guardrails + audit + MCP
+├── MemoryStore (tenant/principal scoped)
+├── MultiAgentOrchestrator (knowledge/account/ticket/triage)
+├── Advanced RAG (BM25, hybrid, rerank, compression, GraphRAG, CAG)
+└── Evaluation (retrieval/answer metrics, contamination, release gate)
 ```
 
 **Verified properties**
@@ -51,23 +59,26 @@ FastAPI/SSE adapter ──► in-memory SessionStore
 - `support_agent/tools.py` exposes five tools; four mutate or read SQLite.
 - `support_agent/tool_contract.py` adds typed results, policy, timeout, retry, and error categories without changing graph permissions.
 - `support_agent/activity.py` emits a versioned activity contract; `support_agent/web.py` includes it on every SSE event.
-- `support_agent/web.py` translates graph updates into SSE events with an in-memory session store; M4 adds `assistant.citations` and tool `citations`/`retrieval`.
+- `support_agent/web.py` translates graph updates into SSE events with an in-memory session store; M4 adds `assistant.citations` and tool `citations`/`retrieval`; platform routes add catalog, evaluation, approvals, audit, memory search, MCP, readiness, and rate limiting.
 - `support_agent/rag/` implements the M4 ingestion, chunking, embedding-cache, pgvector, retrieval, and citation path. FAISS remains the runtime default; pgvector is opt-in with an explicit `faiss-fallback`.
-- `migrations/001_initial.sql` defines documents, versions, chunks, embedding cache, ingestion runs, tenant/ACL indexes, and an HNSW cosine index; Docker Compose provides `pgvector/pgvector:pg17`.
-- `frontend/` contains the React/TS client; `npm run lint` and `npm run build` pass; it renders citation cards from the API.
-- Tests: `129 passed, 6 skipped` by default; `131 passed, 4 skipped` with `TEST_DATABASE_URL`. The M4 offline ingestion used fake embeddings only.
+- `support_agent/rag/advanced.py` implements opt-in advanced retrieval with authorization re-checks at every stage.
+- `support_agent/platform/` implements providers, routing, tool registry/MCP, approvals, memory, guardrails, audit, multi-agent orchestration, evaluation, and composition.
+- `migrations/001_initial.sql` defines documents, versions, chunks, embedding cache, ingestion runs, tenant/ACL indexes, and an HNSW cosine index; Docker Compose provides `pgvector/pgvector:pg17` plus API and web services.
+- `frontend/` contains the React/TS client; `npm run lint`, Vitest, and `npm run build` pass; it renders citation cards and the platform operations console.
+- CI (`.github/workflows/ci.yml`) runs Ruff, secret scan, tests, evaluation gate, performance smoke, framework parity, frontend checks, and container builds.
+- Tests: `277 passed, 6 skipped` by default; live and pgvector suites remain opt-in.
 
 **Known constraints**
 
-- single-process state; one Uvicorn worker;
+- single-process state; one Uvicorn worker; the rate limiter is in-process;
 - FAISS is still the runtime default; pgvector has not passed E-04 yet;
 - live E-04/E-05/E-06 and the 30-case gold-label freeze are blocked on key rotation/owner review;
-- the public `/api/health` extension and dedicated structured retrieval log are not implemented in M4;
-- no durable approvals or idempotency across restarts;
+- no durable graph checkpointer or cross-restart approval resume in the chat path;
 - React client is opt-in until full parity and U3;
-- no authentication or ACL administration UI; retrieval ACL tags are configured, not derived from an authenticated principal;
-- Gemini-specific wiring;
-- documentation drift in at least one existing file.
+- authentication is an injected resolver seam; no identity provider or ACL admin UI ships here;
+- provider adapters are contract-tested offline; no live Bedrock/Azure/Vertex call was made;
+- Cloud Run, vLLM, and GPU benchmarks were not run;
+- Gemini-specific chat wiring remains the default CLI path.
 
 ---
 
@@ -127,6 +138,8 @@ frontend/
 ```
 
 **Dependency rule:** `api → agent/retrieval/tools → providers/persistence`. Domain code must not import FastAPI or provider SDKs directly.
+
+**Public boundary:** `support_agent/public_payloads.py` sits between every HTTP/SSE response and the internal graph. It projects tools, plans, evaluations, timelines, final assistants, errors, and history through an allowlist; see ADR-011.
 
 ---
 
@@ -560,6 +573,90 @@ evidence, a migration plan, and a parallel-run period.
 **Evidence:** `reports/m2_framework_parity_2026-12-11.json`,
 `experiments/frameworks/README.md`, `tests/test_framework_parity.py`,
 `EXPERIMENTS.md` E-02.
+
+### ADR-011 — Separate public and internal payloads at one projection boundary
+
+**Status:** accepted (2026-12-12).
+**Context:** The graph, tools, and evaluator need raw retrieved context,
+authorization evidence, tool arguments/results, and judge internals to reason
+and self-correct. Browsers, SSE clients, and stored display history need only a
+small, stable, user-safe view. Serializing graph state directly leaked internal
+tool names, full knowledge-base text, access fingerprints, and evaluator
+reasons.
+**Decision:** All browser-facing payloads pass through
+`support_agent/public_payloads.py`. That module owns the `contract_version`
+(1.4), per-tool projection registry, deny-by-default handling for unknown tools,
+bounded KB summaries with approved citation/evidence snippets, evaluator field
+removal, text redaction, and history re-projection. SSE events, final
+assistants, error payloads, health/session responses, and history reads call
+this boundary; the graph and evaluator keep the full internal records. The
+React and vanilla clients render only the projected schema.
+**Consequences:** Internal changes no longer automatically become public
+schema. New tools must be registered explicitly or they are reported as
+`unsupported`. Adding a public field is additive; removing one requires a
+contract version bump and an ADR. Public issue text is rewritten when it mirrors
+a failed criterion or an unknown tool name. Tests must assert on the public
+boundary, not internal graph dictionaries.
+**Evidence:** `support_agent/public_payloads.py`, `support_agent/web.py`,
+`docs/API_CONTRACT.md` v1.4, `tests/test_public_payloads.py`,
+`tests/test_public_boundaries.py`, and ADR-009 correlation fields.
+
+### ADR-012 — Add platform capabilities as an additive package, not a graph rewrite
+
+**Status:** accepted (2026-12-13).
+**Context:** M5–M12 require advanced RAG, provider abstraction, MCP, approvals,
+memory, multi-agent orchestration, guardrails, audit, evaluation, and deployment.
+The production planner/executor/evaluator/correction graph already satisfies the
+user-facing VPN workflow and the P0-1/P0-2/P0-3 guarantees.
+**Decision:** Put new capabilities in `support_agent/platform/` and
+`support_agent/rag/advanced.py`, composed by `platform/services.py`. The web app
+receives an optional `PlatformServices` object and exposes catalog, evaluation,
+approval, audit, memory, and MCP endpoints. The compiled graph remains the only
+answer path for `/api/chat`. Advanced retrieval is opt-in and used for platform
+experiments, not silently substituted into the KB tool.
+**Consequences:** Existing workflows and tests remain valid. Platform code can
+evolve independently as long as it consumes the same authorized
+`RetrievalAccess` and `RetrievalHit` contracts. A future migration can promote
+advanced retrieval or the orchestrator with an ADR and parity evidence.
+**Evidence:** `support_agent/platform/`, `tests/test_platform.py`,
+`tests/test_web_platform.py`, `docs/PLATFORM_MODULES.md`.
+
+### ADR-013 — Deny-by-default tool authorization with exact-match approvals
+
+**Status:** accepted (2026-12-13).
+**Context:** Tool calls can mutate VPN accounts and support tickets. Unknown
+tools, missing ACLs, guardrail violations, and stale approvals must never reach
+a handler.
+**Decision:** The tool registry checks, in order: unknown tool → required ACL →
+guardrails → approval → execution → audit. Approvals bind the tool name and exact
+argument map, are idempotent, and can only transition once from `pending`.
+MCP binds the authenticated access context at server construction and never
+accepts it from the client.
+**Consequences:** New tools must declare risk and tags; write tools default to
+approval. Approval IDs are not transferable between tools or arguments. Every
+outcome produces an audit event when an audit log is configured.
+**Evidence:** `support_agent/platform/tool_registry.py`,
+`support_agent/platform/approvals.py`, `tests/test_platform.py`,
+`tests/test_web_platform.py`.
+
+### ADR-014 — Fail-closed web controls: auth boundary, rate limit, readiness
+
+**Status:** accepted (2026-12-13).
+**Context:** Platform endpoints expose operational data and approval actions. The
+demo also needs a bounded, observable request path without introducing a full
+identity provider.
+**Decision:** `access_resolver` remains the trusted authentication boundary.
+Missing context returns 401; session fingerprint mismatches return 403; admin
+endpoints require the `admin` tag. A per-access fixed-window limiter protects
+chat and sensitive platform routes and returns 429 with `Retry-After`.
+`/api/ready` reports agent, session, and platform composition checks separately
+from liveness. Secrets stay server-side; public payload projection remains the
+only browser boundary.
+**Consequences:** Production should replace the in-process limiter with a shared
+store and integrate a real identity provider at the same resolver seam. The
+controls are intentionally composable and independently testable.
+**Evidence:** `support_agent/web.py`, `tests/test_web_platform.py`,
+`tests/test_web_access.py`, `docs/SECURITY_GOVERNANCE.md`.
 
 ---
 

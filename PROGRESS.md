@@ -1,13 +1,14 @@
 # NEXUS Progress Dashboard
 
-- **Last updated:** 2026-12-12
-- **Current phase:** Phase 0/M4 — implementation complete (offline); G4 review pending
-- **Implementation status:** **M4 implemented and offline-validated** (M3 approved at G3; live E-04/E-05/E-06 blocked pending key rotation)
-- **Current milestone:** G4 evidence review; G1/G2 deferred by owner; G0 key rotation unconfirmed
+- **Last updated:** 2026-12-13
+- **Current phase:** M5–M12 offline implementation complete; M13 evidence assembly
+- **Implementation status:** **M4 + advanced RAG + platform layer implemented and offline-validated** (M3 approved at G3; live E-04/E-05/E-06 blocked pending key rotation)
+- **Current milestone:** M13 integration evidence; G1/G2 deferred by owner; G0 key rotation unconfirmed
 - **M4 design:** `docs/M4_RAG_DESIGN.md` (approved and implemented 2026-12-12)
+- **Platform design:** `docs/PLATFORM_MODULES.md` (implemented 2026-12-13)
 - **Branch:** `latest`
-- **Current tests:** `145 passed, 6 skipped` default; P0-1 adds 16 offline migration tests. The optional `TEST_DATABASE_URL` suite was not rerun for P0-1.
-- **Frontend checks:** `npm run lint` clean; `npm run build` passed
+- **Current tests:** `277 passed, 6 skipped` (offline; live/pgvector suites opt-in)
+- **Frontend checks:** `npm run lint`, `npm run build`, and Vitest `npm test`
 - **Repository cleanup commit:** `adfe2478` (pushed to `origin/latest`)
 - **M4 implementation commits:** `4402783e` (implementation), `05417945` (pgvector bootstrap fix), `45bdea8b` (G4 evidence package); all pushed to `origin/latest`
 - **Approval:** M4 design and experiment plan approved 2026-12-12; M0–M3 scope approved earlier
@@ -31,19 +32,21 @@
 | Secret rotation | **Blocked on user** | Keys were previously tracked; ADR-008 |
 | Live Gemini verification | Unverified (pre-rotation evidence) | Earlier `2 passed` run; re-run required after rotation |
 | LangSmith verification | Deferred to M9 | No live key/project |
-| API/SSE contract | Complete | `docs/API_CONTRACT.md` v1.2 (citations/retrieval additive) |
+| API/SSE contract | Complete | `docs/API_CONTRACT.md` v1.4 (public projection, KB summaries/evidence, `contract_version`) |
 | Structured turn telemetry | Complete | `support_agent/observability.py` |
 | Framework comparison | Complete (G2 deferred) | E-02; `experiments/frameworks/`; ADR-010 |
 | Typed tool contract | Complete | `support_agent/tool_contract.py`; retry/timeout/error taxonomy tests |
 | Activity event contract | Complete | `support_agent/activity.py`; SSE `activity`; contract tests |
-| React/TypeScript shell | Complete (G3 approved) | `frontend/`; lint/build clean; citations added in M4 |
-| UI stream/history/error parity | Partial | Stream, history, retry, responsive, and citations verified; approvals/durable history remain |
+| React/TypeScript shell | Complete (G3 approved) | `frontend/`; lint/build/tests clean; citations added in M4 |
+| UI stream/history/error parity | Partial | Stream, history, retry, responsive, citations, and public projection verified; approvals/durable history remain |
 | M4 RAG design | Approved + implemented | `docs/M4_RAG_DESIGN.md` |
 | M4 ingestion + pgvector | Complete (offline) | 9 docs / 96 chunks / 0 errors; integration tests; Docker Compose |
-| M4 citations + API/UI | Complete | API v1.2; vanilla + React source cards; citation tests |
+| M4 citations + API/UI | Complete | API v1.4; vanilla + React source cards and evidence lists; citation tests |
 | M4 gold set + metrics | Provisional | 30 cases; `labels_reviewed: false`; metrics code tested |
 | M4 live experiments | **Blocked** | E-04/E-05/E-06 need rotated keys; no live calls made |
-| G4 remediation P0-1 (FAISS metadata) | Complete; owner review pending | 59-doc in-place metadata migration; report, verified backup, journal, rollback/recovery rehearsal, 16 tests |
+| G4-P0-1 FAISS metadata | Complete; owner review pending | 59-doc in-place metadata migration; report, verified backup, journal, rollback/recovery rehearsal, 16 tests |
+| G4-P0-2 retrieval access | Complete; owner review pending | Fail-closed access contract, tenant/ACL filters, 401/403, session binding, policy tests |
+| G4-P0-3 public/internal payloads | Complete; owner review pending | `public_payloads.py` boundary, contract v1.4, SSE/final/history/error projection, React/vanilla allowlists, security tests |
 
 ---
 
@@ -109,6 +112,68 @@ the owner rotates keys and confirms it.
   `Knowledge base` with `section_source: legacy_default`; it is not a parsed
   heading.
 
+### G4 remediation P0-2 — fail-closed retrieval access (2026-12-12)
+
+- `support_agent/rag/access.py` defines the shared `RetrievalAccess`,
+  `DocumentAccess`, and `optional_access` contract. Missing or malformed access
+  is rejected; there is no anonymous fallback.
+- FAISS, pgvector, in-memory, graph, and HTTP boundaries apply tenant/ACL
+  filtering before retrieved content is used. The graph verifies the
+  authorization artifact on KB tool results rather than trusting content alone.
+- `/api/session`, `/api/chat`, and session deletion resolve access at the HTTP
+  boundary and bind sessions to an access fingerprint. Missing access returns
+  HTTP 401; a mismatched fingerprint returns HTTP 403.
+- Evidence: `tests/test_web_access.py`, `tests/test_retrieval_graph_boundary.py`,
+  `tests/test_retrieval_sql_policy.py`, and `tests/test_faiss_index_policy.py`.
+
+### G4 remediation P0-3 — public/internal payload separation (2026-12-13)
+
+- `support_agent/public_payloads.py` is the single projection boundary for
+  browser-facing data. It owns `CONTRACT_VERSION = "1.4"`, the per-tool registry,
+  bounded text/redaction rules, and the history re-projection path.
+- Unknown tools are denied by default. The public payload reports
+  `tool: "unsupported"`, empty arguments, `result_kind: "denied"`, and no
+  original name, arguments, or output. Known tools expose only allowlisted
+  arguments and backend-authored summaries; non-KB results keep bounded
+  `legacy` output for compatibility.
+- Knowledge-base results are safe summaries plus approved citation/evidence
+  snippets. Full retrieved chunk text, authorization fingerprints, candidate
+  counts, and denial counts stay internal.
+- Evaluator internals `evaluation_reason`, `suggested_correction`, and raw
+  `failed_criteria` are removed from public payloads while remaining in graph
+  state. Public issue text that mirrors a failed criterion references the
+  criterion label; unknown tool names in issue text are scrubbed.
+- Every SSE event and every health/session response includes
+  `contract_version: "1.4"`. `assistant_start`, `status`, `plan`, `tool`,
+  `evaluation`, `correction`, `final`, and `error` all serialize projected
+  objects. `/api/session` re-projects stored history on every read, so legacy or
+  injected records cannot bypass the boundary. Exception text is logged
+  internally and never sent to the client.
+- React (`frontend/src/api/normalize.ts` + types) and vanilla
+  (`web/contract.js`) re-apply allowlists and drop evaluator internals as
+  defense in depth. Vanilla HTML loads the pure contract module before
+  `app.js`.
+- Evidence: `tests/test_public_payloads.py`,
+  `tests/test_public_boundaries.py`, `frontend/src/api/normalize.test.ts`,
+  `web/contract.test.js`, ADR-011, and `docs/API_CONTRACT.md` v1.4.
+
+### Latest validation (2026-12-13)
+
+```text
+Command: .venv/bin/pytest -o addopts='' -q
+Result: 208 passed, 6 skipped
+Optional DB suite: not rerun (no TEST_DATABASE_URL in this environment)
+Ruff: All checks passed
+Frontend: npm run lint; npm run build; npm test (Vitest)
+Vanilla: node --test web/contract.test.js
+```
+
+The six skipped tests remain the two opt-in live integration tests, two
+optional-framework parity tests, and the two pgvector tests that require
+`TEST_DATABASE_URL`. No live Gemini, embedding, or database call was made for
+P0-3. The optional PostgreSQL suite must be rerun by the owner when a test
+database is available.
+
 ### Repository state after cleanup
 
 - tracked files: 64 before the M0 documentation/code additions;
@@ -136,16 +201,16 @@ the owner rotates keys and confirms it.
 | M1 Fundamentals | Lab complete | G1 | E-01 recorded; owner practice + G1 review deferred |
 | M2 Framework comparison | Complete (G2 deferred) | G2 | E-02 + ADR-010; owner deferred evidence review |
 | M3 Harden agent + React shell | Complete (G3 approved) | G3 | Typed tool/activity contracts + React shell; E-03 partial |
-| M4 RAG fundamentals + pgvector | Implementation complete (offline); G4 pending | G4 | Ingestion, pgvector, citations, UI, tests, gold set, P0-1 FAISS metadata migration; live E-04–E-06 blocked |
-| M5 Advanced RAG | Not started | G5 | — |
-| M6 Agentic RAG | Not started | G6 | — |
-| M7 MCP + HITL + durable memory | Not started | G7 | — |
-| M8 Multi-agent | Not started | G8 | — |
-| M9 Evaluation + LangSmith | Not started | G9 | — |
-| M10 Performance | Not started | G10 | — |
-| M11 Backend + cloud | Not started | G11 | — |
-| M12 Security + readiness | Not started | G12 | — |
-| M13 Integration + benchmark | Not started | GF | — |
+| M4 RAG fundamentals + pgvector | Implementation complete (offline); G4 pending | G4 | Ingestion, pgvector, citations, UI, tests, gold set, P0-1/P0-2/P0-3 remediation; live E-04–E-06 blocked |
+| M5 Advanced RAG | Implemented (offline) | G5 | BM25/hybrid/rerank/rewrite/decompose/window/merge/compress/GraphRAG/CAG/agentic router; `tests/test_rag_advanced.py` |
+| M6 Agentic RAG | Implemented (offline) | G6 | Deterministic retrieval router + platform router; live planner evidence blocked |
+| M7 MCP + HITL + durable memory | Implemented (offline) | G7 | MCP server/client, approvals, durable scoped memory; graph checkpointer still absent |
+| M8 Multi-agent | Implemented (offline) | G8 | Specialist router, delegation, knowledge/account/ticket/triage agents |
+| M9 Evaluation + LangSmith | Implemented offline; LangSmith blocked | G9 | Metrics, calibration, contamination, cost, release gate; no live traces |
+| M10 Performance | Implemented offline | G10 | Offline p50/p95, cache, throughput, cost report; GPU/vLLM blocked |
+| M11 Backend + cloud | Packaging/CI complete; cloud not deployed | G11 | Docker, Compose, CI, provider adapters, health/readiness; Cloud Run not run |
+| M12 Security + readiness | Implemented offline | G12 | Guardrails, DLP, approvals, audit, rate limiting, OWASP/NIST mapping; external review blocked |
+| M13 Integration + benchmark | In progress | GF | E2E offline benchmark + console; live demo pending credentials |
 | UI track U1–U3 | U1 complete (G3 approved) | — | Parallel to M3–M13; U2/U3 remain |
 
 ---
@@ -276,9 +341,43 @@ the owner rotates keys and confirms it.
   `TEST_DATABASE_URL`); ruff and React lint/build clean.
 - [ ] Owner reviews the gold-set labels and freezes `rag-gold-v1`.
 - [ ] After key rotation: run E-04/E-05/E-06 and record live quality evidence.
-- [ ] Owner reviews the P0-1 FAISS migration evidence. P0-2 and later G4
-  remediation remain not started pending explicit approval.
+- [ ] Owner reviews the P0-1/P0-2/P0-3 evidence. P0-4 was not authorized and
+  was not performed; the later full-roadmap request added new modules without
+  modifying those guarantees.
 - [ ] Review the M4 evidence package and sign G4.
+
+### M5–M13 roadmap implementation (2026-12-13)
+
+- [x] Added `support_agent/rag/advanced.py`: BM25, hybrid RRF, lexical rerank,
+  query rewrite/decomposition, sentence window, auto-merge, compression,
+  GraphRAG/KAG, CAG cache, and deterministic agentic retrieval routing. Every
+  stage re-checks tenant/ACL authorization.
+- [x] Added `support_agent/platform/` with provider abstraction and routing,
+  deterministic/HTTP Gemini/Bedrock/Azure/Vertex adapters, usage ledger, tool
+  registry, MCP server/client, approvals, scoped memory, guardrails, audit,
+  multi-agent orchestration, evaluation, and a composition root.
+- [x] Added platform HTTP endpoints: catalog, evaluation, approvals, audit,
+  memory search, MCP, and `/api/ready`; added per-access rate limiting and
+  admin-only controls.
+- [x] Added the React **Platform console** for model status, tools, agents,
+  guardrails, evaluation, approvals, and audit.
+- [x] Added offline evaluation metrics and a CI release gate
+  (`experiments/eval/run_eval.py`), with retrieval/answer metrics, hallucination
+  risk, contamination, calibration, cost, and failure taxonomy.
+- [x] Added an offline performance benchmark
+  (`experiments/perf/benchmark.py`) with p50/p95, cache hit ratio, concurrency,
+  and cost; recorded `reports/m10_performance_2026-12-13.json`.
+- [x] Added packaging and CI: non-root backend Dockerfile, frontend nginx image,
+  Compose stack with API/web/Postgres, and a workflow covering lint, tests,
+  secret scan, eval gate, perf smoke, parity, frontend, and image builds.
+- [x] Added repository secret scanning (`scripts/security_scan.py`).
+- [x] Added security/governance and deployment runbooks
+  (`docs/SECURITY_GOVERNANCE.md`, `docs/DEPLOYMENT.md`) and platform/eval docs.
+- [x] Validated `277 passed, 6 skipped`; Ruff clean; React lint/Vitest/build
+  clean; secret scan clean (170 tracked files).
+- [ ] Owner review of the expanded scope and gate sign-offs.
+- [ ] Live provider, pgvector, LangSmith, Cloud Run, and GPU benchmarks remain
+  blocked on credentials, infrastructure, or explicit deployment approval.
 
 ---
 
@@ -335,9 +434,11 @@ the owner rotates keys and confirms it.
 - [x] Validate the pipeline offline with fake embeddings and integration tests.
 - [ ] Owner reviews the provisional gold-set labels and freezes `rag-gold-v1`.
 - [ ] After key rotation is confirmed: run E-04/E-05/E-06 with Gemini embeddings.
-- [ ] Review the P0-1 migration evidence. **P0-2 and later remediation are not
-  authorized; implementation stops here.**
-- [ ] Review the evidence package and sign G4. **No M5 work starts before G4.**
+- [ ] Review the P0-1/P0-2/P0-3 evidence. **The owner later authorized the
+  full roadmap, so M5–M13 offline implementation proceeded without changing
+  P0-1/P0-2/P0-3.**
+- [ ] Review the evidence package and sign G4. **M5–M13 work is recorded above;
+  gate signatures remain an owner action.**
 
 ### Remaining documentation polish
 
@@ -423,7 +524,7 @@ the owner rotates keys and confirms it.
 | `DEBUGGING.md` | Baseline | After every fixed bug |
 | `INTERVIEW_QUESTIONS.md` | Baseline | After each milestone |
 | `PROGRESS.md` | Living | Every session |
-| `docs/API_CONTRACT.md` | Frozen v1.2 (citations/retrieval additive) | Additive changes only |
+| `docs/API_CONTRACT.md` | Frozen v1.4 (public projection, KB evidence) | Additive changes only |
 
 ---
 
@@ -554,6 +655,30 @@ the owner rotates keys and confirms it.
   gold labels remain provisional. Work stops for G4 evidence review; M5 not
   started.
 
+### 2026-12-13 — Full roadmap implementation (M5–M13, offline)
+
+- The owner authorized the full roadmap. Work proceeded autonomously and
+  additively; P0-1/P0-2/P0-3 and the compiled agent remain unchanged.
+- Added advanced RAG (`support_agent/rag/advanced.py`) with BM25, hybrid RRF,
+  rerank, rewrite/decomposition, sentence window, auto-merge, compression,
+  GraphRAG/KAG, CAG, and deterministic agentic routing. Every stage re-checks
+  tenant/ACL access.
+- Added `support_agent/platform/`: provider abstraction/routing with
+  Gemini/Bedrock/Azure/Vertex adapters (offline-gated), tool registry + MCP,
+  exact-match approvals, scoped durable memory, guardrails/DLP, audit,
+  multi-agent orchestration, evaluation, and composition.
+- Added platform endpoints (catalog, evaluation, approvals, audit, memory, MCP,
+  readiness) with rate limiting and admin authorization.
+- Added the React **Platform console**, API client/types, and responsive styles.
+- Added offline evaluation metrics + CI gate, performance benchmark, secret
+  scanner, Dockerfiles, nginx config, Compose API/web services, and CI workflow.
+- Added `docs/PLATFORM_MODULES.md`, `docs/DEPLOYMENT.md`,
+  `docs/SECURITY_GOVERNANCE.md`, and `docs/EVALUATION_AND_PERFORMANCE.md`.
+- Results: `277 passed, 6 skipped`; Ruff clean; React lint/Vitest/build clean;
+  secret scan clean (170 files); evaluation gate passed; M10 report recorded.
+- **No live provider, pgvector, LangSmith, Cloud Run, or GPU call was made.**
+  Remaining blockers are credentials, infrastructure, and owner approvals.
+
 ---
 
 ## 11. Approval
@@ -575,14 +700,16 @@ the owner rotates keys and confirms it.
 | M4 constraints | Approved 2026-12-12 (Compose/pgvector, corpus, embeddings, dependencies, secrets, design-first) |
 | M4 design and experiment plan | **Approved 2026-12-12** |
 | M4 implementation | Completed offline 2026-12-12; live experiments blocked |
-| G4 remediation P0-1 | **Complete 2026-12-12; owner review pending; P0-2 not started** |
-| G4 sign-off | **Pending evidence review; no M5 work authorized** |
+| G4 remediation P0-1 | **Complete 2026-12-12; owner review pending** |
+| G4 remediation P0-2 | **Complete 2026-12-12; owner review pending** |
+| G4 remediation P0-3 | **Complete 2026-12-13; owner review pending** |
+| G4 sign-off | **Pending evidence review** |
+| Full roadmap authorization | **Granted 2026-12-13 by the owner request** |
+| M5–M13 offline implementation | **Implemented 2026-12-13; gate signatures pending** |
 
 **Stop point:** M3 is approved at G3. M4 is implemented and offline-validated,
-and G4 remediation P0-1 is complete on the legacy FAISS index. G4 is awaiting
-owner review of the evidence package and the P0-1 migration. P0-2 and all later
-remediation are not started and require explicit approval. E-04/E-05/E-06 and
-the gold-label freeze remain blocked on key rotation and owner review. No M5
-work starts before G4. G0 remains conditionally open until the repository owner
-rotates the exposed keys and re-runs the live checks; G1 and G2 are explicitly
-deferred. No secret values are recorded here.
+and G4 remediation P0-1/P0-2/P0-3 are complete. On 2026-12-13 the owner
+authorized the full roadmap; M5–M13 capabilities were implemented additively and
+recorded above. G4 and later gate sign-offs, live E-04/E-05/E-06, LangSmith,
+Cloud Run deployment, GPU benchmarks, and owner key rotation remain outstanding.
+No secret values are recorded here.

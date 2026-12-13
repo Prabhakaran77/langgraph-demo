@@ -34,6 +34,7 @@ link opens the vanilla client on port 8000 for parity checks.
 | `npm run dev` | Development server with proxy and HMR |
 | `npm run build` | Type-check (`tsc -b`) and production build |
 | `npm run lint` | Oxlint |
+| `npm test` | Vitest public-contract normalizer tests |
 | `npm run preview` | Preview the production build |
 
 ## Implemented
@@ -49,6 +50,8 @@ link opens the vanilla client on port 8000 for parity checks.
 - backend demo-mode switch
 - source citation cards from retrieved chunks (document, section, page, snippet,
   score) and retrieval metadata in tool cards; no sources are fabricated
+- P0-3 public contract normalizers: unknown tools denied, evaluator internals
+  dropped, KB summaries/evidence allowlisted (Vitest)
 
 ## Parity status (E-03, partial)
 
@@ -74,6 +77,7 @@ stream resume, cross-browser matrix, and long-conversation performance.
 ```bash
 npm run lint
 npm run build
+npm test
 ```
 
 Before switching the default UI, both clients must pass the same API/SSE parity
