@@ -19,7 +19,12 @@ from .access import (
     require_access,
     with_access,
 )
-from .citations import build_citations, citation_key, format_context
+from .citations import (
+    build_citations,
+    citation_key,
+    format_context,
+    wrap_untrusted_context,
+)
 from .embeddings import (
     BudgetedEmbeddingProvider,
     EmbeddingBudgetExceeded,
@@ -142,4 +147,5 @@ __all__ = [
     "require_access",
     "validate_bundle",
     "with_access",
+    "wrap_untrusted_context",
 ]

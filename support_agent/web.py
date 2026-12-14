@@ -74,6 +74,7 @@ from .public_payloads import (
     CONTENT_CHARS,
     CONTRACT_VERSION,
     PublicContext,
+    project_approval_request,
     project_assistant,
     project_citations,
     project_evaluation,
@@ -987,8 +988,10 @@ def _stream_turn(
             public_assistant = project_assistant(
                 recorder.assistant, recorder.public_context
             )
+            pending_payload = dict(interrupt_payload)
+            pending_payload["user"] = user_text
             session.state = carry_state(last_values)
-            session.state["pending_approval"] = interrupt_payload
+            session.state["pending_approval"] = pending_payload
             session.demo_mode = demo_mode
             session.updated_at = time.time()
             if store is not None:
@@ -1010,7 +1013,7 @@ def _stream_turn(
                     "session_id": session.id,
                     "request_id": request_id,
                     "turn_id": turn_id,
-                    "approval": interrupt_payload,
+                    "approval": project_approval_request(pending_payload),
                     "assistant": public_assistant,
                     "current_status": "Approval required",
                 },
@@ -1569,8 +1572,11 @@ def create_app(
             "examples": examples or DEFAULT_EXAMPLES,
             "contract_version": CONTRACT_VERSION,
             "checkpointed": bool(runtime.checkpointed),
+            "is_admin": "admin" in set(access.acl_tags),
             "pending_approval": _json_safe(
-                (session.state or {}).get("pending_approval") or {}
+                project_approval_request(
+                    (session.state or {}).get("pending_approval") or {}
+                )
             ),
         }
 
@@ -1602,6 +1608,19 @@ def create_app(
             )
         access = resolve_access(http_request)
         enforce_rate_limit(access)
+        if runtime.platform is not None:
+            decision = runtime.platform.guardrails.inspect(message)
+            if not decision.allowed:
+                LOGGER.warning(
+                    "Blocked chat input by guardrails: %s", ",".join(decision.reasons)
+                )
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "This message was blocked by the safety guardrails. "
+                        "Rephrase the VPN support question and try again."
+                    ),
+                )
         session = session_for(
             session_id=request.session_id,
             demo_mode=request.demo_mode,

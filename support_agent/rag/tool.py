@@ -16,7 +16,12 @@ from .access import (
     authorize_document,
     require_access,
 )
-from .citations import build_citations, format_context, retrieval_summary
+from .citations import (
+    build_citations,
+    format_context,
+    retrieval_summary,
+    wrap_untrusted_context,
+)
 from .retrieval import (
     FaissRetriever,
     SearchRetriever,
@@ -54,6 +59,7 @@ class KnowledgeBaseTool(BaseTool):
 
     retriever: Any
     k: int = 4
+    cache: Any = None
 
     def _run(
         self,
@@ -61,12 +67,21 @@ class KnowledgeBaseTool(BaseTool):
         config: RunnableConfig,
     ) -> Tuple[str, Dict[str, Any]]:
         access = require_access(config)
-        result, latency_ms = timed_search(
-            self.retriever,
-            query,
-            access=access,
-            k=self.k,
-        )
+        cache_hit = False
+        cached = self.cache.get(access, query, self.k) if self.cache else None
+        if cached is not None:
+            result = cached
+            latency_ms = 0.0
+            cache_hit = True
+        else:
+            result, latency_ms = timed_search(
+                self.retriever,
+                query,
+                access=access,
+                k=self.k,
+            )
+            if self.cache is not None:
+                self.cache.put(access, query, self.k, result)
         # Defense in depth: the retriever already authorized these hits, but
         # the tool boundary never trusts a backend's claim without re-checking.
         for hit in result.hits:
@@ -93,6 +108,8 @@ class KnowledgeBaseTool(BaseTool):
                 "primary_error_category": result.primary_error_category,
             }
         )
+        if cache_hit:
+            retrieval["cache_hit"] = True
         iterations = getattr(result, "iterations", None)
         if iterations is not None:
             retrieval["iterative"] = {
@@ -103,7 +120,7 @@ class KnowledgeBaseTool(BaseTool):
                 "queries": list(getattr(result, "queries", ()) or ()),
                 "sources": list(getattr(result, "sources", ()) or ()),
             }
-        content = format_context(result.hits)
+        content = wrap_untrusted_context(format_context(result.hits))
         return content, {
             "query": query,
             "citations": citations,
@@ -131,14 +148,21 @@ def build_kb_tool(
     retriever: Any,
     *,
     k: int = 4,
+    cache: Any = None,
 ) -> KnowledgeBaseTool:
-    """Build the KB tool around either a RAG retriever or the legacy FAISS one."""
+    """Build the KB tool around either a RAG retriever or the legacy FAISS one.
+
+    ``cache`` is optional and must be an access-scoped cache such as
+    :class:`~support_agent.rag.advanced.ContextCache`; it is disabled by
+    default so a fresh retrieval failure is never hidden by cached data.
+    """
 
     if isinstance(retriever, KnowledgeBaseTool):
         return retriever
     return KnowledgeBaseTool(
         retriever=_wrap_retriever(retriever),
         k=max(1, min(20, int(k))),
+        cache=cache,
     )
 
 
@@ -201,6 +225,8 @@ def build_runtime_kb_tool(
     retrieve → assess → refine loop and adds authorized ticket history.
     ``NEXUS_OKF_BUNDLE=<dir>`` adds a validated OKF v0.3 bundle as an
     additional source and enables the iterative loop automatically.
+    ``NEXUS_RAG_CACHE=1`` adds a bounded access-scoped result cache to the
+    ordinary (non-iterative) path; the iterative pipeline has its own cache.
     """
 
     if settings is None:
@@ -224,4 +250,15 @@ def build_runtime_kb_tool(
             max_rounds=int(os.getenv("NEXUS_ITERATIVE_RAG_ROUNDS") or 3),
             okf_bundle=okf_bundle or None,
         )
-    return build_kb_tool(base_retriever, k=settings.k)
+
+    cache = None
+    if _env_flag("NEXUS_RAG_CACHE"):
+        from .advanced import ContextCache
+
+        raw_entries = (os.getenv("NEXUS_RAG_CACHE_ENTRIES") or "128").strip()
+        try:
+            entries = max(1, min(4096, int(raw_entries)))
+        except ValueError:
+            entries = 128
+        cache = ContextCache(max_entries=entries)
+    return build_kb_tool(base_retriever, k=settings.k, cache=cache)

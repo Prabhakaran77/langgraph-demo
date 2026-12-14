@@ -169,9 +169,13 @@ python tech_support_agent.py  # or: python main.py
 
 The CLI and local web app also require an explicit retrieval identity:
 `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS`.
-`.env.example` provides a local `demo`/`employee` example. There is no
-anonymous or demo fallback; if any of the three values is missing, knowledge-base
-retrieval fails closed.
+`.env.example` provides a local `demo`/`employee,admin` example. The CLI fails
+closed if any of the three values is missing. For a loopback-only web server
+with no OIDC configuration, `web_app.py` falls back to the explicitly local
+`NEXUS_LOCAL_*` identity (default principal `local-developer`, ACL
+`employee,admin`) so the UI works out of the box; a non-loopback bind without
+`NEXUS_LOCAL_DEV=1` still fails closed with HTTP 401. The local Compose stack
+opts in explicitly. Never enable this fallback in production.
 
 `support_demo.db` is generated and intentionally **not** tracked. Running
 `python init_db.py` creates it and seeds the demo users:
@@ -261,6 +265,26 @@ GEMINI_API_KEY=your-gemini-api-key
 # RETRIEVAL_TENANT_ID=demo
 # RETRIEVAL_PRINCIPAL_ID=local-employee
 # RETRIEVAL_ACL_TAGS=employee
+
+# Loopback-only local web identity fallback (OIDC and RETRIEVAL_* take priority)
+# Leave empty for automatic loopback-only use; set 1 only for an explicit local
+# opt-in such as the local Compose stack. Never enable in production.
+# NEXUS_LOCAL_DEV=
+# NEXUS_LOCAL_TENANT_ID=demo
+# NEXUS_LOCAL_PRINCIPAL_ID=local-developer
+# NEXUS_LOCAL_ACL_TAGS=employee,admin
+
+# Human-in-the-loop approvals. Defaults to provision_vpn_user,update_ticket.
+# Add create_support_ticket to require an administrator before ticket creation.
+# NEXUS_HITL_ENABLED=1
+# NEXUS_HITL_TOOLS=
+
+# Optional retrieval and LLM performance controls
+# NEXUS_RAG_CACHE=0
+# NEXUS_RAG_CACHE_ENTRIES=128
+# NEXUS_LLM_CACHE=0
+# NEXUS_LLM_BUDGET_USD=0.25
+# NEXUS_LLM_TOKEN_BUDGET=200000
 ```
 
 The default chat model is `gemini-3.1-flash-lite`; it was verified end-to-end
@@ -333,6 +357,19 @@ python web_app.py --demo-self-correction
 `WEB_HOST` and `WEB_PORT` override the defaults (`127.0.0.1:8000`). For
 development, `uvicorn web_app:app --reload` also works.
 
+Sensitive tools pause for administrator approval when durable execution and
+HITL are enabled (the default). The default approval set is
+`provision_vpn_user,update_ticket`; ticket creation remains protected by the
+consent/business rules without a separate admin approval. To also require
+administrator approval before `create_support_ticket`, set:
+
+```bash
+NEXUS_HITL_TOOLS=create_support_ticket python web_app.py
+```
+
+The local loopback identity includes the `admin` tag; real deployments must
+resolve roles from their identity provider.
+
 ### React client (opt-in preview)
 
 A React + TypeScript + Vite client lives in [`frontend/`](frontend/). It uses the
@@ -353,7 +390,8 @@ npm run dev
 
 Vite proxies `/api`, `/health`, and `/static` to `http://127.0.0.1:8000`, so no
 API key or base URL is needed in the browser. See `frontend/README.md` for
-lint/build commands and known gaps (approvals, durable history).
+lint/build commands and known gaps (React approval cards and durable history).
+The served vanilla UI already supports durable history and approvals.
 
 What the UI shows per turn:
 
@@ -373,6 +411,10 @@ What the UI shows per turn:
   attempt and second evaluation. The production graph is unaffected.
 - **Conversation history** — retained in memory for the browser session and
   restored after a page refresh via `POST /api/session`.
+- **Human approval cards** — when a sensitive tool is configured for HITL, the
+  turn pauses before execution. Administrators see the exact allowlisted
+  arguments and can approve or reject with an optional reason; the decision
+  resumes the durable graph. Non-admin users see a waiting state only.
 
 How it is wired:
 

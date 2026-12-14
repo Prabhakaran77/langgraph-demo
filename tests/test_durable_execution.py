@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -318,8 +319,22 @@ def test_web_resume_completes_after_admin_approval(
     )
     assert chat.status_code == 200
     assert "approval_required" in chat.text
+    assert "idempotency_key" not in chat.text
     pending = approvals.list_for_session(session_id, status="pending")
     assert len(pending) == 1
+    session_state = client.post(
+        "/api/session", json={"session_id": session_id}
+    ).json()
+    assert session_state["is_admin"] is True
+    assert session_state["pending_approval"]["approvals"][0]["tool"] == (
+        "create_support_ticket"
+    )
+    assert session_state["pending_approval"]["approvals"][0]["args"] == {
+        "employee_name": "Alice",
+        "issue_type": "VPN",
+        "description": "cannot connect",
+    }
+    assert "idempotency_key" not in json.dumps(session_state)
 
     resumed = client.post(
         "/api/chat/resume",

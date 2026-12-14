@@ -8,6 +8,8 @@ from support_agent.activity import activity_from_timeline
 from support_agent.public_payloads import (
     CONTRACT_VERSION,
     PublicContext,
+    project_approval_request,
+    project_approvals,
     project_assistant,
     project_citations,
     project_evaluation,
@@ -376,3 +378,126 @@ def test_activity_metadata_is_allowlisted() -> None:
         "attempt": 2,
     }
     assert "PRIVATE" not in json.dumps(events)
+
+
+def test_approval_projection_keeps_only_allowed_fields() -> None:
+    payload = project_approval_request(
+        {
+            "type": "approval_required",
+            "turn_id": "turn-1",
+            "session_id": "session-1",
+            "user": "Please provision VPN access for Alice",
+            "approvals": [
+                {
+                    "approval_id": "appr-1",
+                    "call_id": "call-1",
+                    "tool": "provision_vpn_user",
+                    "args": {
+                        "employee_name": "Alice",
+                        "tenant_id": "demo",
+                        "acl_tags": ["internal"],
+                        "secret": "ARG-SENTINEL",
+                    },
+                    "status": "pending",
+                    "idempotency_key": "INTERNAL-KEY",
+                }
+            ],
+            "internal_state": "INTERNAL-STATE",
+        }
+    )
+
+    assert payload["turn_id"] == "turn-1"
+    assert payload["user"].startswith("Please provision")
+    assert payload["count"] == 1
+    assert payload["approvals"][0]["args"] == {"employee_name": "Alice"}
+    serialized = json.dumps(payload)
+    assert "ARG-SENTINEL" not in serialized
+    assert "INTERNAL-KEY" not in serialized
+    assert "INTERNAL-STATE" not in serialized
+
+
+def test_unknown_approval_tool_is_withheld() -> None:
+    approvals = project_approvals(
+        [
+            {
+                "approval_id": "appr-2",
+                "tool": "mystery_sensitive_tool",
+                "args": {"employee_name": "ARG-SENTINEL"},
+                "status": "pending",
+            }
+        ]
+    )
+
+    assert len(approvals) == 1
+    assert approvals[0]["tool"] == "unsupported"
+    assert approvals[0]["args"] == {}
+    assert "unknown tool" in approvals[0]["warning"]
+
+
+def test_approval_descriptions_are_visible_to_admins_but_bounded() -> None:
+    description = "VPN drops after the update. " * 30
+    payload = project_approval_request(
+        {
+            "approvals": [
+                {
+                    "approval_id": "appr-desc",
+                    "tool": "create_support_ticket",
+                    "args": {
+                        "employee_name": "Alice",
+                        "issue_type": "VPN",
+                        "description": description,
+                    },
+                    "status": "pending",
+                }
+            ]
+        }
+    )
+
+    projected = payload["approvals"][0]["args"]["description"]
+    assert projected == description.strip()
+    assert len(projected) > 200
+    longer = project_approval_request(
+        {
+            "approvals": [
+                {
+                    "approval_id": "appr-long",
+                    "tool": "create_support_ticket",
+                    "args": {"description": "x" * 2000},
+                    "status": "pending",
+                }
+            ]
+        }
+    )["approvals"][0]["args"]["description"]
+    assert len(longer) == 1000
+
+
+def test_assistant_projection_includes_safe_approval_metadata() -> None:
+    payload = project_assistant(
+        {
+            "id": "assistant-approval",
+            "pending": False,
+            "verification": "pending",
+            "execution_status": "awaiting_approval",
+            "approvals": [
+                {
+                    "approval_id": "appr-3",
+                    "tool": "create_support_ticket",
+                    "args": {
+                        "employee_name": "Bob",
+                        "issue_type": "VPN",
+                        "description": "Cannot connect",
+                        "internal_note": "INTERNAL-SENTINEL",
+                    },
+                    "status": "pending",
+                }
+            ],
+        }
+    )
+
+    assert payload["execution_status"] == "awaiting_approval"
+    assert payload["approvals"][0]["args"] == {
+        "employee_name": "Bob",
+        "issue_type": "VPN",
+        "description": "Cannot connect",
+    }
+    assert "INTERNAL-SENTINEL" not in json.dumps(payload)

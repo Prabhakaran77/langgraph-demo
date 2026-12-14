@@ -49,6 +49,7 @@ fallback.
 | `POST` | `/api/session` | Create or resume a session and fetch display history | JSON |
 | `DELETE` | `/api/session/{session_id}` | Drop a session | JSON |
 | `POST` | `/api/chat` | Run one chat turn | SSE stream |
+| `POST` | `/api/chat/resume` | Approve or reject a paused tool call (admin) | SSE stream |
 | `GET` | `/api/ready` | Readiness checks for agent, sessions, platform | JSON |
 | `GET` | `/api/platform/catalog` | Model/tool/agent/guardrail catalog (authenticated) | JSON |
 | `GET` | `/api/platform/evaluation` | Retrieval/answer evaluation and release gate | JSON |
@@ -61,13 +62,16 @@ fallback.
 
 ### Access control
 
-`/api/session`, `/api/chat`, and `DELETE /api/session/{id}` resolve a trusted
-`RetrievalAccess` at the HTTP boundary. `create_app()` accepts an
-`access_resolver`; otherwise the explicit `AgentRuntime.access_context` is
-used. There is no anonymous fallback.
+`/api/session`, `/api/chat`, `/api/chat/resume`, and `DELETE /api/session/{id}`
+resolve a trusted `RetrievalAccess` at the HTTP boundary. `create_app()` accepts
+an `access_resolver`; otherwise the explicit `AgentRuntime.access_context` is
+used, or OIDC when configured. A loopback-only local-development identity may be
+enabled explicitly for local runs. There is no anonymous fallback.
 
 - Missing or invalid access → HTTP `401` with `{"detail": "Authentication required."}`.
 - Existing session used under a different access fingerprint → HTTP `403`.
+- `/api/chat/resume` requires the `admin` ACL tag; other authenticated users get
+  HTTP `403`.
 - Health endpoints remain public and expose no identity or retrieval content.
 
 Chat requests never accept tenant, principal, or ACL identity in the JSON body.
@@ -107,9 +111,16 @@ Response:
   "model": "gemini-3.1-flash-lite",
   "max_correction_attempts": 2,
   "examples": ["My VPN stopped working. My name is Bob Smith."],
-  "contract_version": "1.4"
+  "contract_version": "1.4",
+  "checkpointed": true,
+  "is_admin": false,
+  "pending_approval": {}
 }
 ```
+
+`is_admin` reflects the caller's `admin` ACL tag. `pending_approval` is the
+projected approval request that survives a refresh or server restart; it is `{}`
+when no action is waiting. Approval argument fields are allowlisted by tool.
 
 Each `history` item has `id`, `user`, `assistant`, and `created_at`. The
 `assistant` object uses the same shape as the `final` SSE payload below.
@@ -139,7 +150,26 @@ Request:
 ```
 
 `message` must be 1–8000 characters after trimming. An empty or whitespace-only
-message returns HTTP `422`.
+message returns HTTP `422`. Input that matches the prompt-injection/injection
+guardrail policy returns HTTP `400` before the graph runs.
+
+### 2.4.1 `POST /api/chat/resume`
+
+Admin-only. Resumes the durable graph after an `approval_required` event:
+
+```json
+{
+  "session_id": "hex-id",
+  "approval_id": "approval-id-from-the-event",
+  "decision": "approve",
+  "reason": "optional, at most 500 characters"
+}
+```
+
+`decision` must be `approve` or `reject`. The response is the same SSE contract
+as `/api/chat`. If several actions are pending in one batch, the selected action
+uses the requested decision and the remaining actions are rejected. No tool
+runs before a valid admin decision is recorded.
 
 Response headers:
 
@@ -204,6 +234,7 @@ same execution steps as `timeline`; clients may use either.
 | `tool` | A tool call finished | `tool` (projected public payload), `timeline`, `activity`, `current_status`, `contract_version` |
 | `evaluation` | The judge returned a result | `evaluation` (public fields only), `timeline`, `activity`, `current_status`, `contract_version` |
 | `correction` | A failed draft is being corrected | `correction`, `timeline`, `activity`, `current_status`, `contract_version` |
+| `approval_required` | A sensitive tool paused for admin approval | `approval` (projected request), `assistant`, `current_status`, `contract_version` |
 | `final` | Terminal success path | `assistant` (projected, including `citations`), `session_id`, `activity`, `request_id`, `turn_id`, `contract_version` |
 | `error` | Terminal failure, busy session, or internal error | `message`, projected optional `assistant`/`timeline`, `activity`, `request_id`, `turn_id`, `contract_version` |
 
@@ -228,6 +259,7 @@ same execution steps as `timeline`; clients may use either.
   "timeline": [],
   "tools": [],
   "citations": [],
+  "approvals": [],
   "plan": {},
   "evaluations": [],
 +  "evaluation": {},
@@ -448,6 +480,38 @@ when no chunk ID is available) and is also returned in stored session history.
 A zero-hit retrieval returns an explicit no-evidence context, `citations: []`,
 and `retrieval.zero_hit: true`; it does not invent sources.
 
+### 3.10 `approval_required` payload
+
+```json
+{
+  "contract_version": "1.4",
+  "type": "approval_required",
+  "turn_id": "1",
+  "session_id": "hex-id",
+  "user": "The user message that triggered the pause",
+  "approvals": [
+    {
+      "approval_id": "approval-id",
+      "call_id": "call-id",
+      "tool": "create_support_ticket",
+      "label": "Creating Support Ticket",
+      "args": {
+        "employee_name": "Alice",
+        "issue_type": "VPN",
+        "description": "Cannot connect"
+      },
+      "status": "pending"
+    }
+  ],
+  "count": 1
+}
+```
+
+Only allowlisted argument fields are exposed. Unknown tools are projected as
+`unsupported` with empty arguments; their name, arguments, and output never
+cross the public boundary. The same projected request appears in
+`assistant.approvals` and in `POST /api/session` as `pending_approval`.
+
 ---
 
 ## 4. Error behavior
@@ -455,7 +519,9 @@ and `retrieval.zero_hit: true`; it does not invent sources.
 | Condition | Behavior |
 | --- | --- |
 | Empty message | HTTP `422` before the stream opens |
+| Guardrail-blocked input | HTTP `400` before the stream opens; no turn is stored |
 | Missing/invalid access context | HTTP `401` before the stream opens |
+| Non-admin approval resume | HTTP `403` before the stream opens |
 | Session reused with a different access fingerprint | HTTP `403` before the stream opens |
 | Session already processing | One `error` event: "The agent is still processing the previous message." |
 | Agent exception | One terminal `error` event with `assistant.verification="failed"`; the message is generic and exception text/stack details are never serialized; no history entry is stored |
@@ -477,6 +543,10 @@ and `retrieval.zero_hit: true`; it does not invent sources.
   fallback, citations, and error mapping.
 - `tests/test_web_access.py` covers HTTP 401/403 behavior and session access
   binding.
+- `tests/test_durable_execution.py` covers checkpoint restart, graph HITL
+  interrupts, admin resume, and projected pending approvals.
+- `tests/test_public_payloads.py` covers approval argument allowlisting and
+  unknown-tool withholding.
 - `tests/test_retrieval_graph_boundary.py` covers graph authorization-artifact
   verification (including denial of content-only KB tools) and cross-turn
   access binding.
@@ -521,3 +591,4 @@ parallel-run period for the legacy UI.
 | 1.3 | 2026-12-12 | Fail-closed retrieval access at the HTTP boundary (401/403), authorization-scoped citations/retrieval, and access-binding tests |
 | 1.4 | 2026-12-13 | Public/internal payload separation: allowlisted tool projection, deny-by-default unknown tools, bounded KB summaries/evidence, removal of evaluator internals, `contract_version` on every event/response, and history re-projection |
 | 1.4 + platform addendum | 2026-12-13 | Additive `/api/ready` and `/api/platform/*` routes (catalog, evaluation, approvals, audit, memory search, MCP). Chat and SSE shapes are unchanged; platform responses are authenticated and admin-gated |
+| 1.4 + HITL addendum | 2026-12-14 | Additive `approval_required` SSE event, `POST /api/chat/resume`, `assistant.approvals`, session `is_admin`/`pending_approval`, and allowlisted approval arguments. Existing frames remain compatible; contract version stays 1.4 |

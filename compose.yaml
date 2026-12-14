@@ -30,6 +30,10 @@ services:
       WEB_HOST: 0.0.0.0
       WEB_PORT: 8000
       DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-nexus}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-nexus}}
+      # Local-only trusted identity for the loopback-published API. OIDC (when
+      # configured) takes precedence, and production must leave this disabled.
+      NEXUS_LOCAL_DEV: ${NEXUS_LOCAL_DEV:-1}
+      NEXUS_LOCAL_ACL_TAGS: ${NEXUS_LOCAL_ACL_TAGS:-employee,admin}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

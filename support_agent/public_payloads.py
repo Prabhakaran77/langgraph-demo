@@ -231,7 +231,12 @@ def _arg(record: Mapping[str, Any], key: str, *, max_chars: int = 200) -> str:
     return protect_text(args.get(key), None, max_chars=max_chars, collapse=True)
 
 
-def _public_args(record: Mapping[str, Any], allowed: Sequence[str]) -> Dict[str, str]:
+def _public_args(
+    record: Mapping[str, Any],
+    allowed: Sequence[str],
+    *,
+    max_chars: int = 200,
+) -> Dict[str, str]:
     args = record.get("args")
     if not isinstance(args, Mapping):
         return {}
@@ -239,7 +244,7 @@ def _public_args(record: Mapping[str, Any], allowed: Sequence[str]) -> Dict[str,
     for key in allowed:
         if key not in args:
             continue
-        value = protect_text(args.get(key), None, max_chars=200, collapse=True)
+        value = protect_text(args.get(key), None, max_chars=max_chars, collapse=True)
         if value:
             public[key] = value
     return public
@@ -746,6 +751,109 @@ def project_tool_timeline(
 
 
 # ---------------------------------------------------------------------------
+# Human-in-the-loop approval projection
+# ---------------------------------------------------------------------------
+
+APPROVAL_STATUSES = {"pending", "approved", "rejected"}
+APPROVAL_ARG_CHARS = 1000
+APPROVAL_ARGS = {
+    "search_vpn_knowledge_base": ("query",),
+    "check_vpn_user": ("employee_name",),
+    "create_support_ticket": ("employee_name", "issue_type", "description"),
+    "update_ticket": ("ticket_id", "status", "description"),
+    "provision_vpn_user": ("employee_name",),
+}
+
+
+def project_approvals(
+    approvals: Any, context: Optional[PublicContext] = None
+) -> List[Dict[str, Any]]:
+    """Project pending tool approvals without exposing internal arguments.
+
+    Only the small set of argument fields already allowed for tool activity is
+    public. Unknown tools keep their approval id so an administrator can still
+    reject them, but their name and arguments are never echoed back.
+    """
+
+    context = context or PublicContext()
+    if not isinstance(approvals, list):
+        return []
+    public: List[Dict[str, Any]] = []
+    for item in approvals:
+        if not isinstance(item, Mapping):
+            continue
+        approval_id = protect_text(
+            item.get("approval_id"), None, max_chars=128, collapse=True
+        )
+        if not approval_id:
+            continue
+        call_id = protect_text(item.get("call_id"), None, max_chars=128, collapse=True)
+        tool_name = str(item.get("tool") or "")
+        status = protect_text(item.get("status"), None, max_chars=20, collapse=True)
+        if status not in APPROVAL_STATUSES:
+            status = "pending"
+        spec = TOOL_REGISTRY.get(tool_name)
+        if spec is None:
+            context.note_blocked(tool_name)
+            public.append(
+                {
+                    "approval_id": approval_id,
+                    "call_id": call_id,
+                    "tool": "unsupported",
+                    "label": "Unsupported action",
+                    "args": {},
+                    "status": status,
+                    "warning": "This approval references an unknown tool.",
+                }
+            )
+            continue
+        public.append(
+            {
+                "approval_id": approval_id,
+                "call_id": call_id,
+                "tool": tool_name,
+                "label": spec.label,
+                "args": _public_args(
+                    item,
+                    APPROVAL_ARGS.get(tool_name, spec.args),
+                    max_chars=APPROVAL_ARG_CHARS,
+                ),
+                "status": status,
+            }
+        )
+    return public[:MAX_ITEMS]
+
+
+def project_approval_request(
+    payload: Any, context: Optional[PublicContext] = None
+) -> Dict[str, Any]:
+    """Project an interrupt payload returned by the graph."""
+
+    if not isinstance(payload, Mapping):
+        return {}
+    approvals = project_approvals(payload.get("approvals"), context)
+    if not approvals:
+        return {}
+    projected: Dict[str, Any] = {
+        "type": "approval_required",
+        "turn_id": protect_text(
+            payload.get("turn_id"), None, max_chars=80, collapse=True
+        ),
+        "session_id": protect_text(
+            payload.get("session_id"), None, max_chars=64, collapse=True
+        ),
+        "approvals": approvals,
+        "count": len(approvals),
+    }
+    user_text = protect_text(
+        payload.get("user"), None, max_chars=8000, collapse=False
+    )
+    if user_text:
+        projected["user"] = user_text
+    return projected
+
+
+# ---------------------------------------------------------------------------
 # Plan, evaluation, timeline, assistant and history projection
 # ---------------------------------------------------------------------------
 
@@ -1107,6 +1215,7 @@ def project_assistant(
             data.get("correction_attempts"), maximum=100
         ),
         "demo_mode": bool(data.get("demo_mode")),
+        "approvals": project_approvals(data.get("approvals"), context),
         "created_at": protect_text(
             data.get("created_at"), None, max_chars=64, collapse=True
         ),

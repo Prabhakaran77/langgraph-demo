@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from ..db import PROJECT_ROOT
+from ..rag.access import ensure_retrieval_access
 from .approvals import ApprovalManager
 from .audit import AuditLog
 from .evaluation import (
@@ -29,10 +30,10 @@ from .evaluation import (
 from .guardrails import GuardrailPipeline
 from .jobs import JobContext, JobManager
 from .llm_perf import (
+    InMemoryResponseCache,
     LLMBudget,
     LLMExecutor,
     SQLiteResponseCache,
-    InMemoryResponseCache,
     vllm_status,
 )
 from .mcp_http import MCPFederation

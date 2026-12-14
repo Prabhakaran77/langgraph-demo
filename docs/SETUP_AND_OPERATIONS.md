@@ -101,9 +101,17 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `RETRIEVAL_BACKEND` | No | `faiss` | `faiss` (default) or `pgvector` (opt-in). |
 | `RETRIEVAL_FALLBACK_ENABLED` | No | `false` | When explicitly enabled, use FAISS only for a transient pgvector failure; reported as `faiss-fallback`. Never used for authorization, configuration, schema, validation, or programming failures. |
 | `RETRIEVAL_K` | No | `4` | Final authorized result count (clamped to 1–20). |
-| `RETRIEVAL_TENANT_ID` | CLI/local web | — | Explicit authenticated tenant for the local bootstrap. No anonymous default. |
-| `RETRIEVAL_PRINCIPAL_ID` | CLI/local web | — | Explicit authenticated principal for the local bootstrap. |
-| `RETRIEVAL_ACL_TAGS` | CLI/local web | — | Comma-separated ACL tags for the local bootstrap; at least one is required. |
+| `RETRIEVAL_TENANT_ID` | CLI; local web fallback optional | — | Explicit authenticated tenant for the local bootstrap. |
+| `RETRIEVAL_PRINCIPAL_ID` | CLI; local web fallback optional | — | Explicit authenticated principal for the local bootstrap. |
+| `RETRIEVAL_ACL_TAGS` | CLI; local web fallback optional | — | Comma-separated ACL tags for the local bootstrap; at least one is required. |
+| `NEXUS_LOCAL_DEV` | No | blank = loopback auto | Allow the trusted local web identity when OIDC and `RETRIEVAL_*` are absent. Automatic use is restricted to loopback clients with a loopback `Host` and no forwarded headers; `1` is an explicit local opt-in for Compose/non-loopback binds. Never enable in production. |
+| `NEXUS_LOCAL_TENANT_ID` | No | `demo` | Tenant for the local web fallback identity. |
+| `NEXUS_LOCAL_PRINCIPAL_ID` | No | `local-developer` | Principal for the local web fallback identity. |
+| `NEXUS_LOCAL_ACL_TAGS` | No | `employee,admin` | ACL tags for the local web fallback identity; the admin tag exists only for local approval demos. |
+| `NEXUS_HITL_ENABLED` | No | `1` | Pause configured sensitive tools for admin approval; requires durable execution. |
+| `NEXUS_HITL_TOOLS` | No | `provision_vpn_user,update_ticket` | Comma-separated tool names that require approval; add `create_support_ticket` to gate ticket creation. |
+| `NEXUS_RAG_CACHE` | No | `0` | Enable the bounded access-scoped retrieval result cache on the non-iterative KB path. |
+| `NEXUS_RAG_CACHE_ENTRIES` | No | `128` | Maximum cache entries (bounded 1–4096). |
 | `RAG_SCHEMA` | No | `nexus` | PostgreSQL schema for M4 tables. |
 | `RAG_CHUNK_STRATEGY` | No | `recursive` | `fixed`, `recursive`, `heading`, or `sentence`; `semantic` fails closed. |
 | `EMBEDDING_PROVIDER` | No | `gemini` | `gemini` or `fake` for offline pipeline tests. |
@@ -241,9 +249,16 @@ arguments or the HTTP request body.
 
 - Tenant IDs must match exactly. ACLs use set intersection (OR). Missing, empty,
   or malformed document metadata is denied, never treated as public.
-- The CLI and local web app read `RETRIEVAL_TENANT_ID`,
-  `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS` at startup. If any is
-  missing, retrieval fails closed with a configuration error.
+- The CLI reads `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and
+  `RETRIEVAL_ACL_TAGS` at startup. If any is missing, retrieval fails closed
+  with a configuration error.
+- The local web app uses those values when present. If OIDC and all
+  `RETRIEVAL_*` values are absent, a loopback bind may use the explicit
+  `NEXUS_LOCAL_*` development identity. Automatic use additionally requires a
+  loopback request client, a loopback `Host` header, and no forwarded headers.
+  A non-loopback bind requires `NEXUS_LOCAL_DEV=1` and should only be used for
+  local Compose. There is no anonymous fallback: a misconfigured production
+  bind still returns HTTP 401.
 - A deployed web app should pass a trusted `access_resolver` to `create_app()`.
   Missing/invalid access returns HTTP 401. Sessions are bound to the access
   fingerprint and return HTTP 403 if reused with a different identity.
@@ -273,13 +288,13 @@ python -m pytest -o addopts='' -q
 Expected:
 
 ```text
-192 passed, 6 skipped
+364 passed, 6 skipped
 ```
 
 With `TEST_DATABASE_URL` pointing at the local `nexus_test` database:
 
 ```text
-194 passed, 4 skipped
+366 passed, 4 skipped
 ```
 
 The two opt-in live tests and two optional-framework tests are skipped; the two
@@ -332,9 +347,10 @@ Tracing sends conversation content to LangSmith. Review retention/privacy before
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `GEMINI_API_KEY` missing/auth error | No key or invalid key | Set a valid key in `.env` or the environment. |
-| `Configuration error: Authenticated retrieval access is required` | Missing `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, or `RETRIEVAL_ACL_TAGS` | Set all three explicitly; there is no anonymous or demo fallback. |
-| Web returns `401 Authentication required` | No trusted resolver and no explicit local access context | Configure `access_resolver` or the local identity variables. |
+| `Configuration error: Authenticated retrieval access is required` | Missing `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, or `RETRIEVAL_ACL_TAGS` | Set all three explicitly for the CLI, or run the web app on a loopback bind with the local-development identity enabled. There is no anonymous fallback. |
+| Web returns `401 Authentication required` | No trusted resolver and no explicit local access context | Configure `access_resolver`, OIDC, the `RETRIEVAL_*` identity, or the loopback-only `NEXUS_LOCAL_*` fallback. |
 | Web returns `403` for an existing session | The session belongs to a different access fingerprint | Start a new session under the current identity. |
+| Approval resume returns `403` | Caller lacks the `admin` ACL tag | Resolve the approval with an administrator identity; local loopback identity includes `admin` only for development. |
 | KB tool returns only a permission error | Access context is missing, malformed, or unauthorized | Check the identity variables/resolver and the document tenant/ACL metadata. |
 | Model 404/not found | `GEMINI_MODEL` unavailable to the account | Set a model your account can use, or remove the override to use `gemini-3.1-flash-lite`. |
 | 400 about `thinking_level` | Model rejects `minimal` | Set `GEMINI_THINKING_LEVEL=` (empty) or change model. |
@@ -348,7 +364,7 @@ Tracing sends conversation content to LangSmith. Review retention/privacy before
 | `.env` values unexpectedly win in CI | `load_dotenv(override=True)` | Unset/avoid conflicting `.env` values or provide only process env in CI. |
 | CLI shows `LangSmith tracing disabled` | Tracing flag not set | Set `LANGCHAIN_TRACING_V2=true` and a key. |
 | Agent says it could not verify | Judge unavailable/outage | Check Gemini quota/model; this is the intended safe path, not a silent pass. |
-| Side effect repeats after restart | No durable checkpointer/ledger | Expected limitation; see below. |
+| Side effect repeats after restart | Durable execution was explicitly disabled or storage is misconfigured | Keep `NEXUS_DURABLE_EXECUTION=1` and use a persistent `SUPPORT_DB_PATH`. |
 
 ## 13. Safe handling of API keys
 
@@ -361,8 +377,13 @@ Tracing sends conversation content to LangSmith. Review retention/privacy before
 
 ## 14. Known operational limitations
 
-- **No durable conversation/session state.** There is no checkpointer. Restarting loses messages, consent, active ticket mapping, and the dedupe ledger.
-- **No cross-process dedupe.** A repeated side effect after restart is possible.
+- **Durable execution is local by default.** The web app enables a SQLite
+  checkpointer and operation ledger unless `NEXUS_DURABLE_EXECUTION=0` is set
+  for an explicitly ephemeral run. Multi-instance production deployments still
+  need shared durable storage; the local SQLite files are not a clustered store.
+- **Human approval is only as strong as identity.** HITL approvals are
+  admin-gated, but production roles must come from a real identity provider;
+  the local `admin` tag is a development convenience.
 - **SQLite demo data is not a production identity/ticketing system.** It is seeded with Alice and Bob.
 - **One shared model for all roles.** Planner, executor, and judge use the same Gemini model instance.
 - **Judge fallibility.** The judge is an LLM; deterministic guards reduce but do not eliminate errors.
@@ -373,7 +394,11 @@ Tracing sends conversation content to LangSmith. Review retention/privacy before
 - **FAISS index deserialization is trusted-input only.** `allow_dangerous_deserialization=True` should only be used with repository-controlled index files.
 - **No migration framework.** SQLite schema changes rely on `CREATE TABLE IF NOT EXISTS`; M4 uses a small plain-SQL migration runner for pgvector.
 - **M4 pgvector is opt-in.** FAISS remains the default until E-04 and G4. Live E-04/E-05/E-06 are blocked on key rotation.
-- **Retrieval identity is a trusted boundary, not a full auth provider.** The CLI/local web bootstrap reads explicit env values; deployments must supply a trusted `access_resolver`. Authentication-provider integration and ACL administration remain later work.
+- **Retrieval identity is a trusted boundary, not a full auth provider.** The
+  CLI and explicit `RETRIEVAL_*` bootstrap use environment values; the web app
+  can use OIDC or the loopback-only development fallback. Deployments must
+  supply a trusted `access_resolver`/identity provider and manage ACLs outside
+  this demo.
 - **M4 gold labels are provisional.** `rag-gold-v1` is not frozen.
 - **Empty-draft/executor-error pass guard is incomplete.** See `docs/PROMPTS_AND_EVALUATION.md`.
 
@@ -384,12 +409,13 @@ For a new environment:
 1. `python3 -m venv .venv`
 2. `source .venv/bin/activate`
 3. `pip install -r requirements-dev.txt`
-4. `cp .env.example .env` and set `GEMINI_API_KEY`, `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS`
+4. `cp .env.example .env` and set `GEMINI_API_KEY`; set `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS` explicitly for the CLI (the loopback web app has a local fallback)
 5. confirm `faiss_index/` exists
 6. `python init_db.py`
 7. optional: `docker compose up -d`, set `TEST_DATABASE_URL`, and run the pgvector tests
-8. `pytest -q` → 192 passed, 6 skipped (194/4 with `TEST_DATABASE_URL`)
+8. `pytest -q` → 364 passed, 6 skipped (366/4 with `TEST_DATABASE_URL`)
 9. `ruff check . --exclude .venv`
 10. `python main.py` → ask a VPN question
-11. optionally `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py` **only after key rotation**
-12. optionally enable LangSmith
+11. `python web_app.py` → open `http://127.0.0.1:8000`; for approval demos set `NEXUS_HITL_TOOLS=create_support_ticket`
+12. optionally `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py` **only after key rotation**
+13. optionally enable LangSmith

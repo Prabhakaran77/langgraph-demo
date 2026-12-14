@@ -1,14 +1,14 @@
 # NEXUS Progress Dashboard
 
-- **Last updated:** 2026-12-13
-- **Current phase:** M13 offline integration, demo, and benchmark complete; gate sign-offs pending
-- **Implementation status:** **M4 + advanced RAG + platform layer + M13 integration harness implemented and offline-validated** (M3 approved at G3; live E-04/E-05/E-06 blocked pending key rotation)
-- **Current milestone:** M13 offline evidence complete; GF/live demo pending credentials and owner review; G1/G2 deferred; G0 key rotation unconfirmed
+- **Last updated:** 2026-12-14
+- **Current phase:** working-product stabilization; HITL approvals, grounded retrieval, local setup, and vanilla UI verified; enterprise hardening deferred
+- **Implementation status:** **M4 + advanced RAG + platform layer + M13 integration harness implemented and offline-validated** (M3 approved at G3; live E-04/E-05/E-06 remain blocked pending key rotation)
+- **Current milestone:** M13 offline evidence complete; working-product stabilization in progress; GF/live demo and owner review pending
 - **M4 design:** `docs/M4_RAG_DESIGN.md` (approved and implemented 2026-12-12)
 - **Platform design:** `docs/PLATFORM_MODULES.md` (implemented 2026-12-13)
 - **Branch:** `latest`
-- **Current tests:** `282 passed, 6 skipped` (offline; live/pgvector suites opt-in)
-- **Frontend checks:** `npm run lint`, `npm run build`, and Vitest `npm test`
+- **Current tests:** `366 passed, 4 skipped` with `TEST_DATABASE_URL`; `364 passed, 6 skipped` on the default offline path (370 collected)
+- **Frontend checks:** `npm run lint`, `npm run build`, Vitest `npm test`, and vanilla `node --test web/contract.test.js`
 - **Repository cleanup commit:** `adfe2478` (pushed to `origin/latest`)
 - **M4 implementation commits:** `4402783e` (implementation), `05417945` (pgvector bootstrap fix), `45bdea8b` (G4 evidence package); all pushed to `origin/latest`
 - **Approval:** M4 design and experiment plan approved 2026-12-12; M0–M3 scope approved earlier
@@ -30,7 +30,7 @@
 | Interview bank | Draft complete | `INTERVIEW_QUESTIONS.md` |
 | Git hygiene | Complete | Secrets/venv/caches/db untracked and ignored |
 | Secret rotation | **Blocked on user** | Keys were previously tracked; ADR-008 |
-| Live Gemini verification | Unverified (pre-rotation evidence) | Earlier `2 passed` run; re-run required after rotation |
+| Live Gemini verification | Verified locally 2026-12-14; key-rotation history remains owner-controlled | One grounded VPN query succeeded with 4 citations and a verified judge result; this does not prove quota longevity or resolve the earlier key-exposure history |
 | LangSmith verification | Deferred to M9 | No live key/project |
 | API/SSE contract | Complete | `docs/API_CONTRACT.md` v1.4 (public projection, KB summaries/evidence, `contract_version`) |
 | Structured turn telemetry | Complete | `support_agent/observability.py` |
@@ -38,7 +38,11 @@
 | Typed tool contract | Complete | `support_agent/tool_contract.py`; retry/timeout/error taxonomy tests |
 | Activity event contract | Complete | `support_agent/activity.py`; SSE `activity`; contract tests |
 | React/TypeScript shell | Complete (G3 approved) | `frontend/`; lint/build/tests clean; citations added in M4 |
-| UI stream/history/error parity | Partial | Stream, history, retry, responsive, citations, and public projection verified; approvals/durable history remain |
+| UI stream/history/error parity | Complete (vanilla); React preview partial | Stream, history, retry, responsive, citations, approvals, and public projection verified in `web/`; React approval cards remain |
+| Human-in-the-loop approvals | Complete (vanilla + API); live local smoke verified | Graph interrupt/resume, admin-only `/api/chat/resume`, allowlisted public approval projection, durable pending state, approve/reject UI |
+| Local setup | Verified on loopback | `.env.example`, `init_db.py`, `python web_app.py`; `/api/health`, `/api/ready`, `/`, session, and a live Gemini query with 4 citations |
+| Grounded VPN answers | Verified live (local) | FAISS retrieval, citation projection, score 100 in local smoke; retrieval-quality gold labels still provisional |
+| Prompt-injection defense | Implemented | Guardrail input rejection, untrusted retrieved-context wrapper, prompt v3, tool-boundary authorization |
 | M4 RAG design | Approved + implemented | `docs/M4_RAG_DESIGN.md` |
 | M4 ingestion + pgvector | Complete (offline) | 9 docs / 96 chunks / 0 errors; integration tests; Docker Compose |
 | M4 citations + API/UI | Complete | API v1.4; vanilla + React source cards and evidence lists; citation tests |
@@ -174,6 +178,41 @@ optional-framework parity tests, and the two pgvector tests that require
 `TEST_DATABASE_URL`. No live Gemini, embedding, or database call was made for
 P0-3. The optional PostgreSQL suite must be rerun by the owner when a test
 database is available.
+
+### Working-product stabilization (2026-12-14)
+
+```text
+Command: .venv/bin/python -m pytest -q
+Default: 364 passed, 6 skipped (370 collected)
+With TEST_DATABASE_URL: 366 passed, 4 skipped
+Remaining skips: 2 live-provider tests gated by RUN_LIVE_TESTS, 2 optional-framework imports
+Ruff: All checks passed
+Vanilla contract: node --test web/contract.test.js -> 10 passed
+JS syntax: node --check web/app.js; node --check web/contract.js
+Frontend: npm run lint clean; npm test -> 10 passed; npm run build passed
+Compose: docker compose config valid; local pgvector/pg17 container healthy; pgvector tests pass
+Local server: /api/health and /api/ready 200; / served 200; /api/session returns is_admin and pending_approval
+Live query: Gemini gemini-3.1-flash-lite; FAISS; 4 hits; 4 citations; verification verified, score 100
+Live approval: create_support_ticket paused, projected allowlisted args, session restored pending approval, admin reject resumed to final
+```
+
+- Added the public HITL approval projection and static UI approval cards. Only
+  allowlisted argument fields are exposed; unknown tools are withheld.
+- Added admin-only approval resume wiring in the vanilla UI, pending-approval
+  restoration from `POST /api/session`, composer locking, and safe rejection.
+- Added guardrail rejection for chat input, untrusted retrieved-context markers,
+  prompt version `2026-12-03.v3`, and optional access-scoped retrieval caching.
+- Added the loopback-only local development identity fallback. OIDC and
+  `RETRIEVAL_*` take precedence; automatic fallback also requires a loopback
+  client, a loopback `Host` header, and no forwarding headers. Non-loopback
+  binds without explicit opt-in remain fail-closed. The local Compose stack
+  opts in.
+- Added offline LLM performance tests for cache scoping/expiry/LRU, SQLite
+  persistence, routing fallback, budgets, and the configuration-only vLLM
+  interface (no GPU or live vLLM claim).
+- No commit, push, deploy, credential rotation, or enterprise SSO integration
+  was performed. PostgreSQL integration tests ran only against the existing
+  local disposable test database.
 
 ### M13 integration, demo, and benchmark (2026-12-13)
 
@@ -761,6 +800,28 @@ not live-embedding quality evidence. See
 - **No live Gemini, embedding, pgvector, LangSmith, Cloud Run, or GPU call was
   made.** Live seven-scenario demo and credentialed quality runs remain blocked.
   Owner gate sign-offs (G0–G2, G4–G12, GF) remain outstanding.
+
+### 2026-12-14 — working-product stabilization
+
+- Added graph HITL approval projection to the public boundary and the vanilla
+  UI: approval cards, admin approve/reject with reason, pending approval
+  restoration, composer locking, and safe error handling.
+- Added `NEXUS_HITL_TOOLS` so ticket creation can require admin approval; the
+  default remains consent-guarded ticket creation without extra approval.
+- Added guardrail rejection at `/api/chat`, untrusted retrieved-context markers,
+  prompt version `2026-12-03.v3`, and optional access-scoped retrieval caching
+  (`NEXUS_RAG_CACHE`, disabled by default).
+- Added a loopback-only local development identity fallback; OIDC and
+  `RETRIEVAL_*` take precedence, and non-loopback binds remain fail-closed.
+- Verified locally: health/ready/UI/session, one live Gemini VPN query with
+  FAISS and 4 citations (verified, score 100), and a live
+  `create_support_ticket` approval pause plus admin rejection resume.
+- Validation: `366 passed, 4 skipped` with `TEST_DATABASE_URL` (`364 passed,
+  6 skipped` offline); Ruff clean; vanilla contract 10 passed; JS syntax checks
+  clean; frontend lint/test/build clean; Compose config valid and local pgvector
+  tests pass.
+- No commit, push, deploy, credential rotation, or enterprise SSO integration
+  was performed.
 
 ---
 

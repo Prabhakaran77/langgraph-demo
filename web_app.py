@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import atexit
 import os
+from urllib.parse import urlsplit
 
 import tech_support_agent as support_agent
 from support_agent.platform.checkpoint import checkpoint_status, create_checkpointer
@@ -20,7 +21,7 @@ from support_agent.platform.idempotency import get_operation_ledger
 from support_agent.platform.metrics import configure_telemetry
 from support_agent.platform.oidc import OIDCAuth, OIDCSettings
 from support_agent.platform.services import build_platform_services
-from support_agent.rag.access import AccessContextError
+from support_agent.rag.access import AccessContextError, RetrievalAccess
 from support_agent.rag.retrieval import FaissRetriever
 from support_agent.tracing import langsmith_status
 from support_agent.web import AgentRuntime, create_app
@@ -31,10 +32,87 @@ _oidc_settings = OIDCSettings.from_env()
 _oidc_auth = OIDCAuth(_oidc_settings) if _oidc_settings is not None else None
 _telemetry = configure_telemetry()
 
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _local_dev_requested() -> bool:
+    """Return whether the trusted local development identity may be used.
+
+    The fallback is only active for a loopback bind unless an operator opts in
+    explicitly (for example in the local Docker Compose stack). A deployment
+    binding to 0.0.0.0 with no identity provider therefore still fails closed.
+    """
+
+    host = (os.getenv("WEB_HOST") or "127.0.0.1").strip().lower()
+    raw = os.getenv("NEXUS_LOCAL_DEV")
+    if raw is None or not raw.strip():
+        return host in {"127.0.0.1", "localhost", "::1", ""}
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _local_dev_explicit() -> bool:
+    raw = os.getenv("NEXUS_LOCAL_DEV")
+    return bool(raw and raw.strip().lower() in {"1", "true", "yes", "on"})
+
+
+def _loopback_hostname(value: str) -> bool:
+    host = (value or "").strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):
+        host = host.split("]", 1)[0].lstrip("[")
+    elif host.count(":") == 1:
+        host = host.rsplit(":", 1)[0]
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def _loopback_request(request) -> bool:
+    """Reject proxy/remote requests when the automatic local fallback is used."""
+
+    if request.headers.get("x-forwarded-for") or request.headers.get("forwarded"):
+        return False
+    client = getattr(request, "client", None)
+    if client is None or not _loopback_hostname(getattr(client, "host", "")):
+        return False
+    host_header = request.headers.get("host") or ""
+    try:
+        hostname = urlsplit(f"//{host_header}").hostname or ""
+    except ValueError:
+        return False
+    return _loopback_hostname(hostname)
+
+
 try:
     local_access = support_agent.local_access_from_env()
 except AccessContextError:
     local_access = None
+
+_auto_local_fallback = False
+if local_access is None and _oidc_auth is None and _local_dev_requested():
+    _local_tags = tuple(
+        part.strip()
+        for part in (os.getenv("NEXUS_LOCAL_ACL_TAGS") or "employee,admin").split(",")
+        if part.strip()
+    )
+    local_access = RetrievalAccess(
+        tenant_id=(os.getenv("NEXUS_LOCAL_TENANT_ID") or "demo").strip(),
+        principal_id=(os.getenv("NEXUS_LOCAL_PRINCIPAL_ID") or "local-developer").strip(),
+        acl_tags=_local_tags,
+    )
+    _auto_local_fallback = not _local_dev_explicit()
+
+
+def _local_access_resolver(request):
+    if not _auto_local_fallback:
+        return local_access
+    if not _loopback_request(request):
+        raise AccessContextError("local development identity requires loopback")
+    return local_access
 
 try:
     platform_retriever = FaissRetriever(vectorstore=support_agent.vectorstore)
@@ -64,12 +142,18 @@ _hitl_enabled = _durable and os.getenv("NEXUS_HITL_ENABLED", "1").strip().lower(
     "no",
     "off",
 }
+_hitl_tools = tuple(
+    part.strip()
+    for part in (os.getenv("NEXUS_HITL_TOOLS") or "").split(",")
+    if part.strip()
+)
 
 production_agent = support_agent.build_web_agent(
     checkpointer=_checkpointer,
     approval_manager=platform.approvals if _hitl_enabled else None,
     operation_ledger=_operation_ledger,
     hitl_enabled=_hitl_enabled,
+    hitl_tools=_hitl_tools or None,
     extra_tools=_extra_tools,
 )
 
@@ -81,6 +165,7 @@ runtime = AgentRuntime(
             approval_manager=platform.approvals if _hitl_enabled else None,
             operation_ledger=_operation_ledger,
             hitl_enabled=_hitl_enabled,
+            hitl_tools=_hitl_tools or None,
             demo_mode=True,
             extra_tools=_extra_tools,
         )
@@ -95,6 +180,7 @@ runtime = AgentRuntime(
 
 app = create_app(
     runtime,
+    access_resolver=_local_access_resolver if _auto_local_fallback else None,
     default_demo_mode=support_agent.demo_self_correction_requested(),
     durable_sessions=_durable,
     oidc_auth=_oidc_auth,
@@ -122,6 +208,18 @@ def main() -> None:
     port = int(os.getenv("WEB_PORT", "8000"))
     print(f"Acme VPN Support chat UI: http://{host}:{port}")
     print(f"Durable execution: {checkpoint_status(_checkpointer)}")
+    if _oidc_auth is not None:
+        print("Authentication: OIDC")
+    elif local_access is not None:
+        print(
+            "Authentication: local development identity "
+            f"({local_access.principal_id}; acl={','.join(local_access.acl_tags)})"
+        )
+    else:
+        print(
+            "Authentication: not configured. API requests will fail closed with 401. "
+            "Set OIDC or RETRIEVAL_* environment values."
+        )
     print(
         "OpenTelemetry: "
         + (

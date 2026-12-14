@@ -62,15 +62,18 @@ network abort + retry, reload history, new conversation, demo toggle, and
 and [`../EXPERIMENTS.md`](../EXPERIMENTS.md).
 
 Not yet verified: full accessibility audit, M4 citation cards in a browser smoke
-(contract/build only), approvals, durable history across restarts, automatic
-stream resume, cross-browser matrix, and long-conversation performance.
+(contract/build only), approval cards in the React client, durable history across
+restarts, automatic stream resume, cross-browser matrix, and long-conversation
+performance.
 
-## Not yet implemented
+## Not yet implemented (React preview)
 
-- authentication/authorization (M12)
-- durable server-side conversation history (M7)
+- approval cards (the backend and vanilla UI support them)
+- durable server-side conversation history in this client
 - token-level streaming (the API emits terminal and activity events only)
-- approval cards (M7)
+
+Authentication and authorization are enforced by the backend; this preview has
+no separate login UI.
 
 ## Checks
 

@@ -27,11 +27,20 @@
     unsupported: true,
   };
   var RESULT_KINDS = { summary: true, legacy: true, denied: true };
+  var APPROVAL_STATUSES = { pending: true, approved: true, rejected: true };
   var TOOL_ARGS = {
     search_vpn_knowledge_base: ["query"],
     check_vpn_user: ["employee_name"],
     create_support_ticket: ["employee_name", "issue_type"],
     update_ticket: ["ticket_id", "status"],
+    provision_vpn_user: ["employee_name"],
+    unsupported: [],
+  };
+  var APPROVAL_ARGS = {
+    search_vpn_knowledge_base: ["query"],
+    check_vpn_user: ["employee_name"],
+    create_support_ticket: ["employee_name", "issue_type", "description"],
+    update_ticket: ["ticket_id", "status", "description"],
     provision_vpn_user: ["employee_name"],
     unsupported: [],
   };
@@ -177,9 +186,9 @@
       });
   }
 
-  function normalizeArgs(value, toolName) {
+  function normalizeArgs(value, toolName, allowedOverride) {
     var raw = record(value);
-    var allowed = TOOL_ARGS[toolName] || [];
+    var allowed = allowedOverride || TOOL_ARGS[toolName] || [];
     var args = {};
     for (var index = 0; index < allowed.length; index += 1) {
       var key = allowed[index];
@@ -193,6 +202,53 @@
       }
     }
     return Object.keys(args).length ? args : undefined;
+  }
+
+  function normalizeApproval(value) {
+    var raw = record(value);
+    var approvalId = text(raw.approval_id);
+    if (!approvalId) return null;
+    var tool = text(raw.tool);
+    var publicName = KNOWN_TOOLS[tool] ? tool : "unsupported";
+    var status = text(raw.status);
+    if (!APPROVAL_STATUSES[status]) status = "pending";
+    return {
+      approval_id: approvalId,
+      call_id: text(raw.call_id) || undefined,
+      tool: publicName,
+      label:
+        text(raw.label) ||
+        (publicName === "unsupported" ? "Sensitive action" : publicName),
+      args:
+        publicName === "unsupported"
+          ? undefined
+          : normalizeArgs(raw.args, publicName, APPROVAL_ARGS[publicName]),
+      status: status,
+      warning: text(raw.warning) || undefined,
+    };
+  }
+
+  function normalizeApprovals(value) {
+    if (!Array.isArray(value)) return [];
+    return value
+      .slice(0, 10)
+      .map(normalizeApproval)
+      .filter(function (item) {
+        return item !== null;
+      });
+  }
+
+  function normalizeApprovalRequest(value) {
+    var raw = record(value);
+    var approvals = normalizeApprovals(raw.approvals);
+    if (!approvals.length) return null;
+    return {
+      type: "approval_required",
+      turn_id: text(raw.turn_id) || undefined,
+      session_id: text(raw.session_id) || undefined,
+      approvals: approvals,
+      user: text(raw.user) || undefined,
+    };
   }
 
   function normalizePlan(value) {
@@ -373,12 +429,16 @@
       completedAt: text(raw.completed_at) || null,
       currentStatus: text(raw.current_status) || "",
       citations: citations(raw.citations),
+      approvals: normalizeApprovals(raw.approvals),
     };
   }
 
   return {
     CONTRACT_VERSION: CONTRACT_VERSION,
     normalizeArgs: normalizeArgs,
+    normalizeApproval: normalizeApproval,
+    normalizeApprovals: normalizeApprovals,
+    normalizeApprovalRequest: normalizeApprovalRequest,
     normalizeAssistant: normalizeAssistant,
     normalizeCorrection: normalizeCorrection,
     normalizeEvaluation: normalizeEvaluation,

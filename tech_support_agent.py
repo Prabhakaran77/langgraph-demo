@@ -229,6 +229,7 @@ def build_web_agent(
     approval_manager=None,
     operation_ledger=None,
     hitl_enabled: bool = False,
+    hitl_tools: Sequence[str] | None = None,
     demo_mode: bool = False,
     extra_tools: Sequence[Any] = (),
 ):
@@ -251,6 +252,7 @@ def build_web_agent(
         approval_manager=approval_manager,
         operation_ledger=operation_ledger,
         hitl_enabled=hitl_enabled,
+        hitl_tools=hitl_tools,
         demo_mode=demo_mode,
     )
 

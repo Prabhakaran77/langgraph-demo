@@ -26,23 +26,20 @@ import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .metrics import (
     LLM_CACHE_EVENTS,
     LLM_LATENCY_BUDGET,
     LLM_ROUTING,
-    PROVIDER_COST,
     PROVIDER_REQUESTS,
 )
 from .models import ModelSpec, ProviderResponse
 from .providers import (
-    ChatProvider,
     HTTPChatProvider,
     ModelRouter,
     ProviderBudgetExceeded,
     ProviderConfigurationError,
-    ProviderError,
     ProviderRegistry,
     ProviderUnavailable,
 )

@@ -221,3 +221,93 @@ test("mergeCitations deduplicates by chunk id", () => {
   assert.equal(merged[0].snippet, "first");
   assert.equal(merged[1].chunk_id, "chk-2");
 });
+
+test("normalizeApprovalRequest keeps only allowed approval fields and args", () => {
+  const request = contract.normalizeApprovalRequest({
+    type: "approval_required",
+    turn_id: "turn-1",
+    session_id: "session-1",
+    user: "Please provision my VPN",
+    approvals: [
+      {
+        approval_id: "appr-1",
+        call_id: "call-1",
+        tool: "provision_vpn_user",
+        args: {
+          employee_name: "Alice",
+          tenant_id: "demo",
+          acl_tags: ["internal"],
+          secret: "ARG-SENTINEL",
+        },
+        status: "pending",
+        idempotency_key: "INTERNAL-KEY",
+      },
+    ],
+    internal_state: "INTERNAL-STATE",
+  });
+
+  assert.equal(request.turn_id, "turn-1");
+  assert.equal(request.approvals.length, 1);
+  assert.equal(request.approvals[0].tool, "provision_vpn_user");
+  assert.deepEqual(request.approvals[0].args, { employee_name: "Alice" });
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(request.approvals[0], "idempotency_key"),
+    false,
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(request, "internal_state"),
+    false,
+  );
+});
+
+test("unknown approval tools are withheld and keep only the approval id", () => {
+  const request = contract.normalizeApprovalRequest({
+    approvals: [
+      {
+        approval_id: "appr-2",
+        tool: "mystery_sensitive_tool",
+        args: { employee_name: "ARG-SENTINEL" },
+        status: "pending",
+      },
+    ],
+  });
+
+  assert.equal(request.approvals.length, 1);
+  assert.equal(request.approvals[0].tool, "unsupported");
+  assert.equal(request.approvals[0].args, undefined);
+  assert.equal(request.approvals[0].label, "Sensitive action");
+});
+
+test("normalizeAssistant carries a safe approval list", () => {
+  const assistant = contract.normalizeAssistant({
+    id: "assistant-approval",
+    pending: false,
+    verification: "pending",
+    execution_status: "awaiting_approval",
+    approvals: [
+      {
+        approval_id: "appr-3",
+        tool: "create_support_ticket",
+        args: {
+          employee_name: "Bob",
+          issue_type: "VPN",
+          description: "Cannot connect",
+          internal_note: "INTERNAL-SENTINEL",
+        },
+        status: "pending",
+      },
+    ],
+  });
+
+  assert.equal(assistant.executionStatus, "awaiting_approval");
+  assert.equal(assistant.approvals.length, 1);
+  assert.equal(assistant.approvals[0].args.employee_name, "Bob");
+  assert.equal(assistant.approvals[0].args.description, "Cannot connect");
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(
+      assistant.approvals[0].args,
+      "internal_note",
+    ),
+    false,
+  );
+});

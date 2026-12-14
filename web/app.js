@@ -70,6 +70,9 @@
     streaming: false,
     maxCorrectionAttempts: 2,
     model: "Gemini",
+    isAdmin: false,
+    awaitingApproval: false,
+    pendingApproval: null,
   };
 
   // ---------------------------------------------------------------------
@@ -266,6 +269,7 @@
       timeline: [],
       tools: [],
       citations: [],
+      approvals: [],
       plan: null,
       evaluations: [],
       corrections: [],
@@ -394,6 +398,11 @@
 
     if (message.tools && message.tools.length) {
       card.appendChild(renderTools(message));
+    }
+
+    const approvalCard = renderApprovals(message);
+    if (approvalCard) {
+      card.appendChild(approvalCard);
     }
 
     if (!message.pending && message.content) {
@@ -578,6 +587,107 @@
     }
     details.appendChild(body);
     return details;
+  }
+
+  function renderApprovals(message) {
+    const approvals = Array.isArray(message.approvals) ? message.approvals : [];
+    if (!approvals.length) return null;
+
+    const card = el("div", "approval-card");
+    const header = el("div", "approval-header");
+    header.appendChild(el("span", "approval-icon", "!"));
+    header.appendChild(el("span", "approval-title", "Human approval required"));
+    header.appendChild(
+      el(
+        "span",
+        "approval-count",
+        `${approvals.length} action${approvals.length === 1 ? "" : "s"}`
+      )
+    );
+    card.appendChild(header);
+    card.appendChild(
+      el(
+        "p",
+        "approval-copy",
+        "The agent paused before running a sensitive action. An administrator must approve or reject the exact request before the conversation can continue."
+      )
+    );
+
+    const list = el("div", "approval-list");
+    approvals.forEach((approval, index) => {
+      const item = el("div", "approval-item");
+      const head = el("div", "approval-item-head");
+      head.appendChild(el("span", "approval-index", `A${index + 1}`));
+      head.appendChild(
+        el("span", "approval-tool", approval.label || approval.tool)
+      );
+      head.appendChild(
+        el(
+          "span",
+          `approval-status ${approval.status || "pending"}`,
+          approval.status === "approved"
+            ? "Approved"
+            : approval.status === "rejected"
+              ? "Rejected"
+              : "Pending"
+        )
+      );
+      item.appendChild(head);
+      if (approval.args && Object.keys(approval.args).length) {
+        item.appendChild(
+          renderPreBlock("Requested arguments", JSON.stringify(approval.args, null, 2))
+        );
+      }
+      if (approval.warning) {
+        item.appendChild(el("p", "approval-warning", approval.warning));
+      }
+      list.appendChild(item);
+    });
+    card.appendChild(list);
+
+    if (state.isAdmin) {
+      if (approvals.length > 1) {
+        card.appendChild(
+          el(
+            "p",
+            "approval-note",
+            "Approving this request also rejects the other pending actions in the same batch."
+          )
+        );
+      }
+      const actions = el("div", "approval-actions");
+      const reason = document.createElement("input");
+      reason.type = "text";
+      reason.className = "approval-reason";
+      reason.maxLength = 500;
+      reason.placeholder = "Reason (optional)";
+      reason.setAttribute("aria-label", "Approval or rejection reason");
+      actions.appendChild(reason);
+
+      const approve = el("button", "approval-button approve", "Approve & resume");
+      approve.type = "button";
+      const reject = el("button", "approval-button reject", "Reject");
+      reject.type = "button";
+      approve.addEventListener("click", () => {
+        resumeApproval(message, "approve", reason.value);
+      });
+      reject.addEventListener("click", () => {
+        resumeApproval(message, "reject", reason.value);
+      });
+      actions.appendChild(approve);
+      actions.appendChild(reject);
+      card.appendChild(actions);
+    } else {
+      card.appendChild(
+        el(
+          "p",
+          "approval-note",
+          "An administrator must resolve this request. For local development, set an administrator ACL tag (for example RETRIEVAL_ACL_TAGS=employee,admin) and reload."
+        )
+      );
+    }
+
+    return card;
   }
 
   function renderToolItem(message, tool) {
@@ -815,10 +925,17 @@
 
   function setComposerBusy(busy, status = "") {
     state.streaming = busy;
-    dom.send.disabled = busy;
-    dom.composer.classList.toggle("is-busy", busy);
-    dom.composer.setAttribute("aria-busy", busy ? "true" : "false");
-    setComposerStatus(busy ? status || "Working…" : "");
+    const blocked = busy || state.awaitingApproval;
+    dom.send.disabled = blocked;
+    dom.composer.classList.toggle("is-busy", blocked);
+    dom.composer.setAttribute("aria-busy", blocked ? "true" : "false");
+    if (busy) {
+      setComposerStatus(status || "Working…");
+    } else if (state.awaitingApproval) {
+      setComposerStatus("Waiting for administrator approval…");
+    } else {
+      setComposerStatus("");
+    }
   }
 
   function autoResize() {
@@ -920,6 +1037,7 @@
     state.demoMode = Boolean(data.demo_mode);
     state.maxCorrectionAttempts = Number(data.max_correction_attempts) || 2;
     state.model = data.model || "Gemini";
+    state.isAdmin = Boolean(data.is_admin);
     storage.set(STORAGE_SESSION, state.sessionId);
     storage.set(STORAGE_DEMO, String(state.demoMode));
 
@@ -939,15 +1057,46 @@
         const assistant = normalizeAssistant(turn.assistant);
         if (assistant) state.messages.push(assistant);
       });
+
+      const pending = contract.normalizeApprovalRequest(data.pending_approval);
+      state.pendingApproval = pending;
+      state.awaitingApproval = Boolean(pending);
+      if (pending) {
+        const pendingId = pending.turn_id || nowId("approval");
+        if (pending.user) {
+          state.messages.push({
+            id: `user-approval-${pendingId}`,
+            role: "user",
+            content: pending.user,
+          });
+        }
+        state.messages.push({
+          ...createPendingAssistant(),
+          id: `approval-${pendingId}`,
+          pending: false,
+          content: "",
+          verification: "pending",
+          verificationLabel: "Approval required",
+          executionStatus: "awaiting_approval",
+          currentStatus: "Approval required",
+          approvals: pending.approvals,
+          completedAt: null,
+        });
+      }
     }
 
     renderAll({ scroll: true });
+    setComposerBusy(state.streaming);
     setConnection("online");
   }
 
   async function sendMessage(rawText) {
     const message = String(rawText || "").trim();
     if (!message || state.streaming) return;
+    if (state.awaitingApproval) {
+      showToast("Resolve the pending approval before sending another message.");
+      return;
+    }
 
     if (!state.sessionId) {
       try {
@@ -996,14 +1145,22 @@
   }
 
   async function streamChat(message, assistant) {
-    const response = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    return streamTurn(
+      "/api/chat",
+      {
         session_id: state.sessionId,
         message,
         demo_mode: state.demoMode,
-      }),
+      },
+      assistant
+    );
+  }
+
+  async function streamTurn(path, payload, assistant) {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
@@ -1110,6 +1267,35 @@
           renderAll();
           break;
         }
+        case "approval_required": {
+          const request = contract.normalizeApprovalRequest(payload.approval);
+          if (request) {
+            state.pendingApproval = request;
+            state.awaitingApproval = true;
+            assistant.approvals = request.approvals;
+          } else {
+            state.pendingApproval = null;
+            state.awaitingApproval = false;
+          }
+          if (payload.assistant) {
+            const projected = normalizeAssistant(payload.assistant);
+            if (projected) {
+              const approvals = assistant.approvals || [];
+              Object.assign(assistant, projected);
+              if (approvals.length) assistant.approvals = approvals;
+            }
+          }
+          assistant.pending = false;
+          assistant.executionStatus = "awaiting_approval";
+          assistant.verification = "pending";
+          assistant.verificationLabel = "Approval required";
+          assistant.currentStatus = "Approval required";
+          finalReceived = true;
+          setComposerStatus("Approval required");
+          renderAll({ scroll: true });
+          showToast("An administrator must approve the pending action.");
+          break;
+        }
         case "final": {
           if (payload.assistant) {
             const finalAssistant = normalizeAssistant(payload.assistant);
@@ -1123,6 +1309,8 @@
             state.sessionId = payload.session_id;
             storage.set(STORAGE_SESSION, state.sessionId);
           }
+          state.awaitingApproval = false;
+          state.pendingApproval = null;
           finalReceived = true;
           setComposerStatus("");
           setConnection("online");
@@ -1202,6 +1390,77 @@
     }
   }
 
+  async function resumeApproval(message, decision, reason) {
+    if (state.streaming || !state.awaitingApproval || !state.pendingApproval) {
+      return;
+    }
+    if (!state.isAdmin) {
+      showToast("Administrator role required to resolve this approval.");
+      return;
+    }
+    const request = state.pendingApproval;
+    const approvals = Array.isArray(request.approvals) ? request.approvals : [];
+    const target = approvals[0];
+    if (!target) {
+      showToast("No pending approval was found.");
+      return;
+    }
+
+    const verb = decision === "approve" ? "Approving" : "Rejecting";
+    const previous = {
+      pending: message.pending,
+      currentStatus: message.currentStatus,
+      verification: message.verification,
+      verificationLabel: message.verificationLabel,
+      executionStatus: message.executionStatus,
+    };
+    setComposerBusy(true, `${verb}…`);
+    message.pending = true;
+    message.currentStatus = `${verb}…`;
+    renderAll({ scroll: true });
+
+    try {
+      await streamTurn(
+        "/api/chat/resume",
+        {
+          session_id: state.sessionId,
+          approval_id: target.approval_id,
+          decision,
+          reason: String(reason || "").trim(),
+        },
+        message
+      );
+      if (state.awaitingApproval) {
+        message.pending = false;
+        message.approvals =
+          (state.pendingApproval && state.pendingApproval.approvals) || [];
+      } else {
+        message.pending = false;
+        message.approvals = [];
+        message.executionStatus = message.executionStatus || "completed";
+      }
+    } catch (error) {
+      Object.assign(message, previous);
+      message.approvals = approvals;
+      failRunningTimeline(message);
+      message.pending = false;
+      message.verification = "failed";
+      message.verificationLabel = "Resume failed";
+      message.issues = [error.message || "The approval could not be resumed."];
+      showToast(error.message || "The approval could not be resumed.");
+      setConnection("offline");
+      try {
+        await initSession({ restoreHistory: true });
+      } catch (_) {
+        /* keep the local pending card when the server is unreachable */
+      }
+    } finally {
+      setComposerBusy(false);
+      renderAll({ scroll: true });
+      dom.input.focus();
+    }
+  }
+
   // ---------------------------------------------------------------------
   // Session controls
   // ---------------------------------------------------------------------
@@ -1216,6 +1475,8 @@
     const oldSession = state.sessionId;
     state.sessionId = null;
     state.messages = [];
+    state.awaitingApproval = false;
+    state.pendingApproval = null;
     storage.remove(STORAGE_SESSION);
     renderAll({ scroll: true });
 
