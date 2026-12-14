@@ -239,7 +239,7 @@ The lifecycle is implemented in `support_agent/web.py` (`chat`, `_stream_turn`,
 - `support_agent/graph.py`: `planner_node`, `executor_node`, `approval_node`,
   `tools_node`, `evaluator_node`, `correction_node`, `finalize_node`.
 - `support_agent/state.py`: `carry_state`.
-- `support_agent/protocol` via `support_agent/public_payloads.py`.
+- Public projection: `support_agent/public_payloads.py`.
 
 ### 6. Execution flow
 
@@ -349,7 +349,7 @@ by a blank line. The server disables buffering with `Cache-Control: no-cache`,
 ### 5. Code references
 
 `support_agent/web.py` (`_sse`, `_stream_turn`), `web/app.js`
-(`readStream`/event switch), `web/contract.js`, `frontend/src/api/client.ts`,
+(`streamTurn`/`processBlock`), `web/contract.js`, `frontend/src/api/client.ts`,
 `frontend/src/hooks/useChat.ts`.
 
 ### 6. Execution flow

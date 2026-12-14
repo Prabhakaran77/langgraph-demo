@@ -573,7 +573,7 @@ detection logic or secrets.
 | --- | --- |
 | Patterns and pipeline | `support_agent/platform/guardrails.py` |
 | Chat input enforcement | `support_agent/web.py` (`chat`) |
-| Tool guardrails | `support_agent/platform/tools.py` / `services.py` |
+| Tool guardrails | `support_agent/platform/tool_registry.py` / `services.py` |
 | Public policy | `support_agent/platform/guardrails.py` (`public_policy`) |
 
 ### 6. Execution flow

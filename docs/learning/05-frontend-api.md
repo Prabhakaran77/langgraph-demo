@@ -76,7 +76,7 @@ both receive the same projected payloads.
 
 | Responsibility | Code |
 | --- | --- |
-| Vanilla markup and styles | `web/index.html`, `web/app.css` |
+| Vanilla markup and styles | `web/index.html`, `web/styles.css` |
 | Vanilla behavior | `web/app.js` |
 | Vanilla allowlist | `web/contract.js` |
 | React entry point | `frontend/src/main.tsx`, `frontend/src/App.tsx` |
@@ -869,7 +869,7 @@ cards.
 | Responsibility | Code |
 | --- | --- |
 | Shell | `web/index.html` |
-| Styles | `web/app.css` |
+| Styles | `web/styles.css` |
 | State and behavior | `web/app.js` |
 | Contract helpers | `web/contract.js` |
 | Static serving | `support_agent/web.py` (`/`, `StaticFiles`) |

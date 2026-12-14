@@ -883,7 +883,7 @@ artifact.
 - `support_agent/tools.py` (`create_support_ticket`, `check_vpn_user`,
   `update_ticket`, `provision_vpn_user`, `DEFAULT_SUPPORT_TOOLS`,
   `SIDE_EFFECT_TOOL_NAMES`)
-- `support_agent/graph.py` (`tools_node`, `_missing_ticket_fields`,
+- `support_agent/graph.py` (`tools_node`, `_ticket_missing_fields`,
   `_name_was_provided`, `_operation_key`, `_draft_falsely_claims_ticket`)
 - `support_agent/rag/tool.py` (`KnowledgeBaseTool`)
 - `support_agent/tool_contract.py` (tool result contract)
@@ -915,7 +915,7 @@ sequenceDiagram
 ### 7. Example
 
 The model proposes `create_support_ticket(employee_name="Test User", ...)`.
-`_missing_ticket_fields` rejects the placeholder and returns a `BLOCKED` result
+`_ticket_missing_fields` rejects the placeholder and returns a `BLOCKED` result
 asking for the real full name. The model must ask the user. A later call with
 `employee_name="Alice Johnson"` passes, inserts `T-123456`, records the
 operation, and returns the ID. If the same call is proposed again in the same
