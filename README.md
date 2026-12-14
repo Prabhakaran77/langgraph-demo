@@ -1,218 +1,341 @@
-# Autonomous VPN Support Agent
+# NEXUS — Autonomous VPN Support Agent
 
-An autonomous, self-evaluating IT support agent for Acme Corp VPN issues. It
-keeps the original LangGraph/LangChain/Gemini/FAISS/SQLite demo capabilities
-(knowledge-base retrieval, ticket creation, VPN status checks/reactivation,
-account provisioning, ticket updates) and adds structured planning, dynamic
-tool execution, LLM-as-a-Judge evaluation, bounded self-correction and
-replanning, optional LangSmith tracing, and a human-reviewed continuous
-improvement pipeline. M4 adds an opt-in multi-source RAG path (PDF, Markdown,
-HTML), PostgreSQL + pgvector storage, and structured source citations while
-keeping the existing FAISS index as the default runtime retrieval backend.
-Retrieval is fail-closed: every knowledge-base query requires an authenticated
-tenant/principal/ACL context, and the optional pgvector → FAISS fallback is
-disabled by default.
+NEXUS is a code-grounded demonstration of an autonomous IT support agent for
+Acme Corp VPN issues. It combines a LangGraph planner/executor/evaluator graph,
+Gemini tool calling, authorized retrieval over a VPN knowledge base, business
+rules for tickets and VPN accounts, human approval for sensitive actions, and a
+FastAPI/SSE chat adapter with durable sessions and checkpoints.
 
-## Documentation
+The project is also a teaching repository: the [learning guide](docs/learning/README.md)
+explains every major technology and engineering pattern from first principles,
+then traces it into the implementation. The existing [`docs/`](docs/) files remain
+the reference layer for contracts, milestone evidence, and operational runbooks.
 
-Detailed, code-level documentation lives in [`docs/`](docs/):
+> **Evidence boundary:** the default chat path is implemented and verified
+> offline with scripted models. The prior live Gemini checks predate key rotation.
+> Live model quality, a production OIDC round trip, PostgreSQL/pgvector reruns,
+> Cloud Run, LangSmith, and GPU/vLLM performance are **not current evidence**.
+> The loopback development identity is **not** enterprise authentication.
+
+---
+
+## What NEXUS does
+
+- Plans a support request into an ordered task list.
+- Searches an authorized VPN knowledge base and returns document citations.
+- Creates tickets, checks and reactivates VPN accounts, provisions missing
+  accounts, and updates ticket status under explicit business rules.
+- Evaluates each draft with an LLM-as-a-Judge and performs bounded correction or
+  replanning.
+- Pauses sensitive tools for administrator approval, resumes from a durable
+  checkpoint, and prevents duplicate side effects.
+- Exposes a browser chat UI, a versioned HTTP/SSE contract, a React preview, and
+  a platform operations console.
+- Runs offline deterministic tests, retrieval/answer evaluation, performance
+  benchmarks, and an integration release gate.
+
+## Documentation map
+
+Detailed reference material lives in [`docs/`](docs/):
 
 - [Project Overview](docs/PROJECT_OVERVIEW.md) — purpose, capabilities, architecture, limitations.
-- [Codebase Structure](docs/CODEBASE_STRUCTURE.md) — every important file, module, symbol, and dependency.
-- [Architecture](docs/ARCHITECTURE.md) — LLM, orchestration, RAG, tools, persistence, and observability layers.
-- [API and SSE Contract](docs/API_CONTRACT.md) — frozen HTTP/SSE compatibility baseline for the UI migration.
+- [Codebase Structure](docs/CODEBASE_STRUCTURE.md) — files, modules, symbols, and dependencies.
+- [Architecture](docs/ARCHITECTURE.md) — LLM, orchestration, RAG, tools, persistence, and observability.
+- [API and SSE Contract](docs/API_CONTRACT.md) — HTTP/SSE compatibility baseline, version `1.4`.
 - [Execution Flow](docs/EXECUTION_FLOW.md) — startup through planning, tools, evaluation, correction, and the next turn.
 - [Business Logic](docs/BUSINESS_LOGIC.md) — ticket, VPN, consent, update, and duplicate-prevention rules.
 - [State and Data Flow](docs/STATE_AND_DATA_FLOW.md) — `AgentState`, reducers, `carry_state()`, and persistence boundaries.
-- [Components and Integrations](docs/COMPONENTS_AND_INTEGRATIONS.md) — external dependencies and internal module contracts.
-- [Prompts and Evaluation](docs/PROMPTS_AND_EVALUATION.md) — prompts, judge dimensions, thresholds, correction, and escalation.
-- [Testing and Regression](docs/TESTING_AND_REGRESSION.md) — fixtures, test inventory, live tests, regression harness, gaps.
-- [Setup and Operations](docs/SETUP_AND_OPERATIONS.md) — fresh-clone setup, configuration, troubleshooting, and limitations.
+- [Components and Integrations](docs/COMPONENTS_AND_INTEGRATIONS.md) — external dependencies and internal contracts.
+- [Prompts and Evaluation](docs/PROMPTS_AND_EVALUATION.md) — prompts, judge dimensions, thresholds, correction, escalation.
+- [Security, Privacy, and Governance](docs/SECURITY_GOVERNANCE.md) — auth, ACLs, guardrails, audit, residual risks.
+- [Platform Modules](docs/PLATFORM_MODULES.md) — providers, routing, tools, approvals, jobs, memory, MCP.
+- [Evaluation and Performance](docs/EVALUATION_AND_PERFORMANCE.md) — M9–M13 metrics, benchmarks, and limits.
+- [Testing and Regression](docs/TESTING_AND_REGRESSION.md) — fixtures, test inventory, live tests, gaps.
+- [Setup and Operations](docs/SETUP_AND_OPERATIONS.md) — fresh-clone setup, configuration, troubleshooting.
+- [Deployment](docs/DEPLOYMENT.md) — local, container, CI, and the unexecuted Cloud Run runbook.
+- [M4 RAG Design](docs/M4_RAG_DESIGN.md) — approved ingestion/pgvector design and evidence.
+- [M13 Integration Benchmark](docs/M13_INTEGRATION_BENCHMARK.md) — scenarios, retrieval comparison, gate, and offline limits.
 
-### NEXUS programme documents
+### Learning guide
 
-The implementation roadmap and living evidence live at the repository root:
+Start at [`docs/learning/README.md`](docs/learning/README.md) for the reading
+roadmap and status vocabulary.
 
-- [Requirements Checklist](REQUIREMENTS_CHECKLIST.md) — every requirement, milestone, gate, and evidence link.
-- [Progress Dashboard](PROGRESS.md) — current milestone, approvals, baseline metrics, risks, and session log.
-- [Learning Roadmap](LEARNING_ROADMAP.md) — topic order, dependencies, and topic-to-feature mapping.
-- [Concepts](CONCEPTS.md) — concept cards answering the 12 required questions.
-- [Target Architecture](ARCHITECTURE.md) — ADRs and the incremental migration path.
-- [M4 RAG Design](docs/M4_RAG_DESIGN.md) — approved design, implementation evidence, and E-04/E-05/E-06 plan.
-- [M13 Integration and Benchmark](docs/M13_INTEGRATION_BENCHMARK.md) — seven-scenario demo, retrieval comparison, gate, and offline limits.
-- [Hands-On Labs](HANDS_ON.md) — walkthroughs and review checkpoints.
-- [Experiments](EXPERIMENTS.md) — experiment protocol, registry, and results.
-- [Debugging](DEBUGGING.md) — failure taxonomy and runbooks.
-- [Interview Questions](INTERVIEW_QUESTIONS.md) — interview-ready explanations.
-- [Repository Audit](REPOSITORY_AUDIT.md) — verified Phase 0 baseline.
+| Chapter | What it teaches |
+| --- | --- |
+| [01 — Architecture, Backend, and Request Lifecycle](docs/learning/01-architecture-and-backend.md) | System architecture, FastAPI, sessions, concurrency, errors, health/readiness |
+| [02 — LLM Engineering and Agents](docs/learning/02-llm-and-agents.md) | LLMs, prompts, structured output, providers, routing, LangGraph, tools, HITL, checkpoints, multi-agent |
+| [03 — RAG and Retrieval](docs/learning/03-rag-and-retrieval.md) | Ingestion, parsing, chunking, embeddings, FAISS, pgvector, BM25, reranking, iterative RAG, GraphRAG/CAG, citations, ACLs |
+| [04 — Security, Governance, and Persistence](docs/learning/04-security-persistence.md) | OIDC, local fallback, tenant ACLs, guardrails, projection, approvals, idempotency, audit, schemas, checkpoints |
+| [05 — Frontend, API, and the SSE Lifecycle](docs/learning/05-frontend-api.md) | Vanilla UI, React preview, SSE, timeline, citations, approvals, history, contract, endpoints |
+| [06 — Evaluation, Observability, and DevOps](docs/learning/06-evaluation-observability-devops.md) | Datasets, Recall@K/MRR/nDCG, hallucination checks, benchmarks, metrics, tracing, Docker, CI, Cloud Run runbook, providers |
 
+### Diagram index
+
+| Diagram | Where |
+| --- | --- |
+| System architecture | This README, below |
+| Chat lifecycle | This README, below |
+| LangGraph workflow | This README, below |
+| RAG pipeline | This README, below; full detail in [Chapter 03](docs/learning/03-rag-and-retrieval.md) |
+| Tool and HITL flow | This README, below; full detail in [Chapter 02](docs/learning/02-llm-and-agents.md) |
+| OIDC authentication flow | [Chapter 04, §2](docs/learning/04-security-persistence.md) |
+| Persistence and checkpoints | [Chapter 04, §12–13](docs/learning/04-security-persistence.md) |
+| SSE lifecycle | [Chapter 05, §3](docs/learning/05-frontend-api.md) |
+
+---
 
 ## Architecture
 
-```text
-START
-  │
-  ▼
-Planner ──────────────► Executor ◄──────────────┐
-                          │  │                 │
-                tool call │  │ no tool calls   │
-                          ▼  │                 │
-                        Tools│                 │
-                          │  │                 │
-                          └──┘                 │
-                          │                    │
-                          ▼                    │
-                      Evaluator                │
-                       │     │                 │
-                 pass  │     │ fail, attempts  │
-                       │     │ remaining       │
-                       │     ▼                 │
-                       │  Correction ──────────┤
-                       │     │                 │
-                       │     └── replan ───────┘
-                       ▼
-                    Finalize
-                       │
-                       ▼
-                      END
+```mermaid
+flowchart TD
+    B["Browser: vanilla UI or React preview"] -->|"HTTP + SSE"| A["FastAPI adapter<br/>auth, sessions, guardrails, rate limit, projection"]
+    A --> G["LangGraph agent<br/>planner → executor → tools → evaluator → correction → finalize"]
+    A --> P["Platform services<br/>providers, approvals, audit, jobs, memory, MCP"]
+    G --> T["Tools<br/>tickets, VPN users, KB search, updates"]
+    G --> R["Retrieval<br/>FAISS default, pgvector optional"]
+    T --> D[("SQLite demo tables")]
+    P --> D
+    A --> S[("Durable sessions<br/>web_sessions")]
+    G --> C[("Checkpoints<br/>SQLite default / PostgreSQL optional")]
+    P --> L[("Operation ledger<br/>SQLite or PostgreSQL")]
+    R --> F[("FAISS index or pgvector")]
+    A --> O["Prometheus / OpenTelemetry / LangSmith"]
+```
+
+The compiled graph is built by `support_agent.graph.build_agent()`. All LLM
+dependencies are injectable, so tests use scripted models and never call a
+provider. The main chat graph uses native `ChatGoogleGenerativeAI`; the separate
+platform `ProviderRegistry`/`ModelRouter` serves platform and multi-agent paths
+and is not the main chat path.
+
+### LangGraph workflow
+
+```mermaid
+flowchart TD
+    S([START]) --> P["Planner"]
+    P --> E["Executor"]
+    E -->|"tool calls"| A["Approval check"]
+    A -->|"decision recorded"| T["Tools"]
+    T -->|"tool results"| E
+    E -->|"draft answer"| J["Evaluator / judge"]
+    J -->|"pass"| F["Finalize"]
+    J -->|"fail, attempts remain"| C["Correction"]
+    C -->|"replan"| P
+    C -->|"retry"| E
+    J -->|"judge unavailable"| F
+    F --> X([END])
+    A -.->|"sensitive: interrupt"| H["Admin decision"]
+    H -.->|"resume"| A
 ```
 
 | Node | Responsibility |
 | --- | --- |
-| **Planner** | Turns the latest user message into a structured `ExecutionPlan` (goal, ordered tasks, tool hints, whether tools are required). Falls back to a safe single-task plan if structured output fails. |
-| **Executor** | ReAct-style loop that chooses tools dynamically, can run multiple tool rounds, and produces the user-facing draft when done. |
-| **Tools** | Validates business rules, runs tools, records results/failures, enforces consent and side-effect idempotency. |
-| **Evaluator** | Gemini LLM-as-a-Judge with structured output. Scores correctness, relevance, RAG grounding, tool selection, instruction compliance, and completeness. |
-| **Correction** | Consumes judge issues/suggestions, removes the rejected draft, and routes to the executor or back to the planner. |
-| **Finalize** | Returns the verified passing answer, the best available answer with an escalation note, or an explicit unverified escalation. |
+| **Planner** | Produces a structured `ExecutionPlan`; falls back to a safe single-task plan if structured output fails. |
+| **Executor** | ReAct-style loop that chooses tools, can run multiple rounds, and writes the draft answer. |
+| **Approval check** | Interrupts for a sensitive tool call, records an admin decision, and verifies the approval against the exact tool and arguments on resume. |
+| **Tools** | Enforces business rules, consent, authorization, approvals, and idempotency before mutation. |
+| **Evaluator** | Gemini LLM-as-a-Judge scoring correctness, relevance, RAG grounding, tool selection, instruction compliance, and completeness. |
+| **Correction** | Consumes the judge's issues and routes back to the planner or executor. |
+| **Finalize** | Returns the verified answer, the best answer with an escalation note, or an explicit unverified response. |
 
-The compiled graph is a standard LangGraph runnable built by
-`support_agent.graph.build_agent()`. All LLM dependencies are injectable so the
-test suite uses scripted models and never calls an API.
+### Chat lifecycle
 
-## Execution flow
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as User
+    participant C as Client
+    participant A as FastAPI
+    participant G as LangGraph
+    participant K as KB / Tools
+    participant S as SQLite / PostgreSQL
 
-1. The CLI appends a `HumanMessage` to the carried conversation state.
-2. The planner resets per-turn evaluation fields and produces a plan. A replan
-   keeps the same turn and increments `replan_count`.
-3. The executor either calls tools or writes a draft answer.
-4. Tool calls are policy-checked before execution and recorded with turn-scoped
-   idempotency keys. Completed side effects are replayed from the ledger rather
-   than re-run.
-5. The evaluator judges the draft against the plan, conversation, tool results,
-   retrieved knowledge-base context, failures, consent state, and completed
-   operations.
-6. On failure, the correction node either re-executes or replans, up to the
-   configured limit.
-7. Finalize returns the response and sets `execution_status`.
-
-### Limits
-
-| Limit | Default | Configured in |
-| --- | --- | --- |
-| Passing score | `80 / 100` | `build_agent(evaluation_threshold=...)` |
-| Correction attempts | `2` | `build_agent(max_correction_attempts=...)` |
-| Executor tool rounds | `6` | `build_agent(max_tool_iterations=...)` |
-| LangGraph recursion limit | `60` | `support_agent.tracing.run_config()` |
-
-## Project layout
-
-```text
-support_agent/
-  graph.py         Planner/executor/tools/evaluator/correction/finalize graph
-  state.py         Typed LangGraph state + carry_state() multi-turn helper
-  prompts.py       Versioned planner/executor/judge prompts and business rules
-  tools.py         SQLite tools and knowledge-base retriever tool
-  rag/             M4 ingestion, chunking, embeddings, pgvector, retrieval, citations
-  db.py            SQLite connection/schema helpers
-  improvement.py   Evaluation history, failure analysis, suggestions
-  regression.py    Fixed-dataset regression harness
-  tracing.py       Optional LangSmith configuration/metadata
-  web.py           FastAPI/SSE chat adapter, session store, UI event translation
-tech_support_agent.py   Real LLM/FAISS wiring, compatibility exports, CLI
-web_app.py              Browser chat UI entry point (real agent runtime)
-web/                    Dependency-free HTML/CSS/JS chat client
-main.py                 Convenience entry point (`python main.py`)
-init_db.py              Additive SQLite schema setup
-build_knowledge_base.py Rebuilds the FAISS index from vpn_user_guide.pdf
-migrate_faiss_index.py  Adds/restores tenant/ACL/document metadata offline
-ingest_corpus.py        M4 corpus ingestion into PostgreSQL + pgvector
-compose.yaml            Local pgvector/pg17 Docker Compose service
-migrations/            Plain-SQL pgvector schema migrations
-corpus/                m4-corpus-v1 manifest + synthetic Markdown/HTML docs
-experiments/rag/       Gold set and deterministic retrieval metrics
-experiments/m13/       Seven-scenario demo, retrieval comparison, full offline gate
-eval_dataset.json       Fixed regression scenarios
-tests/                  Deterministic tests + opt-in live integration tests
+    U->>C: Send message
+    C->>A: POST /api/session
+    A->>S: create or restore durable session
+    A-->>C: history + pending approval + is_admin
+    C->>A: POST /api/chat
+    A->>A: resolve access, rate limit, guardrails
+    A->>G: stream graph with access context
+    A-->>C: assistant_start
+    G->>G: planner
+    A-->>C: plan
+    G->>K: tool call
+    K-->>G: result + citations
+    A-->>C: tool
+    G->>G: evaluator
+    A-->>C: evaluation
+    alt failed and attempts remain
+        G->>G: correction / replan
+        A-->>C: correction
+    end
+    G->>S: checkpoint + session history
+    A-->>C: final (or approval_required / error)
+    C-->>U: answer, timeline, citations, status
 ```
 
-## Requirements
+### RAG pipeline
 
-- Python **3.10+** (the project is validated on Python 3.12).
-- A Gemini API key.
+```mermaid
+flowchart LR
+    A["Corpus manifest"] --> B["Load PDF / Markdown / HTML"]
+    B --> C["Clean + chunk"]
+    C --> D["Embed"]
+    D --> E[("FAISS default<br/>or PostgreSQL + pgvector")]
+    Q["User query"] --> F["Authorized retrieval"]
+    E --> F
+    F --> G["Retrieve top-k"]
+    G --> H["Tenant + ACL filter"]
+    H --> I["Citations + bounded context"]
+    I --> J["Executor prompt"]
+    J --> K["Answer with evidence"]
+```
+
+FAISS is the default runtime backend. The M4 pgvector path is opt-in. Every
+retrieval requires a validated `RetrievalAccess` (tenant, principal, ACL tags);
+missing or malformed metadata is denied, and unmigrated legacy FAISS records are
+denied. Advanced iterative RAG, OKF, BM25/hybrid, reranking, GraphRAG-style
+expansion, and CAG-style cache are implemented/tested but **not enabled in the
+default chat runtime**.
+
+### Tool and HITL flow
+
+```mermaid
+flowchart TD
+    A["Executor requests tool"] --> B{"Sensitive HITL tool?"}
+    B -->|"no"| C{"Tool validation"}
+    B -->|"yes"| D["Create approval + LangGraph interrupt"]
+    D --> E{"Admin decision"}
+    E -->|"reject"| F["No side effect"]
+    E -->|"approve"| G["Verify approval id + exact args"]
+    G --> C
+    C -->|"unknown / denied"| H["Blocked result"]
+    C -->|"allowed"| I["Operation ledger begin"]
+    I --> J["Execute tool"]
+    J --> K["Record result / failure"]
+    K --> L["Replay completed duplicates; block in-progress/failed"]
+```
+
+---
+
+## Tech stack
+
+| Layer | Technology |
+| --- | --- |
+| Language | Python 3.10+ (validated on 3.12); TypeScript for the React preview |
+| API | FastAPI, Uvicorn, Pydantic |
+| Agent orchestration | LangGraph, LangChain Core |
+| Main chat model | Native `ChatGoogleGenerativeAI`, default `gemini-3.1-flash-lite` |
+| Platform providers | Deterministic, Gemini, Bedrock, Azure OpenAI, Vertex adapters; task-aware routing and budgets |
+| Retrieval | FAISS (default), PostgreSQL + pgvector (optional), BM25/hybrid/reranking experiments |
+| Embeddings | Gemini adapter by default; deterministic `fake-hash-v1` for offline tests |
+| Persistence | SQLite demo/platform tables; SQLite or PostgreSQL LangGraph checkpoints; optional PostgreSQL operation ledger |
+| Frontend | Dependency-free HTML/CSS/JS default; React 19 + TypeScript + Vite preview |
+| Streaming | HTTP POST + Server-Sent Events (SSE), `text/event-stream` |
+| Security | OIDC authorization code + PKCE, HMAC session cookies, tenant/ACL authorization, guardrails, approvals, audit |
+| Observability | Prometheus text metrics, optional OpenTelemetry OTLP/HTTP, optional LangSmith |
+| Packaging | Docker, Docker Compose, GitHub Actions |
+
+---
+
+## Feature status
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Planner / executor / tools / judge / correction / finalize | **Implemented; live call not verified** | Offline tests and scripted integration pass; live Gemini evidence predates key rotation |
+| FAISS retrieval, citations, ACL enforcement | **Implemented and verified offline** | Default chat path; live embedding quality not current evidence |
+| M4 pgvector ingestion and retrieval | **Implemented; live call not verified** | PostgreSQL suite not rerun without a test database |
+| Durable web sessions | **Implemented and verified offline** | SQLite, 7-day TTL, 200-session cap |
+| LangGraph checkpoints | **Implemented and verified offline** | SQLite default; PostgreSQL optional |
+| Durable operation ledger | **Implemented and verified offline** | SQLite or PostgreSQL; blocks duplicate side effects |
+| HITL approvals | **Implemented and verified offline (vanilla UI)** | Admin-only decisions; React preview lacks in-chat approval parity |
+| OIDC login | **Implemented; live IdP not verified** | Optional; when configured it is the sole identity source |
+| Loopback local identity | **Implemented and verified offline** | Development-only; never production authentication |
+| Guardrails and PII redaction | **Implemented and verified offline** | Deterministic regex checks; not a complete injection defense |
+| Public payload projection | **Implemented and verified offline** | Contract `1.4`, policy `p0-3.1`, deny-by-default tools |
+| Platform provider routing / multi-agent / MCP / jobs / memory | **Implemented and verified offline** | Live non-Gemini providers not verified |
+| Advanced/iterative RAG, OKF, GraphRAG-style, CAG-style | **Implemented/tested, not default runtime** | Opt-in or experiment paths |
+| React preview | **Partially implemented** | No in-chat approval cards, full durable-history parity, auto stream resume, token streaming, or accessibility audit |
+| Metrics, Docker, CI | **Implemented and verified offline** | CI builds images; no production deployment |
+| LangSmith tracing | **Implemented; live call not verified** | Sends prompts/messages when enabled |
+| Cloud Run | **Planned / not executed** | Runbook only; no cloud resource, DNS, or IAM change |
+| GPU / vLLM serving | **Configuration-only** | No GPU benchmark or weights verification |
+| External security audit | **Planned / deferred** | No certification claim |
+
+Status vocabulary: **Implemented and verified (offline)** means deterministic
+tests exercise the behavior without live providers; **Implemented, live call not
+verified** means source/tests exist but the external path has not been rerun with
+current credentials; **Partially implemented** means a named gap remains;
+**Configuration-only** means settings/interfaces exist without a provisioned,
+benchmarked runtime; **Planned / deferred** means not implemented.
+
+---
+
+## Quick start
+
+### Requirements
+
+- Python **3.10+** (validated on 3.12).
+- A Gemini API key for the real chat model.
 - The committed `faiss_index/` directory, or the ability to rebuild it from
   `vpn_user_guide.pdf`.
-- Optional for M4 pgvector work: Docker Desktop/Compose (or an existing
-  PostgreSQL instance with pgvector).
+- Optional: Docker/Compose and PostgreSQL with pgvector for the M4 path.
+- Optional: Node 22 for the React preview.
 
-## Setup
+### Local setup
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 pip install -r requirements-dev.txt
-cp .env.example .env          # then fill in GEMINI_API_KEY
-python init_db.py             # creates/upgrades support_demo.db
-python tech_support_agent.py  # or: python main.py
+cp .env.example .env          # fill in GEMINI_API_KEY; never commit .env
+python init_db.py             # creates/upgrades support_demo.db and seeds demo users
+python web_app.py             # http://127.0.0.1:8000
+# or run the CLI:
+python tech_support_agent.py
 ```
 
-The CLI and local web app also require an explicit retrieval identity:
+The CLI and local web app need an explicit retrieval identity:
 `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS`.
 `.env.example` provides a local `demo`/`employee,admin` example. The CLI fails
-closed if any of the three values is missing. For a loopback-only web server
-with no OIDC configuration, `web_app.py` falls back to the explicitly local
-`NEXUS_LOCAL_*` identity (default principal `local-developer`, ACL
-`employee,admin`) so the UI works out of the box; a non-loopback bind without
-`NEXUS_LOCAL_DEV=1` still fails closed with HTTP 401. The local Compose stack
-opts in explicitly. Never enable this fallback in production.
+closed if the values are missing. For a loopback-only web server with no OIDC and
+no explicit `RETRIEVAL_*` identity, `web_app.py` can synthesize a local
+development identity (default tenant `demo`, principal `local-developer`, ACL
+`employee,admin`). A non-loopback bind without `NEXUS_LOCAL_DEV=1` still fails
+closed with HTTP 401. The local Compose stack opts in explicitly. Never enable
+the fallback in production.
 
-`support_demo.db` is generated and intentionally **not** tracked. Running
-`python init_db.py` creates it and seeds the demo users:
+`support_demo.db` is generated and intentionally not tracked. It seeds:
 
 - Alice Johnson — active
-- Bob Smith — inactive (exercised by the reactivation path)
-- Any other name — not found (exercised by the provisioning path)
+- Bob Smith — inactive (reactivation path)
+- Any other name — not found (provisioning path)
 
-`init_db.py` is additive: it uses `CREATE TABLE IF NOT EXISTS` and
-`INSERT OR IGNORE`, so existing tickets and VPN users are preserved.
+`init_db.py` is additive (`CREATE TABLE IF NOT EXISTS`, `INSERT OR IGNORE`), so
+existing tickets and VPN users are preserved.
 
-`faiss_index/` **is** intentionally committed because it lets the demo run
-without rebuilding embeddings. Rebuild it only when the source PDF changes:
+### FAISS index
+
+`faiss_index/` is intentionally committed so the demo runs without rebuilding
+embeddings. Rebuild only when the source PDF changes:
 
 ```bash
 python build_knowledge_base.py
-```
-
-`build_knowledge_base.py` only emits the PDF text/vector index. The committed
-index also carries tenant/ACL/document/version/chunk metadata from
-`corpus/manifest.yaml`; after a rebuild, restore it without touching vectors or
-calling a provider:
-
-```bash
 python migrate_faiss_index.py --manifest corpus/manifest.yaml --apply
 ```
 
-The migration preserves the original under a timestamped `faiss_index.backup-*`
-directory and writes a journal plus `reports/rag/faiss_metadata_migration_*.json`.
-Backup, candidate, journal, and failed-attempt artifacts are gitignored. Use
-`--rollback <backup> --journal <journal>` or `--recover <journal>` after an
-interruption.
+`build_knowledge_base.py` emits only the PDF text/vector index. The migration adds
+tenant/ACL/document/version/chunk metadata from `corpus/manifest.yaml` without
+touching vectors or calling a provider. It preserves the original under a
+timestamped `faiss_index.backup-*` directory and writes a journal plus a report.
+Use `--rollback <backup> --journal <journal>` or `--recover <journal>` after an
+interruption. Legacy unmigrated records are denied by `FaissRetriever`.
 
-### Optional M4 pgvector setup
+### Optional pgvector path
 
-FAISS remains the default. To exercise the M4 PostgreSQL + pgvector path
-locally, put a local database password in `.env` (never commit it), then:
+FAISS remains the default. To exercise PostgreSQL + pgvector locally:
 
 ```bash
 docker compose up -d
@@ -232,149 +355,9 @@ pytest -o addopts='' -q tests/test_rag_pgvector.py
 
 The fake provider is for plumbing tests only. Live Gemini ingestion requires
 rotated keys and explicit `--allow-live`; E-04/E-05/E-06 remain blocked until
-then. Set `RETRIEVAL_BACKEND=faiss` (the default) to keep the original runtime
-path.
+then. Set `RETRIEVAL_BACKEND=faiss` to return to the default.
 
-## Environment configuration
-
-Copy `.env.example` to `.env`. Never commit `.env`.
-
-```dotenv
-GEMINI_API_KEY=your-gemini-api-key
-
-# Optional
-# GEMINI_MODEL=gemini-3.1-flash-lite
-# GEMINI_THINKING_LEVEL=minimal
-# SUPPORT_DB_PATH=./support_demo.db
-# LOG_LEVEL=INFO
-
-# Optional M4 RAG/pgvector (FAISS remains the default)
-# DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus
-# TEST_DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test
-# RETRIEVAL_BACKEND=faiss
-# RETRIEVAL_FALLBACK_ENABLED=false
-# RETRIEVAL_K=4
-# RAG_SCHEMA=nexus
-# RAG_CHUNK_STRATEGY=recursive
-# EMBEDDING_PROVIDER=gemini
-# EMBEDDING_ADAPTER=google
-# EMBEDDING_MODEL=gemini-embedding-2
-# EMBEDDING_DIM=1536
-
-# Required explicit identity for the CLI and local web app
-# RETRIEVAL_TENANT_ID=demo
-# RETRIEVAL_PRINCIPAL_ID=local-employee
-# RETRIEVAL_ACL_TAGS=employee
-
-# Loopback-only local web identity fallback (OIDC and RETRIEVAL_* take priority)
-# Leave empty for automatic loopback-only use; set 1 only for an explicit local
-# opt-in such as the local Compose stack. Never enable in production.
-# NEXUS_LOCAL_DEV=
-# NEXUS_LOCAL_TENANT_ID=demo
-# NEXUS_LOCAL_PRINCIPAL_ID=local-developer
-# NEXUS_LOCAL_ACL_TAGS=employee,admin
-
-# Human-in-the-loop approvals. Defaults to provision_vpn_user,update_ticket.
-# Add create_support_ticket to require an administrator before ticket creation.
-# NEXUS_HITL_ENABLED=1
-# NEXUS_HITL_TOOLS=
-
-# Optional retrieval and LLM performance controls
-# NEXUS_RAG_CACHE=0
-# NEXUS_RAG_CACHE_ENTRIES=128
-# NEXUS_LLM_CACHE=0
-# NEXUS_LLM_BUDGET_USD=0.25
-# NEXUS_LLM_TOKEN_BUDGET=200000
-```
-
-The default chat model is `gemini-3.1-flash-lite`; it was verified end-to-end
-during implementation with tool calling, FAISS retrieval, and structured judge
-output. Model availability changes over time. Some newer Gemini models reject
-`thinking_level="minimal"`; set `GEMINI_THINKING_LEVEL=` (empty) or choose a
-compatible model via `GEMINI_MODEL`.
-
-## Retrieval authorization and fallback
-
-Knowledge-base content is authorized before it can reach a prompt, a tool
-message, a citation, or the UI:
-
-- A trusted boundary constructs `RetrievalAccess(tenant_id, principal_id,
-  acl_tags)` and passes it through `RunnableConfig.configurable["access_context"]`.
-  Identity is never accepted from model tool arguments or the chat request.
-- The tenant must match exactly. ACL tags use set-intersection (OR) semantics.
-  Missing, empty, or malformed tenant/ACL metadata denies the document; it is
-  never treated as public.
-- The CLI and local web app build the identity from the explicit
-  `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS`
-  variables and fail closed when any is missing.
-- A deployed web app should pass a trusted `access_resolver` to `create_app()`.
-  Missing or invalid access returns HTTP 401. A session is bound to the access
-  fingerprint that created it; reuse with a different identity returns HTTP 403.
-- The graph re-checks the KB tool's authorization evidence before accepting
-  content or citations. A conversation cannot be rebound to a different access
-  context across turns.
-
-`RETRIEVAL_FALLBACK_ENABLED` defaults to `false`. Even when enabled, FAISS is
-used only for an explicitly transient primary failure (for example a timeout or
-temporary unavailability). Authorization, configuration, schema, validation,
-and programming failures never fall back. Fallback results are re-authorized
-with the same request access before use.
-
-## Running the agent
-
-```bash
-python tech_support_agent.py
-# or
-python main.py
-```
-
-Example conversation:
-
-```text
-You: My VPN stopped working. My name is Bob Smith.
-Agent: ...creates a ticket, gives the ticket ID, and asks whether it may check
-       the VPN account status.
-You: Yes, please check it.
-Agent: ...checks the account, reactivates it if inactive, and asks you to retry.
-You: It works now.
-Agent: ...updates the ticket to resolved.
-```
-
-## Chat UI
-
-The browser UI runs the same compiled agent as the CLI — there is no mock
-backend and no hardcoded answer path.
-
-```bash
-source .venv/bin/activate
-python web_app.py
-# open http://127.0.0.1:8000
-
-# Start with the self-correction toggle already on:
-python web_app.py --demo-self-correction
-```
-
-`WEB_HOST` and `WEB_PORT` override the defaults (`127.0.0.1:8000`). For
-development, `uvicorn web_app:app --reload` also works.
-
-Sensitive tools pause for administrator approval when durable execution and
-HITL are enabled (the default). The default approval set is
-`provision_vpn_user,update_ticket`; ticket creation remains protected by the
-consent/business rules without a separate admin approval. To also require
-administrator approval before `create_support_ticket`, set:
-
-```bash
-NEXUS_HITL_TOOLS=create_support_ticket python web_app.py
-```
-
-The local loopback identity includes the `admin` tag; real deployments must
-resolve roles from their identity provider.
-
-### React client (opt-in preview)
-
-A React + TypeScript + Vite client lives in [`frontend/`](frontend/). It uses the
-same backend and SSE contract; G3 approved it as an opt-in preview, and the
-vanilla UI remains the default until full parity/U3.
+### React preview
 
 ```bash
 # terminal 1: backend
@@ -388,176 +371,275 @@ npm run dev
 # http://localhost:5173
 ```
 
-Vite proxies `/api`, `/health`, and `/static` to `http://127.0.0.1:8000`, so no
-API key or base URL is needed in the browser. See `frontend/README.md` for
-lint/build commands and known gaps (React approval cards and durable history).
-The served vanilla UI already supports durable history and approvals.
+Vite proxies `/api`, `/health`, and `/static` to `http://127.0.0.1:8000`. See
+[`frontend/README.md`](frontend/README.md) for lint/test/build commands and known
+gaps. The vanilla UI remains the default and has the complete approval and
+durable-history path.
 
-What the UI shows per turn:
+---
 
-- **Workflow timeline** — Planning, Searching Knowledge Base, Checking VPN
-  Account, Evaluating Response, Correcting Response, and the final status.
-- **Collapsible plan and tool activity** — every tool call, its arguments, its
-  result, and whether it succeeded, failed, or was blocked.
-- **Source citations** — knowledge-base answers show document title, section,
-  page when available, snippet, and score. Citations come from retrieved chunks,
-  not from the model.
-- **Verification badge** — **Verified** (judge passed at/above threshold),
-  **Unverified** (judge unavailable), or **Failed** (evaluation failed or the
-  turn escalated after retries).
-- **Self-correction demo toggle** — when enabled, each turn uses the demo
-  graph. Its first executor attempt deliberately claims an unverified account
-  status, the evaluator rejects it, and the retry is shown with the correction
-  attempt and second evaluation. The production graph is unaffected.
-- **Conversation history** — retained in memory for the browser session and
-  restored after a page refresh via `POST /api/session`.
-- **Human approval cards** — when a sensitive tool is configured for HITL, the
-  turn pauses before execution. Administrators see the exact allowlisted
-  arguments and can approve or reject with an optional reason; the decision
-  resumes the durable graph. Non-admin users see a waiting state only.
+## Configuration
 
-How it is wired:
+Copy `.env.example` to `.env`. Never commit `.env`.
 
-- `web_app.py` builds an `AgentRuntime` from `tech_support_agent.agent` and
-  `build_demo_agent()`, and supplies the explicit local retrieval identity.
-- `support_agent/web.py` resolves access for every session/chat request,
-  appends the user message, calls
-  `graph.stream(state, config=with_access(run_config(...), access), stream_mode=["updates", "values"])`,
-  translates node updates into SSE events, then persists the turn with
-  `carry_state()`.
-- The default frontend is vanilla HTML/CSS/JS in `web/`; there is no build step
-  and no external CDN dependency. The opt-in React client is in `frontend/` and
-  talks to the same API through the Vite proxy.
+```dotenv
+GEMINI_API_KEY=your-gemini-api-key
 
-HTTP/SSE endpoints:
+# Optional
+# GEMINI_MODEL=gemini-3.1-flash-lite
+# GEMINI_THINKING_LEVEL=minimal
+# SUPPORT_DB_PATH=./support_demo.db
+# LOG_LEVEL=INFO
 
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /` | Chat UI. |
-| `GET /api/health` | Model, tracing, and demo availability. |
-| `POST /api/session` | Create or restore a session; returns display history. |
-| `POST /api/chat` | Run one turn and stream `assistant_start`, `status`, `plan`, `tool`, `evaluation`, `correction`, `final`, or `error` events. |
-| `DELETE /api/session/{id}` | Drop a conversation. |
+# Durable execution (default on in the web runtime)
+# NEXUS_DURABLE_EXECUTION=1
+# NEXUS_SESSION_BACKEND=durable
+# NEXUS_CHECKPOINT_BACKEND=sqlite
+# NEXUS_CHECKPOINT_DB=./support_checkpoints.db
+# PLATFORM_DATABASE_URL=postgresql://...
 
-Session and chat endpoints fail closed with HTTP 401 when no valid access
-context is available, and HTTP 403 when an existing session is reused with a
-different access fingerprint.
+# Explicit identity for the CLI and local web app
+# RETRIEVAL_TENANT_ID=demo
+# RETRIEVAL_PRINCIPAL_ID=local-employee
+# RETRIEVAL_ACL_TAGS=employee
 
-Sessions are **process-local and in-memory** (6-hour TTL, 200-session cap).
-Restarting the server clears them, and the adapter must run as a single worker;
-the existing agent has no durable checkpointer either. Use one Uvicorn worker
-for the demo.
+# Loopback-only local web identity fallback (never production)
+# NEXUS_LOCAL_DEV=
+# NEXUS_LOCAL_TENANT_ID=demo
+# NEXUS_LOCAL_PRINCIPAL_ID=local-developer
+# NEXUS_LOCAL_ACL_TAGS=employee,admin
 
-## Tools and capabilities
+# HITL approvals. Defaults to provision_vpn_user,update_ticket.
+# Add create_support_ticket to require admin approval for ticket creation.
+# NEXUS_HITL_ENABLED=1
+# NEXUS_HITL_TOOLS=
+
+# Optional retrieval / LLM controls
+# RETRIEVAL_BACKEND=faiss
+# RETRIEVAL_FALLBACK_ENABLED=false
+# RETRIEVAL_K=4
+# EMBEDDING_PROVIDER=gemini
+# EMBEDDING_MODEL=gemini-embedding-2
+# EMBEDDING_DIM=1536
+# NEXUS_RAG_CACHE=0
+# NEXUS_LLM_CACHE=0
+# NEXUS_LLM_BUDGET_USD=0.25
+# NEXUS_LLM_TOKEN_BUDGET=200000
+
+# Optional auth / observability
+# NEXUS_OIDC_ISSUER=https://idp.example.com
+# NEXUS_OIDC_CLIENT_ID=...
+# NEXUS_OIDC_REDIRECT_URI=https://support.example.com/auth/callback
+# NEXUS_SESSION_SECRET=<at-least-32-random-characters>
+# NEXUS_OIDC_ROLE_ACL_MAP={"admin":["admin","employee"],"employee":["employee"]}
+# LANGCHAIN_TRACING_V2=true
+# LANGCHAIN_API_KEY=...
+# LANGCHAIN_PROJECT=vpn-support-agent
+# NEXUS_METRICS_TOKEN=...
+```
+
+The default chat model is `gemini-3.1-flash-lite`. Some newer Gemini models reject
+`thinking_level="minimal"`; set `GEMINI_THINKING_LEVEL=` (empty) or choose a
+compatible model. The platform provider registry is separate: it is constructed
+with `allow_live=False` by default, and live adapters require an explicit opt-in
+and credentials. The RAG embedding path blocks live provider calls unless
+`ALLOW_LIVE_PROVIDER_CALLS=1`.
+
+### Authentication boundary
+
+OIDC is optional. When `NEXUS_OIDC_ISSUER` is configured, OIDC is the **sole**
+identity source: a missing or invalid cookie returns 401 and the adapter does not
+fall back to the local resolver. The flow uses authorization code + state + nonce
++ PKCE S256, validates the ID token against JWKS, maps tenant/role claims to ACL
+tags, and stores only a signed access context in an `HttpOnly`, `Secure` cookie.
+No raw token is stored in the application cookie.
+
+Without OIDC, a deployment should pass a trusted `access_resolver` from its
+upstream authentication layer. The loopback `NEXUS_LOCAL_*` fallback exists for
+development only; automatic mode rejects forwarded headers, non-loopback clients,
+and non-loopback Host headers. It is not enterprise authentication and must never
+be enabled in production.
+
+Session and chat endpoints fail closed with HTTP 401 when no valid access context
+is available, and HTTP 403 when an existing session is reused with a different
+access fingerprint. Admin routes require the `admin` ACL tag.
+
+---
+
+## Persistence and durability
+
+The web runtime enables durable execution by default
+(`NEXUS_DURABLE_EXECUTION=1`). That means the old “in-memory only” limitation no
+longer applies to the web path:
+
+| Store | Contents | Default | Optional PostgreSQL? |
+| --- | --- | --- | --- |
+| `web_sessions` | Conversation state, display history, demo mode, access fingerprint | SQLite | No |
+| `langgraph_checkpoints` / `langgraph_checkpoint_writes` | Graph state, pending writes, resume points | SQLite | Yes, `NEXUS_CHECKPOINT_DSN` / `DATABASE_URL` |
+| `platform_operations` | Side-effect ledger and replayed results | SQLite | Yes, `PLATFORM_DATABASE_URL` |
+| `platform_approvals` | Pending/approved/rejected approval records | SQLite | No |
+| `platform_audit` | Redacted security and governance events | SQLite | No |
+| `tickets`, `vpn_user_access` | Demo business data | SQLite | No |
+| `evaluation_history`, `tool_events`, `improvement_suggestions`, `prompt_versions`, `regression_runs` | Improvement analytics | SQLite | No |
+| `platform_jobs`, `agent_memory`, `llm_response_cache` | Jobs, scoped memory, optional LLM cache | SQLite | No |
+| `faiss_index/` or pgvector schema | Retrieval vectors and metadata | FAISS | Optional pgvector |
+
+Durable web sessions use a 7-day TTL and a 200-session cap. Checkpoints map the
+LangGraph `thread_id` to the session id, so an interrupted approval can resume
+after a restart. The operation ledger is separate from the checkpoint: the
+checkpoint restores graph execution; the ledger records whether a business side
+effect already happened. A `completed` operation replays its result; `in_progress`
+or `failed` operations block automatic retry and require reconciliation.
+
+The CLI remains stateless across processes and uses `carry_state()` to carry the
+needed fields between turns. The web path is durable. Session locks are still
+process-local, so two workers or tabs can race on one session; the current
+single-instance deployment assumes one Uvicorn worker for concurrent-turn safety.
+PostgreSQL is supported for checkpoints and the operation ledger, not for every
+platform table.
+
+---
+
+## Tools, consent, and approvals
 
 | Tool | Purpose | Safety rule |
 | --- | --- | --- |
-| `search_vpn_knowledge_base` | RAG search over the VPN user guide and M4 corpus, returning cited context. | Read-only. Requires authenticated tenant/principal/ACL access; returns only authorized hits and re-checked citations. |
-| `create_support_ticket` | Create a ticket. | Requires the employee's real name supplied by the user; placeholder names are blocked. |
-| `check_vpn_user` | Check status and reactivate inactive users. | Requires an existing ticket and explicit consent recorded in a later turn. |
+| `search_vpn_knowledge_base` | Authorized retrieval over the VPN guide/M4 corpus with citations. | Read-only; tenant/ACL-checked hits and re-checked citations. |
+| `create_support_ticket` | Create a ticket. | Requires the employee's real name; placeholders are blocked. |
+| `check_vpn_user` | Check status and reactivate inactive users. | Requires an existing ticket and explicit consent in a later turn. |
 | `provision_vpn_user` | Create a VPN account for a missing employee. | Requires a prior check that found no account plus explicit consent in a later turn. |
 | `update_ticket` | Change ticket status and append a note. | Cannot run in the same turn as check/provision. |
 
-## Consent, safety, and duplicate prevention
-
 Consent and business rules are enforced in code, not only in prompts:
 
-1. A ticket requires a real employee name supplied by the user. Placeholder
-   names (`employee`, `user`, `customer`, etc.) are rejected before SQL insert.
+1. A ticket requires a real employee name supplied by the user; placeholder names
+   (`employee`, `user`, `customer`, etc.) are rejected before insert.
 2. `check_vpn_user` requires an existing ticket **and** affirmative consent
    recorded after the agent asked, in a later user turn.
 3. `provision_vpn_user` requires a prior check that found no account **and**
    explicit affirmative consent in a later turn.
-4. `update_ticket` is blocked in the same turn as a status check or
-   provisioning.
-5. Side-effect operations are tracked with turn-scoped idempotency keys. If a
-   correction retry repeats a ticket creation, reactivation, provisioning, or
-   ticket update, the cached result is returned and SQLite is not mutated
-   again.
+4. `update_ticket` is blocked in the same turn as a status check or provisioning.
+5. Side-effect operations use turn-scoped idempotency keys; correction retries
+   replay the completed result instead of mutating SQLite again.
 6. A decline clears the pending consent action.
 7. Tool-reported IDs, statuses, and names are preserved by prompt rules and
    checked by the judge.
 
-## Evaluation and correction behaviour
+HITL approvals are enabled with durable execution. The default sensitive set is
+`provision_vpn_user,update_ticket`; ticket creation is protected by the consent
+and business rules. To also require administrator approval before ticket
+creation:
 
-The judge returns structured output:
-
-```json
-{
-  "score": 92,
-  "passed": true,
-  "issues": [],
-  "evaluation_reason": "Grounded in retrieved installation steps and complete.",
-  "correction_suggestions": [],
-  "factual_correctness": 95,
-  "relevance": 95,
-  "rag_grounding": 90,
-  "tool_selection": 95,
-  "instruction_compliance": 100,
-  "response_completeness": 88,
-  "needs_replan": false
-}
+```bash
+NEXUS_HITL_TOOLS=create_support_ticket python web_app.py
 ```
 
-Behaviour:
+The graph pauses with `approval_required`, persists the exact tool and arguments,
+and resumes through `POST /api/chat/resume` after an admin decision. The resume
+path verifies the approval id, tool, and exact arguments before executing. The
+vanilla UI has approval cards; the React preview does not yet have in-chat
+approval parity.
 
-- `passed` is forced to `false` when the score is below the threshold, even if
-  the model says `true`.
-- Empty drafts and executor errors are added as issues. **Implementation gap:**
-  the evaluator sets `passed=False` for them, but the later pass recomputation
-  only re-checks the judge's flag, verification status, and threshold, so a
-  high-scoring judge response could still pass. See
-  [Prompts and Evaluation](docs/PROMPTS_AND_EVALUATION.md).
-- A failure triggers correction if attempts remain. Correction removes the
-  rejected draft and routes to the executor or planner.
-- Planning/tool-selection problems (or `needs_replan`) route back to the planner.
-- After the correction limit, finalize returns the highest-scoring response
-  seen and appends an escalation note.
+---
 
-### Judge unavailable: explicit UNVERIFIED state
+## API and SSE
 
-An LLM judge outage is **not** a pass. When the judge call fails (timeout,
-quota, malformed structured output, etc.):
+The frozen public contract is documented in
+[`docs/API_CONTRACT.md`](docs/API_CONTRACT.md). `contract_version` is `1.4`; the
+projection policy is `p0-3.1`.
 
-- `evaluation.verification_status` becomes `"unavailable"`;
-- `evaluation.passed` is `false`;
-- the score is `0` because the answer is unverified, not merely weak;
-- routing goes straight to finalize instead of wasting correction attempts;
-- `execution_status` becomes `"unverified"`;
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /` | Vanilla chat UI. |
+| `GET /api/health` | Liveness, model, tracing, demo, platform, auth, checkpoint, and telemetry summary. |
+| `GET /api/ready` | Readiness: agent, session store, platform, checkpoint, jobs, MCP. |
+| `GET /metrics` | Prometheus text metrics; optional `NEXUS_METRICS_TOKEN`. |
+| `POST /api/session` | Create/restore a session; returns projected history, `is_admin`, and `pending_approval`. |
+| `POST /api/chat` | Run one turn and stream SSE. |
+| `POST /api/chat/resume` | Admin approval decision and graph resume. |
+| `GET /api/auth/config` | Public auth mode metadata. |
+| `GET /api/auth/me` | Current authenticated identity. |
+| `GET /auth/login` | Start OIDC login. |
+| `GET /auth/callback` | OIDC callback. |
+| `POST/GET /auth/logout` | Clear the OIDC cookie; no shared server-side revocation. |
+| `GET /api/platform/catalog` | Provider, tool, agent, guardrail, MCP metadata (no secrets). |
+| `POST /api/platform/orchestrate` | Multi-agent orchestration path. |
+| `GET /api/platform/evaluation` | Retrieval/answer metrics and release gate. |
+| `POST /api/platform/llm/complete` | Admin-only provider completion. |
+| `GET/POST /api/platform/jobs` | Admin-only job list/create. |
+| `GET /api/platform/jobs/{id}` | Admin-only job status. |
+| `POST /api/platform/jobs/{id}/cancel` | Admin-only cancel. |
+| `POST /api/platform/jobs/{id}/retry` | Admin-only retry. |
+| `GET /api/platform/approvals` | Admin-only pending approval queue. |
+| `POST /api/platform/approvals/{id}` | Admin-only approval decision. |
+| `GET /api/platform/audit` | Admin-only redacted audit events. |
+| `POST /api/platform/memory/search` | Scoped memory search. |
+| `POST /api/platform/mcp` | MCP JSON-RPC. |
+
+SSE events are `assistant_start`, `status`, `plan`, `tool`, `evaluation`,
+`correction`, `approval_required`, `final`, and `error`. Every frame carries
+`contract_version`, `request_id`, `turn_id`, and, where applicable, `timeline`,
+`activity`, and `current_status`. The stream is node/tool granular, not
+token-level. The client reads it with `fetch` plus a body reader, not
+`EventSource`, because the request needs a JSON POST body.
+
+Errors before the stream: empty message → 422; guardrail block → 400; missing
+access → 401; non-admin resume or session fingerprint mismatch → 403. A busy
+session, agent exception, or judge outage is represented inside the stream and
+never turned into a false “verified” answer.
+
+---
+
+## Evaluation and correction
+
+The runtime judge returns structured output with an overall score, pass flag,
+issues, correction suggestions, and dimension scores. `passed` is forced false
+below the configured threshold even if the model says true. A failure triggers
+correction if attempts remain; planning/tool-selection problems route back to the
+planner. After the limit, finalize returns the best response seen and an
+escalation note.
+
+A judge outage is **not** a pass. When the judge times out, is unavailable, or
+returns malformed structured output:
+
+- `evaluation.verification_status` becomes `unavailable`;
+- `evaluation.passed` is false and the score is 0;
+- routing goes straight to finalize;
+- `execution_status` becomes `unverified`;
 - the final answer carries an explicit escalation note.
 
-Only a real judge decision can produce `verification_status: "verified"` and
-`execution_status: "completed"`.
+Only a real judge decision can produce `verification_status: verified` and
+`execution_status: completed`.
 
-## State management and persistence limitations
+### Offline evidence
 
-`AgentState` carries conversation messages, goal, plan/tasks, current step,
-tool results, retrieved context, draft/final response, evaluation and feedback,
-correction attempts, best response, execution status, consent state, active
-tickets, completed operations, tool failures, and executor errors.
+| Artifact | Result | Scope |
+| --- | --- | --- |
+| `reports/m9_eval_2026-12-13.json` | 5 answer cases; faithfulness 0.8734; relevance 0.4433; coverage 0.8333; 0 high-risk; gate passed | Offline deterministic fixtures; retrieval metrics `measured: false` |
+| `reports/m10_performance_2026-12-13.json` | Provider p95 0.002 ms; retrieval p95 0.003 ms; 8-worker p95 0.009 ms; cache hit ratio 0.99; cost $0.00 within $0.05 | Deterministic harness only; not hosted model latency |
+| `reports/m13_integration_2026-12-13.json` | 7/7 scenarios; 0 duplicate/failed tools; 0 ACL leakage; 1 expected pre-consent block; gate passed | Real graph/SSE with scripted LLM and `fake-hash-v1` embeddings; `not_live_evidence: true` |
 
-`carry_state()` keeps only the fields needed between CLI turns: messages, audit
-collections, consent state, active tickets, completed operations, and the turn
-counter. Ephemeral evaluation/plan fields are reset by the planner on a new
-user turn.
+M13 offline retrieval comparison (30 queries, provisional labels):
 
-**Important limitation:** there is no checkpointer or durable conversation
-store. Conversation state survives only:
+| Variant | Recall@5 | MRR | nDCG@5 |
+| --- | ---: | ---: | ---: |
+| Dense baseline | 0.5926 | 0.5237 | 0.5341 |
+| BM25 baseline | **0.7778** | **0.5763** | **0.6039** |
+| Hybrid | 0.7407 | 0.5639 | 0.5981 |
+| Hybrid + rewrite | 0.7037 | 0.5494 | 0.5630 |
+| NEXUS agentic | 0.7407 | 0.5639 | 0.5981 |
+| NEXUS graph | 0.7407 | 0.5639 | 0.5981 |
 
-- within one process, and
-- only when the caller explicitly passes the previous state (the CLI and
-  regression harness use `carry_state()` for this).
+The BM25 baseline beats dense on this small synthetic corpus. This is a
+directional experiment, not proof that BM25 is universally better, and the
+default chat path remains FAISS. The M13 gate is integration evidence, not live
+model-quality evidence.
 
-If a new process starts, the conversation, pending consent, and completed
-operation ledger are gone. SQLite persists tickets, VPN users, evaluation
-history, and regression results, but **not** graph state. A restart therefore
-cannot prevent a repeated side effect across processes. Add a LangGraph
-checkpointer (for example the SQLite checkpointer) if durable sessions are
-required.
+---
 
 ## Observability
 
-Tracing is disabled by default and the agent works without it.
+Tracing is disabled by default; the agent works without it.
 
 ```dotenv
 LANGCHAIN_TRACING_V2=true
@@ -565,126 +647,49 @@ LANGCHAIN_API_KEY=your-langsmith-api-key
 LANGCHAIN_PROJECT=vpn-support-agent
 ```
 
-When enabled, LangSmith captures graph/node execution, tool calls and failures,
-judge decisions, correction attempts, side-effect operations, and final status.
-`support_agent/tracing.py` attaches metadata to the active run.
+When enabled, LangSmith captures graph/node execution, tool calls, judge
+decisions, corrections, and final status. LangSmith records prompts/messages, so
+review retention before enabling it on real employee conversations.
 
-Application logs are emitted for planner decisions, executor iterations, tool
-success/failure/duplication, evaluator decisions, corrections, and final
-status. Set `LOG_LEVEL=DEBUG` for more detail. Logs intentionally avoid user
-message text, tool arguments/results, API keys, and tokens; exceptions are
-redacted before logging.
+NEXUS also exposes:
 
-LangSmith itself records prompts/messages when tracing is enabled, so review
-your data-retention policy before enabling it on real employee conversations.
+- **Prometheus metrics** at `/metrics`: HTTP requests/latency/in-flight, tool
+  calls, auth events, retrieval queries, provider requests/tokens/cost, cache
+  events, routing, errors, jobs, and MCP calls. Labels are low-cardinality and do
+  not include tenant/session/principal ids.
+- **Structured turn logs** from `support_agent/observability.py` with request and
+  turn ids, status, latency, model, tool count, score, and token totals. Logs
+  avoid prompts and raw tool outputs.
+- **Optional OpenTelemetry** over OTLP/HTTP when the SDK/exporter and endpoint are
+  configured. Missing packages are reported as disabled; no spans are fabricated.
+- **Health/readiness** at `/api/health` and `/api/ready`; container healthchecks
+  call `/api/health`.
 
-## Self-improvement pipeline
+Application logs cover planner decisions, executor iterations, tool
+success/failure/duplication, evaluator decisions, corrections, and final status.
+Set `LOG_LEVEL=DEBUG` for more detail. Logs intentionally avoid user message text,
+tool arguments/results, API keys, and tokens.
 
-Every judge result and tool call is written to SQLite on a best-effort basis; an
-analytics failure never breaks a support conversation:
+---
 
-- `evaluation_history` — score, pass flag, issues, suggestions, dimensions, tool
-  calls/failures, retrieval usage, prompt version, plan, response.
-- `tool_events` — per-call success/failure and error.
-- `improvement_suggestions` — human-reviewable proposed changes.
-- `prompt_versions` — prompt/config metadata.
-- `regression_runs` — fixed-dataset results for candidate configurations.
-
-Generate a report:
-
-```bash
-python -m support_agent.improvement
-python -m support_agent.improvement --json
-python -m support_agent.improvement --limit 500
-```
-
-Suggestions start in `proposed` status:
-
-```bash
-python -m support_agent.improvement --approve 3
-python -m support_agent.improvement --reject 4
-```
-
-Nothing automatically edits prompts or production code. A proposed change must
-be implemented as a candidate, run against the fixed dataset, reviewed, and
-approved.
-
-### Regression testing a candidate prompt/configuration
-
-```bash
-python -m support_agent.regression
-python -m support_agent.regression --dataset eval_dataset.json
-python -m support_agent.regression --config-version candidate-v2
-```
-
-Each case can assert required tools, forbidden tools, final response content,
-final status, and evaluation pass/fail. Results are stored in `regression_runs`.
-The live run requires a Gemini key and makes real model calls; unit tests use
-mocked models.
-
-### Versioning and rollback
-
-- `PROMPT_VERSION` in `support_agent/prompts.py` identifies the active prompt
-  configuration and is stored with evaluation/regression results.
-- `register_prompt_version()` records model/threshold/retry configuration.
-- Keep candidate prompts behind review; compare their `regression_runs` pass
-  rate against the current version before approval.
-- To roll back, revert the prompt/config commit and re-run
-  `python -m support_agent.regression`; historical results remain available.
-
-## Testing
+## Testing and CI
 
 ```bash
 source .venv/bin/activate
 pytest -q
 ```
 
-The deterministic suite uses scripted/mocked LLMs and temporary SQLite
-databases. It covers:
+The deterministic suite uses scripted/mocked LLMs and temporary SQLite databases.
+It covers the planner → executor → RAG tool → evaluator flow, multi-round tool
+execution, planner fallback, tool failures and blocks, consent, duplicate side
+effects, judge unavailability, correction/replanning, FastAPI/SSE events, public
+projection, retrieval ACLs, durable sessions/checkpoints, approvals, platform
+modules, and the M13 gate.
 
-- Planner → executor → RAG tool → evaluator flow.
-- Multi-round tool execution and planner-guided tool selection.
-- Planner structured-output failure fallback.
-- Tool success, tool exceptions, and blocked calls.
-- Missing/incomplete tool-result correction.
-- Evaluation pass/fail and threshold enforcement.
-- Judge/API unavailability and malformed judge output → **unverified**, never a
-  false pass.
-- Executor API error/timeout retries and escalation.
-- Correction followed by a successful re-evaluation.
-- Replanning after planning/tool-execution failures.
-- Retry-limit exhaustion, best-response selection, and escalation.
-- Consent enforcement, consent decline, and placeholder-name rejection.
-- Duplicate side-effect prevention during correction retries.
-- Conversation state propagation, `carry_state()`, and the no-checkpointer
-  persistence limitation.
-- Empty/invalid requests and graceful API error handling.
-- Improvement history, suggestions, regression harness, and tracing no-ops.
-- FastAPI/SSE chat adapter: streamed workflow events, tool cards,
-  Verified/Unverified/Failed mapping, demo correction retry, empty-message and
-  busy-session handling, and history restoration after refresh.
-- M4 RAG: manifest validation, PDF/Markdown/HTML loaders, cleaning, chunking,
-  deterministic IDs, citation dedupe/snippets, FAISS adapter/fallback, retrieval
-  ACL filters, zero-hit behavior, and SSE citation/history payloads.
-- P0-2 fail-closed retrieval: strict access validation, tenant/ACL filtering in
-  FAISS/pgvector/in-memory adapters, SQL-before-ranking predicates, post-checks,
-  authorization-artifact verification at the graph boundary (content-only KB
-  tools are denied), HTTP 401/403 behavior, session access binding, and the
-  transient-only fallback matrix.
-- P0-3 public/internal payloads: a single projection boundary for SSE, final,
-  error, health/session, and history payloads; deny-by-default unknown tools;
-  bounded KB summaries with approved citation snippets; removal of evaluator
-  internals; `contract_version: "1.4"` on every event; React and vanilla
-  allowlists; and security regression tests.
-- M5–M13 platform: advanced retrieval stages with ACL re-checks; provider
-  routing and offline adapters; deny-by-default tool registry and MCP; durable
-  approvals and scoped memory; guardrails/DLP; audit; multi-agent routing;
-  evaluation metrics and release gates; performance benchmarks; readiness and
-  rate limiting; repository secret scanning.
-- M13 integration: seven end-to-end scenarios through the real graph and SSE
-  adapter, a six-variant retrieval comparison, performance aggregation, and a
-  single gate covering evaluation, consent, duplicate side effects, safe
-  degradation, ACL denial, and recall floor.
+Recorded validation (2026-12-13/14): **364 passed, 6 skipped** without
+`TEST_DATABASE_URL`; **366 passed, 4 skipped** with a PostgreSQL test database;
+Ruff clean; vanilla contract tests 10 passed; frontend lint/test/build green.
+Re-run rather than treating these counts as permanent.
 
 ### Platform and roadmap tests
 
@@ -712,33 +717,23 @@ databases. No live provider or cloud call is made.
 .venv/bin/python experiments/m13/benchmark.py --skip-perf --check
 ```
 
-The committed report shows 7/7 scenarios, 0 duplicate or failed tools, 0 ACL
-leakage, 1 expected pre-consent block, and NEXUS recall@5 `0.7407` versus the
-dense baseline `0.5926`. The run is explicitly offline
-(`quality_evidence: false`): it exercises the real graph, HTTP/SSE adapter,
-tools, consent rules, retrieval authorization, evaluator/correction loop, and
-public projection, but uses scripted LLM responses and `fake-hash-v1`
-embeddings. See
-[docs/M13_INTEGRATION_BENCHMARK.md](docs/M13_INTEGRATION_BENCHMARK.md).
-
 ### M4 RAG and pgvector tests
 
 ```bash
 # default: fake embeddings, no database required
 pytest -q
 
-# opt-in PostgreSQL integration tests (schema fixtures isolate themselves)
+# opt-in PostgreSQL integration tests
 TEST_DATABASE_URL="postgresql://nexus:<local-password>@127.0.0.1:5432/nexus_test" \
   pytest -q tests/test_rag_pgvector.py
 ```
 
-Current results: `282 passed, 6 skipped` without `TEST_DATABASE_URL`; the
-PostgreSQL suite was not rerun for this work because this environment has no
-test database. The M4 offline ingestion produced 9 documents,
+The PostgreSQL suite was not rerun for the documentation work because this
+environment has no test database. The M4 offline ingestion produced 9 documents,
 96 chunks, 14,523 estimated tokens, and 0 errors with `fake-hash-v1`; the report
-is `reports/ingestion/ing_20261212T062209Z_77d2499c.json`. Fake-embedding
-rankings are not retrieval-quality evidence. Live E-04/E-05/E-06 are blocked
-until keys are rotated.
+is `reports/ingestion/ing_20261212T062209Z_77d2499c.json`. Fake-embedding rankings
+are not retrieval-quality evidence. Live E-04/E-05/E-06 remain blocked until keys
+are rotated.
 
 ### Live Gemini/FAISS checks
 
@@ -748,30 +743,179 @@ These make real API calls and are skipped by default:
 RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py
 ```
 
-They validate:
+They validate Gemini chat completion, FAISS similarity retrieval through the
+configured embeddings, and a full one-turn graph run with real planning,
+retrieval, execution, and judge verification. Historical live evidence reported
+2 passed before key rotation; it is **not current evidence**. Re-run only after
+the exposed keys are rotated.
 
-- Gemini chat completion;
-- FAISS similarity retrieval through the configured Gemini embeddings;
-- a full one-turn graph run with real planning, retrieval, execution, and
-  judge verification.
+### CI
 
-During implementation `RUN_LIVE_TESTS=1 pytest -q tests/test_live_integrations.py`
-reported **2 passed**. The live one-turn knowledge-base scenario completed with
-`gemini-3.1-flash-lite` (verified evaluation, score 100, RAG tool used). If the
-model is overloaded or unavailable, the test reports the API error; it is not
-counted as a pass. **This is pre-rotation evidence only:** the exposed keys have
-not been rotated, so live-provider results are marked unverified and must be
-re-run after rotation.
+`.github/workflows/ci.yml` runs on every push and pull request:
 
-## Repository hygiene and security
+1. Ruff and repository secret scan.
+2. Full backend test suite.
+3. Offline evaluation gate.
+4. Offline performance smoke.
+5. LangGraph framework parity baseline.
+6. M13 integration/demo gate.
+7. Frontend lint, Vitest, and production build.
+8. Backend and frontend container build smoke.
+
+No live provider, cloud credential, or database secret is required by CI.
+
+---
+
+## Self-improvement and regression
+
+Every judge result and tool call is written to SQLite on a best-effort basis; an
+analytics failure never breaks a support conversation:
+
+- `evaluation_history` — score, pass flag, issues, suggestions, dimensions, tool
+  calls/failures, retrieval usage, prompt version, plan, response.
+- `tool_events` — per-call success/failure and error.
+- `improvement_suggestions` — human-reviewable proposed changes.
+- `prompt_versions` — prompt/config metadata.
+- `regression_runs` — fixed-dataset results for candidate configurations.
+
+```bash
+python -m support_agent.improvement
+python -m support_agent.improvement --json
+python -m support_agent.improvement --limit 500
+python -m support_agent.improvement --approve 3
+python -m support_agent.improvement --reject 4
+```
+
+Suggestions start in `proposed` status. Nothing automatically edits prompts or
+production code. A proposed change must be implemented as a candidate, run against
+the fixed dataset, reviewed, and approved.
+
+```bash
+python -m support_agent.regression
+python -m support_agent.regression --dataset eval_dataset.json
+python -m support_agent.regression --config-version candidate-v2
+```
+
+Each case can assert required tools, forbidden tools, final response content, final
+status, and evaluation pass/fail. Results are stored in `regression_runs`. The live
+run requires a Gemini key; unit tests use mocked models.
+
+`PROMPT_VERSION` in `support_agent/prompts.py` identifies the active prompt
+configuration. `register_prompt_version()` records model/threshold/retry
+configuration. To roll back, revert the prompt/config commit and re-run the
+regression suite; historical results remain available.
+
+---
+
+## Deployment
+
+### Local
+
+```bash
+python web_app.py                 # http://127.0.0.1:8000
+# development reload:
+uvicorn web_app:app --reload
+```
+
+`WEB_HOST` and `WEB_PORT` override the bind address. Use one Uvicorn worker for
+concurrent turns on the current SQLite session store.
+
+### Containers
+
+```bash
+docker build -t nexus-api .
+docker build -t nexus-web ./frontend
+POSTGRES_PASSWORD=local-only docker compose up --build
+```
+
+The backend image runs as a non-root user and healthchecks `/api/health`. The
+frontend image builds with Node 22 and serves the SPA through nginx, proxying
+`/api/` to the API with buffering disabled. Compose publishes the API and web UI
+on loopback and runs PostgreSQL/pgvector.
+
+### Cloud Run
+
+The runbook is documented in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md), but it has
+**not been executed**. No production deployment, DNS change, cloud resource, or
+IAM change was created by this project. The documented command uses Secret
+Manager, disables unauthenticated access, and routes rollback traffic to the
+previous revision. Do not present it as a live environment.
+
+---
+
+## Repository layout
+
+```text
+support_agent/
+  graph.py         Planner/executor/tools/evaluator/correction/finalize graph
+  state.py         LangGraph state + carry_state()
+  prompts.py       Versioned prompts and business rules
+  tools.py         SQLite tools and knowledge-base retriever tool
+  rag/             Ingestion, chunking, embeddings, FAISS/pgvector, citations, ACLs
+  platform/        OIDC, providers, approvals, audit, idempotency, checkpoints, jobs, memory, metrics
+  web.py           FastAPI/SSE adapter, sessions, auth boundary, public projection wiring
+  public_payloads.py  Public contract allowlists and projection (v1.4 / p0-3.1)
+  observability.py Structured turn logs and usage totals
+tech_support_agent.py   Real Gemini/FAISS wiring, CLI, build_web_agent()
+web_app.py              Browser chat entry point and runtime composition
+web/                    Dependency-free HTML/CSS/JS client
+frontend/               React + TypeScript + Vite preview and platform console
+docs/                   Reference documentation
+docs/learning/          Teaching guide (six chapters)
+experiments/            Evaluation, retrieval, performance, M13 scenarios, framework parity
+reports/                Committed offline evidence
+tests/                  Deterministic tests + opt-in live integration tests
+```
+
+---
+
+## Known limitations and pending work
+
+- Live Gemini/embedding quality is not current evidence until exposed keys are
+  rotated and the live checks are rerun.
+- The retrieval gold set is provisional (`labels_reviewed: false`); the answer
+  fixture set is small (5 cases). Do not treat offline metrics as production
+  quality certification.
+- PostgreSQL/pgvector integration was not rerun for the documentation work because
+  no test database was available. FAISS remains the default.
+- `semantic` chunking is listed in settings but is not implemented; it raises
+  `ChunkingError`. Use the supported strategies.
+- Advanced/iterative RAG, OKF, BM25/hybrid, reranking, GraphRAG-style expansion,
+  and CAG-style cache are implemented/tested but not enabled in the default chat
+  runtime.
+- Web session locks, the rate limiter, and some platform stores are process-local.
+  Multi-worker concurrency on one session is not coordinated. PostgreSQL is
+  supported for checkpoints and the operation ledger, not every table.
+- React preview lacks in-chat approval cards, full durable-history parity,
+  automatic stream resume, token-level streaming, and a full accessibility audit.
+- The loopback local identity is development-only and is not enterprise
+  authentication. OIDC has not been exercised against a live IdP in this
+  repository, and there is no shared revocation store.
+- Guardrails are deterministic regex checks; they reduce common prompt-injection
+  and PII exposure but cannot detect every variant. PII redaction is applied to
+  audit details and reporting, not to the chat message that reaches the model or
+  the stored conversation history.
+- LangSmith tracing sends conversation data to the configured project when
+  enabled; configure retention/redaction appropriately.
+- Cloud Run has not been deployed; GPU/vLLM serving is configuration-only and has
+  no benchmark evidence.
+- External audits, production observability, and enterprise SSO beyond OIDC remain
+  owner/deployment actions.
+- `langchain-community` is being sunset; the FAISS import currently emits a
+  `DeprecationWarning`. Migration to a standalone FAISS integration package is
+  pending upstream guidance.
+
+---
+
+## Security hygiene
 
 - `.env`, `.venv/`, `__pycache__/`, `*.pyc`, `.idea/`, and `*.db` are ignored and
-  are no longer tracked. Local copies are preserved.
+  are not tracked. Local copies are preserved.
 - `.env.example` is the safe template.
 - `faiss_index/` and `vpn_user_guide.pdf` are intentionally tracked assets.
 - `support_demo.db` is generated by `init_db.py`.
-- The pinned dependencies in `requirements.txt` are mirrored in
-  `pyproject.toml`; keep the two in sync.
+- Keep `requirements.txt` and `pyproject.toml` in sync.
+- CI runs a repository secret scan.
 
 **Security action required by the repository owner:** an `.env` file containing
 non-empty API-key assignments was previously committed. Removing it from the
@@ -780,23 +924,42 @@ exposed Gemini/OpenAI (and any other) keys in the provider consoles. History
 rewriting/force-pushing has **not** been performed and requires explicit
 approval.
 
-## Known limitations and pending work
+---
 
-- No durable conversation checkpointer; see the persistence section above.
-- Browser sessions are also in-memory and process-local; the chat UI must run as
-  a single Uvicorn worker, and a server restart starts a new conversation.
-- Consent and idempotency ledgers are in-memory and reset on process restart.
-- `support_demo.db` is a demo database with seeded users, not a production
-  identity source.
-- Gemini model availability/latency varies; `gemini-3.1-flash-lite` is the
-  validated default, but accounts may differ.
-- The judge is another LLM call and can itself be wrong; the current design
-  reduces risk with deterministic policy guards and conservative failure
-  handling, but does not eliminate judge error.
-- The regression dataset is small (three scenarios) and should grow before
-  using it for production prompt approval.
-- LangSmith tracing sends conversation data to the configured project when
-  enabled; configure retention/redaction appropriately.
-- `langchain-community` is being sunset; the FAISS import currently emits a
-  `DeprecationWarning`. Migrating to a standalone FAISS integration package is
-  pending upstream guidance.
+## Recommended learning sequence
+
+### Beginner — understand the product and the request path
+
+1. Read the overview and architecture sections above.
+2. Read [Chapter 01 — Architecture, Backend, and Request Lifecycle](docs/learning/01-architecture-and-backend.md).
+3. Skim [Chapter 05 — Frontend, API, and SSE](docs/learning/05-frontend-api.md) for the session/stream/UI flow.
+4. Run the local UI and send one knowledge-base question.
+
+### Intermediate — understand the agent and the knowledge layer
+
+5. Read [Chapter 02 — LLM Engineering and Agents](docs/learning/02-llm-and-agents.md).
+6. Read [Chapter 03 — RAG and Retrieval](docs/learning/03-rag-and-retrieval.md).
+7. Trace a turn from `POST /api/chat` through the planner, KB tool, evaluator,
+   correction, and finalize.
+8. Read [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md) and
+   [`docs/STATE_AND_DATA_FLOW.md`](docs/STATE_AND_DATA_FLOW.md).
+
+### Advanced — understand safety, state, and evidence
+
+9. Read [Chapter 04 — Security, Governance, and Persistence](docs/learning/04-security-persistence.md).
+10. Read [Chapter 06 — Evaluation, Observability, and DevOps](docs/learning/06-evaluation-observability-devops.md).
+11. Run the offline evaluation, performance smoke, and M13 gate.
+12. Inspect the committed reports and their scope flags.
+
+### Expert — reason about production trade-offs
+
+13. Read all six chapters and the reference deep dives:
+    [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
+    [`docs/EXECUTION_FLOW.md`](docs/EXECUTION_FLOW.md),
+    [`docs/SECURITY_GOVERNANCE.md`](docs/SECURITY_GOVERNANCE.md),
+    [`docs/EVALUATION_AND_PERFORMANCE.md`](docs/EVALUATION_AND_PERFORMANCE.md),
+    [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+14. Re-run a live provider check after key rotation, then compare the evidence
+    with the offline claims.
+15. Review the multi-instance, revocation, retention, and cloud gaps before
+    proposing a production rollout.
