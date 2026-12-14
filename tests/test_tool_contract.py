@@ -120,6 +120,55 @@ def test_timeout_is_classified_and_bounded() -> None:
     assert run.timed_out is True
     assert run.category is ErrorCategory.TIMEOUT
     assert run.attempts == 1
+    assert run.uncertain is False
+
+
+class SlowSideEffectTool:
+    name = "create_support_ticket"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def invoke(self, args: dict[str, Any]) -> str:
+        self.calls += 1
+        time.sleep(0.08)
+        return "T-100"
+
+
+def test_side_effect_timeout_is_uncertain_and_never_retried() -> None:
+    tool = SlowSideEffectTool()
+    policy = ToolPolicy(
+        name="create_support_ticket",
+        kind=ToolKind.SIDE_EFFECT,
+        timeout_seconds=0.01,
+        max_retries=3,
+    )
+
+    run = execute_tool(tool, {"employee_name": "Alice"}, policy=policy)
+
+    assert run.success is False
+    assert run.timed_out is True
+    assert run.uncertain is True
+    assert run.category is ErrorCategory.TIMEOUT
+    assert run.attempts == 1
+    assert tool.calls == 1
+
+
+def test_side_effect_policy_never_retries_even_when_permissive() -> None:
+    tool = FakeTool("provision_vpn_user", failures=1)
+    policy = ToolPolicy(
+        name="provision_vpn_user",
+        kind=ToolKind.SIDE_EFFECT,
+        timeout_seconds=5.0,
+        max_retries=5,
+    )
+
+    run = execute_tool(tool, {"employee_name": "Alice"}, policy=policy)
+
+    assert run.success is False
+    assert run.uncertain is False
+    assert run.attempts == 1
+    assert tool.calls == 1
 
 
 @pytest.mark.parametrize(

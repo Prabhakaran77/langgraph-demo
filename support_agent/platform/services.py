@@ -102,7 +102,7 @@ class PlatformServices:
     ingestion_embedder: Any = None
 
     # -- read-only catalog -------------------------------------------------
-    def capabilities(self) -> Dict[str, Any]:
+    def capabilities(self, *, tenant_id: Optional[str] = None) -> Dict[str, Any]:
         return {
             "models": self.providers.public(),
             "llm": (
@@ -116,7 +116,7 @@ class PlatformServices:
                 self.orchestrator.public_agents() if self.orchestrator else []
             ),
             "guardrails": self.guardrails.public_policy(),
-            "approvals": self.approvals.summary(),
+            "approvals": self.approvals.summary(tenant_id=tenant_id),
             "usage": self.usage.summary(),
             "costs": self.costs.summary(),
             "memory": self.memory.summary(),

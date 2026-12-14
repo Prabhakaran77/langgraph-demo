@@ -365,6 +365,8 @@ Tracing sends conversation content to LangSmith. Review retention/privacy before
 | CLI shows `LangSmith tracing disabled` | Tracing flag not set | Set `LANGCHAIN_TRACING_V2=true` and a key. |
 | Agent says it could not verify | Judge unavailable/outage | Check Gemini quota/model; this is the intended safe path, not a silent pass. |
 | Side effect repeats after restart | Durable execution was explicitly disabled or storage is misconfigured | Keep `NEXUS_DURABLE_EXECUTION=1` and use a persistent `SUPPORT_DB_PATH`. |
+| Operation status is `uncertain` | A side-effecting tool timed out or the process stopped after its durable claim | Verify the external system, then reconcile the ledger record. Do not replay it blindly. |
+| Startup fails with `OIDC authentication is required` | `NEXUS_ENV` is staging/production but OIDC is not configured | Set `NEXUS_OIDC_*` and `NEXUS_SESSION_SECRET`, or use `NEXUS_ENV=development` locally. |
 
 ## 13. Safe handling of API keys
 

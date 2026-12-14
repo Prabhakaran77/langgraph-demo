@@ -203,6 +203,7 @@ class ToolRegistry:
                     args=dict(args),
                     requester=actor,
                     reason=f"{name} requires human approval",
+                    tenant_id=access.tenant_id,
                 )
                 audit_id = self._audit(
                     actor=actor,
@@ -226,7 +227,9 @@ class ToolRegistry:
                 )
                 return ToolResult(tool=name, ok=False, error="approval required")
             try:
-                approval = self.approvals.verify(approval_id, tool=name, args=args)
+                approval = self.approvals.verify(
+                    approval_id, tool=name, args=args, tenant_id=access.tenant_id
+                )
             except ApprovalError as exc:
                 TOOL_CALLS.inc(
                     {"tool": str(name)[:80], "outcome": "approval_denied"}

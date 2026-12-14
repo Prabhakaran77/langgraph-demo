@@ -17,6 +17,12 @@ from urllib.parse import urlsplit
 
 import tech_support_agent as support_agent
 from support_agent.platform.checkpoint import checkpoint_status, create_checkpointer
+from support_agent.platform.deployment import (
+    deployment_environment,
+    is_non_local_environment,
+    validate_auth_configuration,
+    validate_persistence_configuration,
+)
 from support_agent.platform.idempotency import get_operation_ledger
 from support_agent.platform.metrics import configure_telemetry
 from support_agent.platform.oidc import OIDCAuth, OIDCSettings
@@ -31,6 +37,8 @@ from support_agent.web import AgentRuntime, create_app
 _oidc_settings = OIDCSettings.from_env()
 _oidc_auth = OIDCAuth(_oidc_settings) if _oidc_settings is not None else None
 _telemetry = configure_telemetry()
+_environment = deployment_environment()
+_non_local = is_non_local_environment({"NEXUS_ENV": _environment})
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -88,12 +96,17 @@ def _loopback_request(request) -> bool:
 
 
 try:
-    local_access = support_agent.local_access_from_env()
+    local_access = None if _non_local else support_agent.local_access_from_env()
 except AccessContextError:
     local_access = None
 
 _auto_local_fallback = False
-if local_access is None and _oidc_auth is None and _local_dev_requested():
+if (
+    not _non_local
+    and local_access is None
+    and _oidc_auth is None
+    and _local_dev_requested()
+):
     _local_tags = tuple(
         part.strip()
         for part in (os.getenv("NEXUS_LOCAL_ACL_TAGS") or "employee,admin").split(",")
@@ -105,6 +118,18 @@ if local_access is None and _oidc_auth is None and _local_dev_requested():
         acl_tags=_local_tags,
     )
     _auto_local_fallback = not _local_dev_explicit()
+
+validate_auth_configuration(
+    environment=_environment,
+    oidc_configured=_oidc_auth is not None,
+    local_dev_explicit=_local_dev_explicit(),
+    cookie_secure=(
+        _oidc_settings.cookie_secure if _oidc_settings is not None else True
+    ),
+    allow_http_issuer=(
+        _oidc_settings.allow_http_issuer if _oidc_settings is not None else False
+    ),
+)
 
 
 def _local_access_resolver(request):
@@ -134,6 +159,11 @@ _durable = os.getenv("NEXUS_DURABLE_EXECUTION", "1").strip().lower() not in {
     "no",
     "off",
 }
+validate_persistence_configuration(
+    environment=_environment,
+    durable_execution=_durable,
+    durable_sessions=_durable,
+)
 _checkpointer = create_checkpointer() if _durable else None
 _operation_ledger = get_operation_ledger() if _durable else None
 _hitl_enabled = _durable and os.getenv("NEXUS_HITL_ENABLED", "1").strip().lower() not in {
@@ -176,6 +206,7 @@ runtime = AgentRuntime(
     platform=platform,
     checkpointer=_checkpointer,
     checkpointed=_checkpointer is not None,
+    environment=_environment,
 )
 
 app = create_app(

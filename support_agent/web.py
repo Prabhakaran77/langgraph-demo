@@ -46,6 +46,7 @@ from .observability import (
     usage_totals,
 )
 from .platform.approvals import ApprovalError, ApprovalNotFound
+from .platform.deployment import is_non_local_environment
 from .platform.jobs import (
     JobConflict,
     JobNotFound,
@@ -129,6 +130,7 @@ class AgentRuntime:
     platform: Optional[PlatformServices] = None
     checkpointer: Any = None
     checkpointed: bool = False
+    environment: str = "development"
     _demo_agent: Any = field(default=None, init=False, repr=False)
     _demo_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
@@ -199,6 +201,8 @@ class SessionStore:
     model (process-local conversation state) while allowing the browser to
     refresh and retrieve its display history.
     """
+
+    durable = False
 
     def __init__(
         self,
@@ -1358,16 +1362,25 @@ def create_app(
     def ready() -> Dict[str, Any]:
         from .platform.checkpoint import checkpoint_status
 
+        checkpoint = checkpoint_status(checkpointer)
+        non_local = is_non_local_environment({"NEXUS_ENV": runtime.environment})
         checks = {
             "agent": runtime.production_agent is not None,
             "sessions": app.state.store is not None,
             "platform": runtime.platform is not None,
         }
+        if non_local:
+            checks["auth"] = oidc_auth is not None
+            checks["durable_sessions"] = bool(
+                getattr(app.state.store, "durable", False)
+            )
+            checks["durable_checkpoint"] = bool(checkpoint.get("durable"))
         status = "ready" if all(checks.values()) else "degraded"
         return {
             "status": status,
+            "environment": runtime.environment,
             "checks": checks,
-            "checkpoint": checkpoint_status(checkpointer),
+            "checkpoint": checkpoint,
             "jobs": (
                 {
                     "worker": runtime.platform.jobs.worker_status(),
@@ -1667,7 +1680,9 @@ def create_app(
         require_admin(access)
         services = platform_or_503()
         try:
-            approval = services.approvals.get(request.approval_id)
+            approval = services.approvals.get(
+                request.approval_id, tenant_id=access.tenant_id
+            )
         except ApprovalNotFound as exc:
             raise HTTPException(status_code=404, detail="Approval not found.") from exc
         graph_key = f"graph:{request.session_id}:"
@@ -1694,12 +1709,14 @@ def create_app(
                         approval.id,
                         decided_by=access.principal_id,
                         reason=request.reason,
+                        tenant_id=access.tenant_id,
                     )
                 else:
                     services.approvals.reject(
                         approval.id,
                         decided_by=access.principal_id,
                         reason=request.reason,
+                        tenant_id=access.tenant_id,
                     )
             elif approval.status != (
                 "approved" if request.decision == "approve" else "rejected"
@@ -1718,7 +1735,10 @@ def create_app(
             detail={"tool": approval.tool, "session_id": request.session_id},
         )
         pending = services.approvals.list_for_session(
-            request.session_id, status="pending", limit=50
+            request.session_id,
+            status="pending",
+            limit=50,
+            tenant_id=access.tenant_id,
         )
         decisions = []
         for item in pending:
@@ -1796,7 +1816,7 @@ def create_app(
         access = resolve_access(http_request)
         enforce_rate_limit(access)
         services = platform_or_503()
-        catalog = services.capabilities()
+        catalog = services.capabilities(tenant_id=access.tenant_id)
         catalog["contract_version"] = CONTRACT_VERSION
         catalog["mcp"] = {
             "protocol_version": "2024-11-05",
@@ -1996,11 +2016,13 @@ def create_app(
         access = resolve_access(http_request)
         require_admin(access)
         services = platform_or_503()
-        approvals = services.approvals.list(status=status, limit=limit)
+        approvals = services.approvals.list(
+            status=status, limit=limit, tenant_id=access.tenant_id
+        )
         return _json_safe(
             {
                 "items": [approval.public() for approval in approvals],
-                "summary": services.approvals.summary(),
+                "summary": services.approvals.summary(tenant_id=access.tenant_id),
             }
         )
 
@@ -2017,11 +2039,17 @@ def create_app(
         try:
             if request.decision == "approve":
                 approval = services.approvals.approve(
-                    approval_id, decided_by=access.principal_id, reason=request.reason
+                    approval_id,
+                    decided_by=access.principal_id,
+                    reason=request.reason,
+                    tenant_id=access.tenant_id,
                 )
             else:
                 approval = services.approvals.reject(
-                    approval_id, decided_by=access.principal_id, reason=request.reason
+                    approval_id,
+                    decided_by=access.principal_id,
+                    reason=request.reason,
+                    tenant_id=access.tenant_id,
                 )
         except ApprovalNotFound as exc:
             raise HTTPException(status_code=404, detail="Approval not found.") from exc

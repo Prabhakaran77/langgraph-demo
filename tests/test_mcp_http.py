@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -22,6 +24,7 @@ from support_agent.platform.mcp_http import (
     MCPProtocolError,
     MCPRemoteError,
     MCPTransportError,
+    _PinnedHTTPSConnection,
     load_mcp_endpoints,
 )
 from support_agent.platform.tool_registry import ToolRegistry
@@ -268,6 +271,17 @@ def test_http_client_configuration_fails_closed(mcp_server) -> None:
     with pytest.raises(MCPConfigurationError):
         MCPHttpClient(insecure, allowed_hosts=("127.0.0.1",), environ={})
 
+    port = urllib.parse.urlsplit(url).port
+    loopback_https = MCPEndpoint(
+        name="local",
+        url=f"https://127.0.0.1:{port}/mcp",
+        allow_local=False,
+    )
+    with pytest.raises(MCPConfigurationError, match="loopback"):
+        MCPHttpClient(
+            loopback_https, allowed_hosts=("127.0.0.1",), environ={}
+        )
+
     disallowed = MCPEndpoint(name="local", url=url, allow_local=True)
     with pytest.raises(MCPConfigurationError):
         MCPHttpClient(disallowed, allowed_hosts=("example.com",), environ={})
@@ -277,6 +291,118 @@ def test_http_client_configuration_fails_closed(mcp_server) -> None:
     )
     with pytest.raises(MCPConfigurationError):
         MCPHttpClient(missing_token, allowed_hosts=("127.0.0.1",), environ={})
+
+
+def test_http_client_pins_the_validated_address(
+    mcp_server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, url = mcp_server()
+    port = urllib.parse.urlsplit(url).port
+    resolved_hosts: List[str] = []
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(host: str, port_: int, *args: Any, **kwargs: Any):
+        resolved_hosts.append(str(host))
+        if str(host) == "mcp.test":
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("127.0.0.1", port_),
+                )
+            ]
+        return real_getaddrinfo(host, port_, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    endpoint = MCPEndpoint(
+        name="pinned",
+        url=f"http://mcp.test:{port}/mcp",
+        allow_local=True,
+        max_retries=0,
+    )
+    client = MCPHttpClient(endpoint, allowed_hosts=("mcp.test",), environ={})
+
+    assert resolved_hosts.count("mcp.test") == 1
+    assert client.initialize()["serverInfo"]["name"] == "fake-mcp"
+    # The connect path resolved the already validated literal IP, never the
+    # hostname again, so DNS rebinding between validation and connect cannot
+    # redirect the request.
+    assert resolved_hosts.count("mcp.test") == 1
+    assert resolved_hosts[-1] == "127.0.0.1"
+    assert state.requests[0]["method"] == "initialize"
+
+
+def test_http_client_rejects_non_public_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_getaddrinfo(host: str, port: int, *args: Any, **kwargs: Any):
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("10.0.0.7", port),
+            )
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    endpoint = MCPEndpoint(
+        name="private", url="https://internal.example.com/mcp"
+    )
+    with pytest.raises(MCPConfigurationError, match="non-public"):
+        MCPHttpClient(endpoint, environ={})
+
+
+def test_http_client_blocks_redirects_without_following(
+    mcp_server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, url = mcp_server()
+    client = _client(url, max_retries=3)
+    calls: List[bytes] = []
+
+    def fake_send(body: bytes):
+        calls.append(body)
+        return 302, {"Location": "https://evil.example.com/mcp"}, b""
+
+    monkeypatch.setattr(client, "_send", fake_send)
+    with pytest.raises(MCPProtocolError, match="redirect"):
+        client.initialize()
+    assert len(calls) == 1
+
+
+def test_pinned_https_connection_preserves_hostname_for_tls() -> None:
+    dialed: List[tuple[str, int]] = []
+
+    class FakeSocket:
+        pass
+
+    class FakeContext:
+        server_hostname = ""
+
+        def wrap_socket(self, sock: Any, server_hostname: Optional[str] = None):
+            self.server_hostname = server_hostname or ""
+            return sock
+
+    context = FakeContext()
+    connection = _PinnedHTTPSConnection(
+        "mcp.example.com",
+        443,
+        validated_ip="203.0.113.9",
+        context=context,  # type: ignore[arg-type]
+    )
+
+    def fake_create_connection(address, timeout=None, source_address=None):
+        dialed.append(address)
+        return FakeSocket()
+
+    connection._create_connection = fake_create_connection  # type: ignore[method-assign]
+    connection.connect()
+
+    assert dialed == [("203.0.113.9", 443)]
+    assert context.server_hostname == "mcp.example.com"
 
 
 def test_http_client_retries_transient_failures_and_opens_circuit(mcp_server) -> None:

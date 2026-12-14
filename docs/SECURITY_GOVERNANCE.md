@@ -136,6 +136,10 @@ shared Redis-backed limiter and an edge WAF.
   runs in CI.
 - Provider keys previously tracked in Git remain a **blocked external action**:
   rotate them before any live use (ADR-008). This work made no live call.
+- Historical `.env` blobs in commits `65667311`, `72712bc2`, and `adfe2478`
+  contained `GEMINI_API_KEY` and `OPENAI_API_KEY`. Treat both as exposed, revoke
+  them at the provider, and issue replacements into the deployment secret store.
+  Removing the file from later commits does not revoke historical values.
 - CI installs dependencies only from pinned requirement files; dependency and
   container scanning should be added with the organization's tooling
   (`pip-audit`, `npm audit`, image scanning).

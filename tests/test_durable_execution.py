@@ -138,6 +138,72 @@ def test_operation_ledger_is_atomic_and_restart_safe(tmp_path: Path) -> None:
     assert third.result == "ticket T-123"
 
 
+def test_operation_ledger_uncertain_outcome_blocks_automatic_replay(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "operations.db"
+    ledger = DurableOperationLedger(path)
+    key = operation_key(
+        session_id="s1",
+        turn_id=1,
+        tool="create_support_ticket",
+        args={"employee_name": "Alice"},
+    )
+    ledger.begin(
+        key=key,
+        session_id="s1",
+        turn_id=1,
+        tool="create_support_ticket",
+        args={"employee_name": "Alice"},
+    )
+
+    ledger.uncertain(key, error="timed out; external outcome unknown")
+
+    record, claimed = DurableOperationLedger(path).begin(
+        key=key,
+        session_id="s1",
+        turn_id=1,
+        tool="create_support_ticket",
+        args={"employee_name": "Alice"},
+    )
+    assert claimed is False
+    assert record.status == "uncertain"
+    assert "unknown" in record.error
+    assert record.result == ""
+
+
+def test_recover_stale_marks_interrupted_operations_uncertain(tmp_path: Path) -> None:
+    path = tmp_path / "operations.db"
+    ledger = DurableOperationLedger(path)
+    key = operation_key(
+        session_id="s1",
+        turn_id=1,
+        tool="create_support_ticket",
+        args={"employee_name": "Alice"},
+    )
+    ledger.begin(
+        key=key,
+        session_id="s1",
+        turn_id=1,
+        tool="create_support_ticket",
+        args={"employee_name": "Alice"},
+    )
+
+    assert ledger.recover_stale(older_than_seconds=1) == 0
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "UPDATE platform_operations SET updated_at = ? WHERE operation_key = ?",
+            (0.0, key),
+        )
+
+    recovered = DurableOperationLedger(path)
+    assert recovered.recover_stale(older_than_seconds=1) == 1
+    record = recovered.get(key)
+    assert record is not None
+    assert record.status == "uncertain"
+    assert recovered.summary()["uncertain"] == 1
+
+
 def test_graph_replays_completed_side_effect_after_restart(
     temp_db: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -366,6 +432,7 @@ def test_web_resume_rejects_foreign_session(
         requester="employee",
         reason="test",
         idempotency_key="graph:other-session:1:c1",
+        tenant_id="demo",
     )
     pending = approvals.list_for_session("other-session", status="pending")[0]
     runtime = AgentRuntime(

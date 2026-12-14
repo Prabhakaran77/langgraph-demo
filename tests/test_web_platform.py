@@ -166,6 +166,7 @@ def test_admin_can_approve_and_audit(temp_db) -> None:
         args={"employee_name": "Alice"},
         requester="employee:alice",
         reason="reactivate",
+        tenant_id="demo",
     )
     runtime = AgentRuntime(
         production_agent=_Graph(), model_name="Offline", platform=platform
@@ -199,6 +200,57 @@ def test_admin_can_approve_and_audit(temp_db) -> None:
     audit = client.get("/api/platform/audit")
     assert audit.status_code == 200
     assert audit.json()["summary"]["total"] >= 1
+
+
+def test_approvals_are_isolated_between_tenants_over_http(temp_db) -> None:
+    path = Path(temp_db)
+    platform = build_platform_services(db_path=path)
+    approval = platform.approvals.request(
+        tool="provision_vpn_user",
+        args={"employee_name": "Alice"},
+        requester="employee:alice",
+        reason="reactivate",
+        tenant_id="tenant-a",
+    )
+    runtime = AgentRuntime(
+        production_agent=_Graph(), model_name="Offline", platform=platform
+    )
+    tenant_a_admin = RetrievalAccess(
+        tenant_id="tenant-a",
+        principal_id="admin:a",
+        acl_tags=("admin", "employee"),
+    )
+    tenant_b_admin = RetrievalAccess(
+        tenant_id="tenant-b",
+        principal_id="admin:b",
+        acl_tags=("admin", "employee"),
+    )
+    admin_a = TestClient(
+        create_app(runtime, access_resolver=lambda request: tenant_a_admin)
+    )
+    admin_b = TestClient(
+        create_app(runtime, access_resolver=lambda request: tenant_b_admin)
+    )
+
+    visible = admin_a.get("/api/platform/approvals")
+    assert visible.status_code == 200
+    assert [item["id"] for item in visible.json()["items"]] == [approval.id]
+    assert visible.json()["summary"]["pending"] == 1
+
+    hidden = admin_b.get("/api/platform/approvals")
+    assert hidden.status_code == 200
+    assert hidden.json()["items"] == []
+    assert hidden.json()["summary"]["pending"] == 0
+
+    cross_tenant = admin_b.post(
+        f"/api/platform/approvals/{approval.id}",
+        json={"decision": "approve", "reason": "not mine"},
+    )
+    assert cross_tenant.status_code == 404
+    assert platform.approvals.get(approval.id, tenant_id="tenant-a").status == "pending"
+
+    catalog_b = admin_b.get("/api/platform/catalog")
+    assert catalog_b.json()["approvals"]["pending"] == 0
 
 
 def test_approval_decision_is_validated(temp_db) -> None:
@@ -303,6 +355,61 @@ def test_readiness_reports_checks(temp_db) -> None:
     body = client.get("/api/ready").json()
     assert body["status"] == "ready"
     assert body["checks"] == {"agent": True, "sessions": True, "platform": True}
+
+
+def test_production_readiness_fails_closed_without_oidc_or_durable_store(
+    temp_db,
+) -> None:
+    platform = build_platform_services(db_path=Path(temp_db))
+    runtime = AgentRuntime(
+        production_agent=_Graph(),
+        model_name="Offline",
+        platform=platform,
+        environment="production",
+    )
+    client = TestClient(
+        create_app(runtime, access_resolver=lambda request: EMPLOYEE)
+    )
+    body = client.get("/api/ready").json()
+
+    assert body["environment"] == "production"
+    assert body["status"] == "degraded"
+    assert body["checks"]["auth"] is False
+    assert body["checks"]["durable_sessions"] is False
+    assert body["checks"]["durable_checkpoint"] is False
+
+
+def test_production_readiness_accepts_oidc_and_still_requires_durable_store(
+    temp_db,
+) -> None:
+    from support_agent.platform.oidc import OIDCAuth, OIDCSettings
+
+    settings = OIDCSettings(
+        issuer="https://idp.example.com",
+        client_id="nexus",
+        redirect_uri="https://nexus.example.com/auth/callback",
+        session_secret="x" * 40,
+    )
+    platform = build_platform_services(db_path=Path(temp_db))
+    runtime = AgentRuntime(
+        production_agent=_Graph(),
+        model_name="Offline",
+        platform=platform,
+        environment="production",
+    )
+    client = TestClient(
+        create_app(
+            runtime,
+            access_resolver=lambda request: EMPLOYEE,
+            oidc_auth=OIDCAuth(settings),
+        )
+    )
+    body = client.get("/api/ready").json()
+
+    assert body["status"] == "degraded"
+    assert body["checks"]["auth"] is True
+    assert body["checks"]["durable_sessions"] is False
+    assert body["checks"]["durable_checkpoint"] is False
 
 
 def test_rate_limit_returns_429_with_retry_after(temp_db) -> None:

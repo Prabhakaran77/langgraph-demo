@@ -64,6 +64,8 @@ class DurableChatSession:
 class DurableSessionStore:
     """SQLite-backed sessions with the same interface as ``SessionStore``."""
 
+    durable = True
+
     def __init__(
         self,
         db_path: Optional[Path | str] = None,

@@ -1206,6 +1206,7 @@ def build_agent(
                 requester=access.principal_id if access else "authenticated-user",
                 reason=f"Human approval required for {tool_name}",
                 idempotency_key=f"graph:{thread_id}:{turn_id}:{call_id}",
+                tenant_id=access.tenant_id if access else "",
             )
             pending.append(
                 {
@@ -1264,7 +1265,10 @@ def build_agent(
             if decision in {"approve", "approved"}:
                 try:
                     approval_manager.verify(
-                        item["approval_id"], tool=item["tool"], args=item["args"]
+                        item["approval_id"],
+                        tool=item["tool"],
+                        args=item["args"],
+                        tenant_id=access.tenant_id if access else "",
                     )
                     record["status"] = "approved"
                     record["reason"] = reason or "Approved by an administrator."
@@ -1275,7 +1279,10 @@ def build_agent(
                     )
             elif decision in {"reject", "rejected", "deny", "denied"}:
                 try:
-                    current = approval_manager.get(item["approval_id"])
+                    current = approval_manager.get(
+                        item["approval_id"],
+                        tenant_id=access.tenant_id if access else "",
+                    )
                     if current.status == "pending":
                         approval_manager.reject(
                             item["approval_id"],
@@ -1283,6 +1290,7 @@ def build_agent(
                                 access.principal_id if access else "authenticated-user"
                             ),
                             reason=reason or "Rejected during graph resume.",
+                            tenant_id=access.tenant_id if access else "",
                         )
                 except Exception:
                     pass
@@ -1372,7 +1380,10 @@ def build_agent(
                     else:
                         try:
                             approval_manager.verify(
-                                approval_id, tool=tool_name, args=args
+                                approval_id,
+                                tool=tool_name,
+                                args=args,
+                                tenant_id=access.tenant_id if access else "",
                             )
                         except Exception as exc:
                             blocked = True
@@ -1435,6 +1446,15 @@ def build_agent(
                                 duplicate = True
                                 success = True
                                 result = prior.result
+                            elif prior.status == "uncertain":
+                                blocked = True
+                                error = (
+                                    "This operation has an uncertain outcome for this "
+                                    "session because a previous call timed out or was "
+                                    "interrupted. It was not executed again; verify the "
+                                    "external system before retrying."
+                                )
+                                error_category = ErrorCategory.DUPLICATE.value
                             else:
                                 blocked = True
                                 error = (
@@ -1469,6 +1489,11 @@ def build_agent(
                         try:
                             if success:
                                 operation_ledger.complete(durable_key, result=result)
+                            elif getattr(run, "uncertain", False):
+                                operation_ledger.uncertain(
+                                    durable_key,
+                                    error=error or "tool timed out; outcome unknown",
+                                )
                             else:
                                 operation_ledger.fail(
                                     durable_key, error=error or "tool failed"

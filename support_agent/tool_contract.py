@@ -15,6 +15,7 @@ so existing graph behavior is preserved.
 from __future__ import annotations
 
 import concurrent.futures
+import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -204,6 +205,7 @@ class ToolRun:
     category: ErrorCategory = ErrorCategory.UNKNOWN
     attempts: int = 0
     timed_out: bool = False
+    uncertain: bool = False
     duration_ms: float = 0.0
     kind: ToolKind = ToolKind.READ_ONLY
     artifact: Any = None
@@ -246,17 +248,27 @@ def _invoke_once(
     if timeout <= 0:
         return call()
 
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(call)
-    try:
-        return future.result(timeout=timeout)
-    except concurrent.futures.TimeoutError as exc:
-        future.cancel()
+    # A timed-out tool may still be running.  The thread is a daemon so a hung
+    # side effect cannot block process shutdown, and the caller records the
+    # operation as uncertain instead of retrying it.
+    outcome: Dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            outcome["value"] = call()
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
         raise TimeoutError(
             f"tool exceeded the {timeout:g}s execution budget"
-        ) from exc
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
+        )
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value")
 
 
 def execute_tool(
@@ -304,6 +316,11 @@ def execute_tool(
             timed_out = category is ErrorCategory.TIMEOUT
             if category not in RETRYABLE_CATEGORIES or attempt > policy.max_retries:
                 break
+            # A side-effecting call is never retried, even if a caller supplied
+            # an overly permissive policy. The original call may still be
+            # running or may already have changed the external system.
+            if policy.kind is ToolKind.SIDE_EFFECT:
+                break
 
     return ToolRun(
         success=False,
@@ -311,6 +328,7 @@ def execute_tool(
         category=category,
         attempts=min(policy.max_retries + 1, attempt),
         timed_out=timed_out,
+        uncertain=timed_out and policy.kind is ToolKind.SIDE_EFFECT,
         duration_ms=round((time.perf_counter() - started) * 1000, 2),
         kind=policy.kind,
     )

@@ -308,6 +308,28 @@ class DurableOperationLedger:
             raise OperationConflict("failed operation disappeared")
         return record
 
+    def uncertain(self, key: str, *, error: str) -> OperationRecord:
+        """Record that a side effect may or may not have completed.
+
+        Timeouts and interrupted executions cannot be classified as a clean
+        failure: the external system may already have committed the change.
+        The record blocks automatic retries until an operator reconciles it.
+        """
+
+        now = time.time()
+        marker = self.placeholder
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                f"UPDATE platform_operations SET status = 'uncertain', "
+                f"error = {marker}, updated_at = {marker} "
+                f"WHERE operation_key = {marker} AND status = 'in_progress'",
+                (str(error)[:2000], now, key),
+            )
+        record = self.get(key)
+        if record is None:  # pragma: no cover
+            raise OperationConflict("uncertain operation disappeared")
+        return record
+
     def release(self, key: str) -> None:
         """Release a claim for a call that failed before any side effect."""
 
@@ -320,18 +342,20 @@ class DurableOperationLedger:
             )
 
     def recover_stale(self, *, older_than_seconds: float = 900.0) -> int:
-        """Mark abandoned in-progress operations as failed for review.
+        """Mark abandoned in-progress operations as uncertain for review.
 
         We never delete or re-run them automatically: the side effect may have
-        reached the backing system before the process stopped.
+        reached the backing system before the process stopped, so the outcome
+        is explicitly uncertain rather than a clean failure.
         """
 
         cutoff = time.time() - max(1.0, float(older_than_seconds))
         marker = self.placeholder
         with self._lock, self._connect() as conn:
             cursor = conn.execute(
-                f"UPDATE platform_operations SET status = 'failed', "
-                f"error = 'interrupted before completion; manual review required', "
+                f"UPDATE platform_operations SET status = 'uncertain', "
+                f"error = 'interrupted before completion; outcome unknown; "
+                f"manual review required', "
                 f"updated_at = {marker} "
                 f"WHERE status = 'in_progress' AND updated_at < {marker}",
                 (time.time(), cutoff),
@@ -351,6 +375,7 @@ class DurableOperationLedger:
             "completed": counts.get("completed", 0),
             "in_progress": counts.get("in_progress", 0),
             "failed": counts.get("failed", 0),
+            "uncertain": counts.get("uncertain", 0),
         }
 
     def list(self, *, limit: int = 50) -> list[OperationRecord]:

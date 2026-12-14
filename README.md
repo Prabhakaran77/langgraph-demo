@@ -427,6 +427,7 @@ GEMINI_API_KEY=your-gemini-api-key
 # NEXUS_LLM_TOKEN_BUDGET=200000
 
 # Optional auth / observability
+# NEXUS_ENV=development
 # NEXUS_OIDC_ISSUER=https://idp.example.com
 # NEXUS_OIDC_CLIENT_ID=...
 # NEXUS_OIDC_REDIRECT_URI=https://support.example.com/auth/callback
@@ -447,12 +448,15 @@ and credentials. The RAG embedding path blocks live provider calls unless
 
 ### Authentication boundary
 
-OIDC is optional. When `NEXUS_OIDC_ISSUER` is configured, OIDC is the **sole**
-identity source: a missing or invalid cookie returns 401 and the adapter does not
-fall back to the local resolver. The flow uses authorization code + state + nonce
-+ PKCE S256, validates the ID token against JWKS, maps tenant/role claims to ACL
-tags, and stores only a signed access context in an `HttpOnly`, `Secure` cookie.
-No raw token is stored in the application cookie.
+OIDC is optional in local development. Set `NEXUS_ENV=staging` or
+`NEXUS_ENV=production` to make it mandatory: startup rejects the loopback/local
+identity, missing OIDC settings, non-HTTPS issuer/redirect URLs, insecure
+cookies, and disabled durable execution. When `NEXUS_OIDC_ISSUER` is configured,
+OIDC is the **sole** identity source: a missing or invalid cookie returns 401 and
+the adapter does not fall back to the local resolver. The flow uses authorization
+code + state + nonce + PKCE S256, validates the ID token against JWKS, maps
+tenant/role claims to ACL tags, and stores only a signed access context in an
+`HttpOnly`, `Secure` cookie. No raw token is stored in the application cookie.
 
 Without OIDC, a deployment should pass a trusted `access_resolver` from its
 upstream authentication layer. The loopback `NEXUS_LOCAL_*` fallback exists for

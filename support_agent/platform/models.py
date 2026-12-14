@@ -141,6 +141,7 @@ class ApprovalRequest:
     decided_by: Optional[str] = None
     decision_reason: str = ""
     idempotency_key: str = ""
+    tenant_id: str = ""
 
     def public(self) -> Dict[str, Any]:
         return {

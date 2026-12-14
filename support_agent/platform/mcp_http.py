@@ -20,6 +20,7 @@ operations that require human approval, which is the fail-closed default.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import itertools
 import json
@@ -28,9 +29,7 @@ import re
 import socket
 import ssl
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -164,6 +163,11 @@ def _validate_endpoint_url(
         )
     addresses = _resolve_host(host, port)
     local = _is_loopback(host, addresses)
+    if local and not allow_local:
+        raise MCPConfigurationError(
+            "MCP endpoint resolves to a loopback address; set allow_local only "
+            "for an explicitly configured development server"
+        )
     if scheme == "http" and not (allow_local and local):
         raise MCPConfigurationError(
             "MCP endpoints must use HTTPS; loopback HTTP requires allow_local"
@@ -259,9 +263,35 @@ class MCPEndpoint:
         }
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        raise MCPProtocolError("MCP endpoint redirects are not allowed")
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection that dials a validated IP instead of re-resolving DNS."""
+
+    def __init__(self, host: str, port: int, *, validated_ip: str, **kwargs: Any):
+        super().__init__(host=host, port=port, **kwargs)
+        self._validated_ip = validated_ip
+
+    def connect(self) -> None:
+        self.sock = self._create_connection(
+            (self._validated_ip, self.port), self.timeout, self.source_address
+        )
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection pinned to an IP while preserving the TLS hostname."""
+
+    def __init__(self, host: str, port: int, *, validated_ip: str, **kwargs: Any):
+        super().__init__(host=host, port=port, **kwargs)
+        self._validated_ip = validated_ip
+
+    def connect(self) -> None:
+        self.sock = self._create_connection(
+            (self._validated_ip, self.port), self.timeout, self.source_address
+        )
+        # ``self.host`` is the configured hostname, never the validated IP, so
+        # certificate verification and SNI continue to use the real host.
+        self.sock = self._context.wrap_socket(
+            self.sock, server_hostname=self.host
+        )
 
 
 class CircuitBreaker:
@@ -347,21 +377,22 @@ class MCPHttpClient:
                     f"{endpoint.token_env!r}, which is not set"
                 )
         self._auth_token = str(auth_token or "")
-        _validate_endpoint_url(
+        (
+            self._validated_host,
+            self._validated_port,
+            self._validated_addresses,
+        ) = _validate_endpoint_url(
             endpoint.url,
             allow_local=endpoint.allow_local,
             allowed_hosts=self.allowed_hosts,
         )
-        self._opener = opener or self._build_opener()
-
-    @staticmethod
-    def _build_opener() -> urllib.request.OpenerDirector:
-        context = ssl.create_default_context()
-        return urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            _NoRedirect(),
-            urllib.request.HTTPSHandler(context=context),
-        )
+        if not self._validated_addresses:  # pragma: no cover - defensive
+            raise MCPConfigurationError("MCP endpoint has no validated address")
+        self._ssl_context = ssl.create_default_context()
+        # Kept for API compatibility with callers/tests that inject an opener.
+        # The default transport never re-resolves DNS; it dials the addresses
+        # validated above.
+        self._opener = opener
 
     def _headers(self) -> Dict[str, str]:
         headers = {
@@ -390,30 +421,63 @@ class MCPHttpClient:
         }
 
     def _send(self, body: bytes) -> Tuple[int, Mapping[str, str], bytes]:
-        request = urllib.request.Request(
-            self.endpoint.url,
-            data=body,
-            headers=self._headers(),
-            method="POST",
-        )
-        try:
-            with self._opener.open(
-                request, timeout=self.endpoint.timeout_seconds
-            ) as response:
+        parts = urllib.parse.urlsplit(self.endpoint.url)
+        path = parts.path or "/"
+        if parts.query:
+            path = f"{path}?{parts.query}"
+        secure = (parts.scheme or "").casefold() == "https"
+        timeout = self.endpoint.timeout_seconds
+        last_error: Optional[BaseException] = None
+        timed_out = False
+
+        for address in self._validated_addresses:
+            connection: Any = None
+            try:
+                if secure:
+                    connection = _PinnedHTTPSConnection(
+                        self._validated_host,
+                        self._validated_port,
+                        validated_ip=address,
+                        timeout=timeout,
+                        context=self._ssl_context,
+                    )
+                else:
+                    connection = _PinnedHTTPConnection(
+                        self._validated_host,
+                        self._validated_port,
+                        validated_ip=address,
+                        timeout=timeout,
+                    )
+                connection.request(
+                    "POST", path, body=body, headers=self._headers()
+                )
+                response = connection.getresponse()
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
-                return int(getattr(response, "status", 200)), response.headers, raw
-        except urllib.error.HTTPError as exc:
-            raw = exc.read(MAX_RESPONSE_BYTES + 1) if exc.fp else b""
-            return int(exc.code), exc.headers or {}, raw
-        except urllib.error.URLError as exc:
-            reason = exc.reason
-            if isinstance(reason, (TimeoutError, socket.timeout)):
-                raise MCPTransportError("MCP endpoint timed out") from exc
-            raise MCPTransportError("MCP endpoint is unreachable") from exc
-        except (TimeoutError, socket.timeout) as exc:
-            raise MCPTransportError("MCP endpoint timed out") from exc
-        except ssl.SSLError as exc:
-            raise MCPTransportError("MCP endpoint TLS verification failed") from exc
+                return (
+                    int(getattr(response, "status", 200)),
+                    dict(response.getheaders()),
+                    raw,
+                )
+            except (socket.timeout, TimeoutError) as exc:
+                timed_out = True
+                last_error = exc
+            except ssl.SSLError as exc:
+                raise MCPTransportError(
+                    "MCP endpoint TLS verification failed"
+                ) from exc
+            except OSError as exc:
+                last_error = exc
+            except http.client.HTTPException as exc:
+                raise MCPTransportError(
+                    "MCP endpoint returned an invalid HTTP response"
+                ) from exc
+            finally:
+                if connection is not None:
+                    connection.close()
+
+        if timed_out:
+            raise MCPTransportError("MCP endpoint timed out") from last_error
+        raise MCPTransportError("MCP endpoint is unreachable") from last_error
 
     def _post(self, payload: Mapping[str, Any]) -> Tuple[Dict[str, Any], Mapping[str, str]]:
         try:
@@ -445,6 +509,8 @@ class MCPHttpClient:
                 raise MCPAuthError(
                     f"MCP server {self.endpoint.name!r} rejected authentication"
                 )
+            if 300 <= status < 400:
+                raise MCPProtocolError("MCP endpoint redirects are not allowed")
             if status in _RETRYABLE_STATUS:
                 self.breaker.record_failure()
                 if attempt >= self.endpoint.max_retries:

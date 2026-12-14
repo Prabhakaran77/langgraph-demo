@@ -84,10 +84,80 @@ different model.
 | `AWS_BEARER_TOKEN_BEDROCK` | Bedrock adapter | yes |
 | `AZURE_OPENAI_API_KEY` / `AZURE_OPENAI_ENDPOINT` | Azure adapter | yes |
 | `VERTEX_API_KEY` / `VERTEX_ENDPOINT` | Vertex adapter | yes |
+| `NEXUS_ENV` | `development`, `staging`, or `production` | no |
+| `NEXUS_OIDC_ISSUER` / `NEXUS_OIDC_CLIENT_ID` / `NEXUS_OIDC_REDIRECT_URI` | OIDC identity provider | no |
+| `NEXUS_OIDC_CLIENT_SECRET` / `NEXUS_SESSION_SECRET` | OIDC client secret and cookie signing key | yes |
+| `NEXUS_DURABLE_EXECUTION` | Restart-safe sessions, approvals, and checkpoints (default `1`) | no |
+| `NEXUS_SESSION_DB` | SQLite session/approval/audit file | no |
+| `NEXUS_CHECKPOINT_DSN` / `PLATFORM_DATABASE_URL` | PostgreSQL checkpoint and operation-ledger DSNs | yes |
 
 Secrets belong in a managed secret store (Cloud Run Secret Manager, AWS Secrets
 Manager, Azure Key Vault) or the local `.env`, which is gitignored. The frontend
 never receives any of these values.
+
+### 3.1 Production authentication
+
+`NEXUS_ENV=staging` or `NEXUS_ENV=production` makes authentication mandatory at
+startup:
+
+- `NEXUS_LOCAL_DEV` must be empty/`0`; the loopback identity is rejected.
+- OIDC must be configured (`NEXUS_OIDC_*` and `NEXUS_SESSION_SECRET`).
+- OIDC issuer/redirect must use HTTPS and session cookies must be `Secure`.
+- Durable execution and durable sessions cannot be disabled.
+
+`/api/ready` additionally reports `auth`, `durable_sessions`, and
+`durable_checkpoint` checks. Local development keeps the existing loopback
+fallback when `NEXUS_ENV` is unset.
+
+### 3.2 Staging persistence topology
+
+| Store | Default backend | PostgreSQL support | Multi-writer safe |
+| --- | --- | --- | --- |
+| `web_sessions` | SQLite (`NEXUS_SESSION_DB`) | no | no (process-local lock) |
+| `platform_approvals` | SQLite | no | no |
+| `platform_audit` | SQLite | no | no |
+| `platform_operations` | SQLite | yes (`PLATFORM_DATABASE_URL`) | yes with PostgreSQL |
+| `langgraph_checkpoints` | SQLite | yes (`NEXUS_CHECKPOINT_DSN`) | yes with PostgreSQL |
+| Demo business data (`tickets`, `vpn_user_access`) | SQLite | no | no |
+| Retrieval metadata | FAISS files | pgvector (opt-in) | depends on pgvector setup |
+
+**Supported staging topology:** one API instance with a persistent volume for
+the SQLite files (`support_demo.db`, `support_sessions.db`,
+`support_checkpoints.db`), or PostgreSQL for checkpoints and the operation
+ledger. Sessions, approvals, and audit remain SQLite-only; do not scale the API
+to multiple workers/instances until those stores and the in-process rate
+limiter/locks are replaced. A restart on the same volume preserves sessions,
+approvals, and checkpoints.
+
+### 3.3 Credential rotation (blocking external action)
+
+Repository history contains an early `.env` commit with `GEMINI_API_KEY` and
+`OPENAI_API_KEY`. The file is not present in the current tree and `.env` is
+gitignored, but the historical values must be treated as exposed:
+
+1. Revoke the historical Gemini API key and OpenAI-compatible embeddings key.
+2. Issue replacement keys and store them only in the deployment secret manager.
+3. Audit provider usage between the leak and rotation.
+4. Do not rewrite Git history as a substitute for revocation.
+
+PostgreSQL passwords in documentation are placeholders (`local-only`,
+`replace-with-...`), not live credentials.
+
+### 3.4 Tenant scoping and side-effect recovery
+
+- `platform_approvals` stores a `tenant_id` copied from the trusted access
+  context. List, get, approve, reject, verify, and summary are tenant-scoped;
+  HTTP callers cannot supply another tenant. Health-check and tool paths use
+  the authenticated tenant, never a request field.
+- The tenant column is additive and is created automatically on first start.
+  Legacy rows keep an empty tenant and are invisible to tenant-scoped callers;
+  reconcile or expire them explicitly after upgrading. Rolling back to a binary
+  that predates tenant scoping removes the isolation, so roll back only during
+  a maintenance window with approvals drained.
+- A side-effecting tool that times out or is interrupted is recorded as
+  `uncertain` in `platform_operations`. It is never retried automatically:
+  verify the external system, then reconcile the record. `recover_stale` also
+  marks abandoned claims `uncertain` instead of `failed`.
 
 ---
 
@@ -99,7 +169,9 @@ curl -s http://127.0.0.1:8000/api/ready
 ```
 
 - `/api/health` — liveness plus model, tracing, demo, and platform availability.
-- `/api/ready` — agent, session store, and platform composition checks.
+- `/api/ready` — agent, session store, and platform composition checks. In
+  staging/production it also reports `auth`, `durable_sessions`, and
+  `durable_checkpoint`; any false value degrades readiness.
 - Container healthchecks call `/api/health`.
 
 Structured turn logs are emitted by `support_agent/observability.py` with

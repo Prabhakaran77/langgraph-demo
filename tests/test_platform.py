@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
+from pathlib import Path
+
 import pytest
 
 from support_agent.platform import (
@@ -274,6 +277,115 @@ def test_approval_workflow_is_idempotent_and_matches_args(temp_db) -> None:
 def test_approval_not_found_is_explicit(temp_db) -> None:
     with pytest.raises(ApprovalNotFound):
         ApprovalManager().get("missing")
+
+
+def test_approvals_are_scoped_by_tenant(temp_db) -> None:
+    manager = ApprovalManager()
+    tenant_a = manager.request(
+        tool="provision_vpn_user",
+        args={"employee_name": "Alice"},
+        requester="admin:a",
+        reason="reactivate",
+        idempotency_key="idem-a",
+        tenant_id="tenant-a",
+    )
+    tenant_b = manager.request(
+        tool="provision_vpn_user",
+        args={"employee_name": "Bob"},
+        requester="admin:b",
+        reason="reactivate",
+        idempotency_key="idem-b",
+        tenant_id="tenant-b",
+    )
+
+    assert [item.id for item in manager.list(tenant_id="tenant-a")] == [tenant_a.id]
+    assert [item.id for item in manager.list(tenant_id="tenant-b")] == [tenant_b.id]
+    with pytest.raises(ApprovalNotFound):
+        manager.get(tenant_b.id, tenant_id="tenant-a")
+    with pytest.raises(ApprovalNotFound):
+        manager.approve(
+            tenant_b.id, decided_by="admin:a", tenant_id="tenant-a"
+        )
+    with pytest.raises(ApprovalNotFound):
+        manager.reject(
+            tenant_b.id, decided_by="admin:a", tenant_id="tenant-a"
+        )
+
+    manager.approve(
+        tenant_a.id, decided_by="admin:a", reason="ok", tenant_id="tenant-a"
+    )
+    manager.verify(
+        tenant_a.id,
+        tool="provision_vpn_user",
+        args={"employee_name": "Alice"},
+        tenant_id="tenant-a",
+    )
+    with pytest.raises(ApprovalNotFound):
+        manager.verify(
+            tenant_a.id,
+            tool="provision_vpn_user",
+            args={"employee_name": "Alice"},
+            tenant_id="tenant-b",
+        )
+    assert manager.summary(tenant_id="tenant-a")["approved"] == 1
+    assert manager.summary(tenant_id="tenant-b")["pending"] == 1
+    assert manager.summary(tenant_id="tenant-c")["total"] == 0
+
+
+def test_approval_idempotency_keys_are_tenant_scoped(temp_db) -> None:
+    manager = ApprovalManager()
+    first = manager.request(
+        tool="update_ticket",
+        args={"ticket_id": "T-1"},
+        requester="alice",
+        reason="update",
+        idempotency_key="shared-key",
+        tenant_id="tenant-a",
+    )
+    second = manager.request(
+        tool="update_ticket",
+        args={"ticket_id": "T-1"},
+        requester="bob",
+        reason="update",
+        idempotency_key="shared-key",
+        tenant_id="tenant-b",
+    )
+
+    assert first.id != second.id
+    assert manager.get(second.id, tenant_id="tenant-b").tenant_id == "tenant-b"
+
+
+def test_approval_schema_migrates_legacy_rows_safely(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE platform_approvals (
+                id              TEXT PRIMARY KEY,
+                tool            TEXT NOT NULL,
+                args            TEXT NOT NULL,
+                requester       TEXT NOT NULL,
+                reason          TEXT NOT NULL,
+                status          TEXT NOT NULL,
+                created_at      TEXT NOT NULL,
+                decided_at      TEXT,
+                decided_by      TEXT,
+                decision_reason TEXT NOT NULL DEFAULT '',
+                idempotency_key TEXT NOT NULL DEFAULT ''
+            );
+            INSERT INTO platform_approvals
+                (id, tool, args, requester, reason, status, created_at)
+            VALUES ('legacy-1', 'update_ticket', '{}', 'alice', 'legacy',
+                    'pending', '2026-01-01T00:00:00Z');
+            """
+        )
+
+    manager = ApprovalManager(path)
+    legacy = manager.get("legacy-1")
+    assert legacy.tenant_id == ""
+    with pytest.raises(ApprovalNotFound):
+        manager.get("legacy-1", tenant_id="tenant-a")
+    assert manager.list(tenant_id="tenant-a") == []
 
 
 # ---------------------------------------------------------------------------
