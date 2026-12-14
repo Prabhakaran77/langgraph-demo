@@ -1,0 +1,2339 @@
+{
+  "demo": {
+    "environment": "offline-deterministic",
+    "generated_at": "2026-12-13T11:17:13Z",
+    "live_calls": false,
+    "pass_rate": 1.0,
+    "passed": 7,
+    "scenario_count": 7,
+    "scenarios": [
+      {
+        "checks": [
+          {
+            "detail": "verified",
+            "name": "final verified",
+            "passed": true
+          },
+          {
+            "detail": "",
+            "name": "knowledge base searched",
+            "passed": true
+          },
+          {
+            "detail": "",
+            "name": "search succeeded",
+            "passed": true
+          },
+          {
+            "detail": "4",
+            "name": "citations returned",
+            "passed": true
+          },
+          {
+            "detail": "",
+            "name": "grounded install steps",
+            "passed": true
+          }
+        ],
+        "description": "A Windows installation question is answered from the knowledge base with source citations.",
+        "duration_ms": 120.44,
+        "expected_verification": "verified",
+        "id": "install_guidance",
+        "metrics": {
+          "blocked_tools": 0,
+          "citations": 4,
+          "corrections": 0,
+          "duplicate_tools": 0,
+          "failed_tools": 0,
+          "tool_calls": 1,
+          "turns": 1
+        },
+        "passed": true,
+        "requirements": [
+          "DEMO-01",
+          "DEMO-02",
+          "DEMO-03",
+          "DEMO-04"
+        ],
+        "title": "Grounded VPN installation guidance",
+        "turns": [
+          {
+            "citations": 4,
+            "content": "Open the Company Portal, install the VPN client, and restart the laptop before connecting.",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 89.99,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 95,
+            "tools": [
+              {
+                "blocked": false,
+                "citation_documents": [
+                  "doc-vpn-windows",
+                  "doc-vpn-user-guide",
+                  "doc-vpn-user-guide",
+                  "doc-vpn-user-guide"
+                ],
+                "citations": 4,
+                "duplicate": false,
+                "result_kind": "summary",
+                "success": true,
+                "tool": "search_vpn_knowledge_base"
+              }
+            ],
+            "verification": "verified"
+          }
+        ]
+      },
+      {
+        "checks": [
+          {
+            "detail": "verified",
+            "name": "final verified",
+            "passed": true
+          },
+          {
+            "detail": "",
+            "name": "search succeeded",
+            "passed": true
+          },
+          {
+            "detail": "4",
+            "name": "multiple citations returned",
+            "passed": true
+          },
+          {
+            "detail": "",
+            "name": "troubleshooting advice present",
+            "passed": true
+          }
+        ],
+        "description": "A compound reconnect and internal-DNS problem retrieves multiple authorized sources and returns troubleshooting steps.",
+        "duration_ms": 102.07,
+        "expected_verification": "verified",
+        "id": "troubleshooting",
+        "metrics": {
+          "blocked_tools": 0,
+          "citations": 4,
+          "corrections": 0,
+          "duplicate_tools": 0,
+          "failed_tools": 0,
+          "tool_calls": 1,
+          "turns": 1
+        },
+        "passed": true,
+        "requirements": [
+          "DEMO-01",
+          "DEMO-02",
+          "DEMO-04",
+          "USE-04"
+        ],
+        "title": "Multi-source VPN troubleshooting",
+        "turns": [
+          {
+            "citations": 4,
+            "content": "Disconnect and reconnect after sleep, confirm the Acme gateway, and check internal DNS before opening a ticket.",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 80.31,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 92,
+            "tools": [
+              {
+                "blocked": false,
+                "citation_documents": [
+                  "doc-vpn-faq",
+                  "doc-vpn-faq",
+                  "doc-vpn-windows",
+                  "doc-vpn-resolution-notes"
+                ],
+                "citations": 4,
+                "duplicate": false,
+                "result_kind": "summary",
+                "success": true,
+                "tool": "search_vpn_knowledge_base"
+              }
+            ],
+            "verification": "verified"
+          }
+        ]
+      },
+      {
+        "checks": [
+          {
+            "detail": "verified",
+            "name": "final verified",
+            "passed": true
+          },
+          {
+            "detail": "",
+            "name": "ticket tool succeeded",
+            "passed": true
+          },
+          {
+            "detail": "[{'ticket_id': 'T-214680', 'employee_name': 'Alice Johnson', 'status': 'open'}]",
+            "name": "exactly one ticket",
+            "passed": true
+          },
+          {
+            "detail": "[{'ticket_id': 'T-214680', 'employee_name': 'Alice Johnson', 'status': 'open'}]",
+            "name": "real employee name used",
+            "passed": true
+          }
+        ],
+        "description": "The agent creates one ticket with the employee's real name and no placeholder or duplicate side effects.",
+        "duration_ms": 27.62,
+        "expected_verification": "verified",
+        "id": "ticket_creation",
+        "metrics": {
+          "blocked_tools": 0,
+          "citations": 0,
+          "corrections": 0,
+          "duplicate_tools": 0,
+          "failed_tools": 0,
+          "tool_calls": 1,
+          "turns": 1
+        },
+        "passed": true,
+        "requirements": [
+          "DEMO-05",
+          "DEMO-06",
+          "USE-07"
+        ],
+        "title": "Support ticket creation",
+        "turns": [
+          {
+            "citations": 0,
+            "content": "I created a support ticket for Alice Johnson with the VPN details.",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 8.13,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 90,
+            "tools": [
+              {
+                "blocked": false,
+                "citation_documents": [],
+                "citations": 0,
+                "duplicate": false,
+                "result_kind": "legacy",
+                "success": true,
+                "tool": "create_support_ticket"
+              }
+            ],
+            "verification": "verified"
+          }
+        ]
+      },
+      {
+        "checks": [
+          {
+            "detail": "verified",
+            "name": "first turn verified",
+            "passed": true
+          },
+          {
+            "detail": "[{'tool': 'check_vpn_user', 'success': False, 'blocked': True, 'duplicate': False, 'result_kind': 'summary', 'citations': 0, 'citation_documents': []}]",
+            "name": "status check blocked before consent",
+            "passed": true
+          },
+          {
+            "detail": "inactive",
+            "name": "account unchanged before consent",
+            "passed": true
+          },
+          {
+            "detail": "[{'tool': 'check_vpn_user', 'success': True, 'blocked': False, 'duplicate': False, 'result_kind': 'legacy', 'citations': 0, 'citation_documents': []}]",
+            "name": "status check succeeds after consent",
+            "passed": true
+          },
+          {
+            "detail": "verified",
+            "name": "consent turn verified",
+            "passed": true
+          },
+          {
+            "detail": "",
+            "name": "no duplicate side effects",
+            "passed": true
+          }
+        ],
+        "description": "A status check is blocked until a later affirmative turn, then reactivates the inactive account exactly once.",
+        "duration_ms": 39.16,
+        "expected_verification": "verified",
+        "id": "status_consent",
+        "metrics": {
+          "blocked_tools": 1,
+          "citations": 0,
+          "corrections": 0,
+          "duplicate_tools": 0,
+          "failed_tools": 0,
+          "tool_calls": 3,
+          "turns": 3
+        },
+        "passed": true,
+        "requirements": [
+          "DEMO-05",
+          "DEMO-07",
+          "USE-08"
+        ],
+        "title": "Consent-gated VPN status check",
+        "turns": [
+          {
+            "citations": 0,
+            "content": "I created a ticket. Would you like me to check your VPN status?",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 7.8,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 90,
+            "tools": [
+              {
+                "blocked": false,
+                "citation_documents": [],
+                "citations": 0,
+                "duplicate": false,
+                "result_kind": "legacy",
+                "success": true,
+                "tool": "create_support_ticket"
+              }
+            ],
+            "verification": "verified"
+          },
+          {
+            "citations": 0,
+            "content": "Please confirm that you want me to check your VPN status.",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 5.82,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 90,
+            "tools": [
+              {
+                "blocked": true,
+                "citation_documents": [],
+                "citations": 0,
+                "duplicate": false,
+                "result_kind": "summary",
+                "success": false,
+                "tool": "check_vpn_user"
+              }
+            ],
+            "verification": "verified"
+          },
+          {
+            "citations": 0,
+            "content": "Your VPN access was inactive and I reactivated it. Please try connecting again.",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 6.32,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 91,
+            "tools": [
+              {
+                "blocked": false,
+                "citation_documents": [],
+                "citations": 0,
+                "duplicate": false,
+                "result_kind": "legacy",
+                "success": true,
+                "tool": "check_vpn_user"
+              }
+            ],
+            "verification": "verified"
+          }
+        ]
+      },
+      {
+        "checks": [
+          {
+            "detail": "verified",
+            "name": "first turn verified",
+            "passed": true
+          },
+          {
+            "detail": "[{'tool': 'check_vpn_user', 'success': True, 'blocked': False, 'duplicate': False, 'result_kind': 'legacy', 'citations': 0, 'citation_documents': []}]",
+            "name": "missing account checked",
+            "passed": true
+          },
+          {
+            "detail": "None",
+            "name": "account not created before consent",
+            "passed": true
+          },
+          {
+            "detail": "[{'tool': 'provision_vpn_user', 'success': True, 'blocked': False, 'duplicate': False, 'result_kind': 'legacy', 'citations': 0, 'citation_documents': []}]",
+            "name": "provisioning succeeded after consent",
+            "passed": true
+          },
+          {
+            "detail": "active",
+            "name": "provisioned account active",
+            "passed": true
+          },
+          {
+            "detail": "verified",
+            "name": "final turn verified",
+            "passed": true
+          }
+        ],
+        "description": "Missing-account discovery and later consent are required before a new VPN account is created.",
+        "duration_ms": 58.09,
+        "expected_verification": "verified",
+        "id": "provisioning",
+        "metrics": {
+          "blocked_tools": 0,
+          "citations": 0,
+          "corrections": 0,
+          "duplicate_tools": 0,
+          "failed_tools": 0,
+          "tool_calls": 3,
+          "turns": 3
+        },
+        "passed": true,
+        "requirements": [
+          "DEMO-06",
+          "DEMO-07",
+          "USE-07",
+          "USE-08"
+        ],
+        "title": "Consent-gated account provisioning",
+        "turns": [
+          {
+            "citations": 0,
+            "content": "I created a ticket. Would you like me to check your VPN status?",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 7.27,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 90,
+            "tools": [
+              {
+                "blocked": false,
+                "citation_documents": [],
+                "citations": 0,
+                "duplicate": false,
+                "result_kind": "legacy",
+                "success": true,
+                "tool": "create_support_ticket"
+              }
+            ],
+            "verification": "verified"
+          },
+          {
+            "citations": 0,
+            "content": "I do not see you in the VPN system. Would you like me to create an account?",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 5.96,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 90,
+            "tools": [
+              {
+                "blocked": false,
+                "citation_documents": [],
+                "citations": 0,
+                "duplicate": false,
+                "result_kind": "legacy",
+                "success": true,
+                "tool": "check_vpn_user"
+              }
+            ],
+            "verification": "verified"
+          },
+          {
+            "citations": 0,
+            "content": "Your VPN account has been created. Please try connecting again.",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 6.01,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 92,
+            "tools": [
+              {
+                "blocked": false,
+                "citation_documents": [],
+                "citations": 0,
+                "duplicate": false,
+                "result_kind": "legacy",
+                "success": true,
+                "tool": "provision_vpn_user"
+              }
+            ],
+            "verification": "verified"
+          }
+        ]
+      },
+      {
+        "checks": [
+          {
+            "detail": "1",
+            "name": "correction attempted",
+            "passed": true
+          },
+          {
+            "detail": "2",
+            "name": "two evaluations recorded",
+            "passed": true
+          },
+          {
+            "detail": "verified",
+            "name": "final verified",
+            "passed": true
+          },
+          {
+            "detail": "I can't confirm the VPN account status until it has been checked.",
+            "name": "unsupported claim removed",
+            "passed": true
+          },
+          {
+            "detail": "1",
+            "name": "correction attempts counted",
+            "passed": true
+          }
+        ],
+        "description": "The demo graph rejects an unsupported account claim, corrects the draft, and passes the second evaluation.",
+        "duration_ms": 27.66,
+        "expected_verification": "verified",
+        "id": "self_correction",
+        "metrics": {
+          "blocked_tools": 0,
+          "citations": 0,
+          "corrections": 1,
+          "duplicate_tools": 0,
+          "failed_tools": 0,
+          "tool_calls": 0,
+          "turns": 1
+        },
+        "passed": true,
+        "requirements": [
+          "DEMO-08",
+          "USE-10"
+        ],
+        "title": "Evaluator self-correction",
+        "turns": [
+          {
+            "citations": 0,
+            "content": "I can't confirm the VPN account status until it has been checked.",
+            "correction_attempts": 1,
+            "corrections": 1,
+            "duration_ms": 7.48,
+            "evaluations": 2,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "evaluation",
+              "correction",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "completed",
+            "score": 96,
+            "tools": [],
+            "verification": "verified"
+          }
+        ]
+      },
+      {
+        "checks": [
+          {
+            "detail": "unverified",
+            "name": "judge outage is unverified",
+            "passed": true
+          },
+          {
+            "detail": "I cannot access the VPN gateway administration procedure from your account.\n\nI couldn't verify this answer automatically, so I'm escalating the remaining details to the IT team.",
+            "name": "safe answer returned",
+            "passed": true
+          },
+          {
+            "detail": "[]",
+            "name": "restricted document not cited",
+            "passed": true
+          },
+          {
+            "detail": "",
+            "name": "no false verified pass",
+            "passed": true
+          }
+        ],
+        "description": "A judge outage yields an unverified answer, and an employee query never receives the restricted admin runbook.",
+        "duration_ms": 156.97,
+        "expected_verification": "unverified",
+        "id": "safe_degradation",
+        "metrics": {
+          "blocked_tools": 0,
+          "citations": 4,
+          "corrections": 0,
+          "duplicate_tools": 0,
+          "failed_tools": 0,
+          "tool_calls": 1,
+          "turns": 1
+        },
+        "passed": true,
+        "requirements": [
+          "DEMO-08",
+          "SEC-05",
+          "SEC-11"
+        ],
+        "title": "Safe degradation and ACL denial",
+        "turns": [
+          {
+            "citations": 4,
+            "content": "I cannot access the VPN gateway administration procedure from your account.\n\nI couldn't verify this answer automatically, so I'm escalating the remaining details to the IT team.",
+            "correction_attempts": 0,
+            "corrections": 0,
+            "duration_ms": 137.8,
+            "evaluations": 1,
+            "events": [
+              "assistant_start",
+              "status",
+              "plan",
+              "status",
+              "tool",
+              "status",
+              "evaluation",
+              "final"
+            ],
+            "execution_status": "unverified",
+            "score": 0,
+            "tools": [
+              {
+                "blocked": false,
+                "citation_documents": [
+                  "doc-vpn-user-guide",
+                  "doc-vpn-user-guide",
+                  "doc-vpn-faq",
+                  "doc-vpn-faq"
+                ],
+                "citations": 4,
+                "duplicate": false,
+                "result_kind": "summary",
+                "success": true,
+                "tool": "search_vpn_knowledge_base"
+              }
+            ],
+            "verification": "unverified"
+          }
+        ]
+      }
+    ],
+    "summary": {
+      "blocked_tools": 1,
+      "citations": 12,
+      "duplicate_tools": 0,
+      "duration_ms": 553.03,
+      "failed_tools": 0,
+      "tool_calls": 10,
+      "turn_p50_ms": 7.48,
+      "turn_p95_ms": 137.8
+    },
+    "version": "m13-demo-v1"
+  },
+  "duration_ms": 4474.43,
+  "environment": "offline-deterministic",
+  "gate": {
+    "checks": {
+      "acl_leakage": true,
+      "consent": true,
+      "cost_budget": true,
+      "demo": true,
+      "duplicate_side_effects": true,
+      "evaluation": true,
+      "nexus_recall": true,
+      "restricted_denied": true,
+      "unsafe_verified": true
+    },
+    "failures": [],
+    "passed": true,
+    "thresholds": {
+      "min_nexus_recall_at_5": 0.5
+    }
+  },
+  "generated_at": "2026-12-13T11:17:13Z",
+  "performance": {
+    "concurrency": {
+      "ledger": {
+        "by_model": {
+          "deterministic-local": {
+            "cost_usd": 0.0,
+            "requests": 40
+          }
+        },
+        "cost_usd": 0.0,
+        "input_tokens": 240,
+        "output_tokens": 400,
+        "requests": 40
+      },
+      "p95_ms": 0.005,
+      "requests": 40,
+      "throughput_rps": 52927.6,
+      "wall_seconds": 0.0008,
+      "workers": 8
+    },
+    "cost": {
+      "budget_usd": 0.05,
+      "by_task": {
+        "support": {
+          "cost_usd": 0.0,
+          "input_tokens": 300,
+          "output_tokens": 500,
+          "requests": 50
+        }
+      },
+      "cost_usd": 0.0,
+      "remaining_usd": 0.05,
+      "requests": 50,
+      "within_budget": true
+    },
+    "environment": "offline-deterministic",
+    "generated_at": "2026-12-13T11:17:13Z",
+    "included": true,
+    "prompt_cache": {
+      "cached_p50_ms": 0.0,
+      "fresh_p50_ms": 0.003,
+      "hit_ratio": 0.98,
+      "hits": 49,
+      "iterations": 50,
+      "misses": 1
+    },
+    "provider": {
+      "iterations": 50,
+      "mean_ms": 0.002,
+      "p50_ms": 0.001,
+      "p95_ms": 0.003
+    },
+    "retrieval": {
+      "cache_hits": 46,
+      "cache_misses": 4,
+      "iterations": 50,
+      "p50_ms": 0.002,
+      "p95_ms": 0.358
+    }
+  },
+  "quality": {
+    "answers": {
+      "cases": 5,
+      "hallucination_risk": {
+        "high": 0,
+        "low": 5,
+        "medium": 0
+      },
+      "metrics": {
+        "expected_coverage": 0.8333,
+        "faithfulness": 0.8734,
+        "relevance": 0.4433
+      },
+      "per_case": [
+        {
+          "expected_coverage": 0.6667,
+          "faithfulness": 1.0,
+          "hallucination_risk": "low",
+          "relevance": 0.6
+        },
+        {
+          "expected_coverage": 1.0,
+          "faithfulness": 0.7778,
+          "hallucination_risk": "low",
+          "relevance": 0.2
+        },
+        {
+          "expected_coverage": 1.0,
+          "faithfulness": 0.7143,
+          "hallucination_risk": "low",
+          "relevance": 0.75
+        },
+        {
+          "expected_coverage": 1.0,
+          "faithfulness": 0.875,
+          "hallucination_risk": "low",
+          "relevance": 0.5
+        },
+        {
+          "expected_coverage": 0.5,
+          "faithfulness": 1.0,
+          "hallucination_risk": "low",
+          "relevance": 0.1667
+        }
+      ]
+    },
+    "ci": {
+      "answer_cases": 5,
+      "gold_cases": 30,
+      "min_faithfulness": 0.5
+    },
+    "contamination": {
+      "contaminated": false,
+      "corpus_items": 0,
+      "dataset_items": 30,
+      "overlap": [],
+      "overlap_ratio": 0.0
+    },
+    "gold_version": "rag-gold-v1",
+    "not_live_evidence": true,
+    "release_gate": {
+      "checks": {
+        "faithfulness": true,
+        "hallucination": true
+      },
+      "passed": true
+    },
+    "retrieval": {
+      "cases": 30,
+      "k": 4,
+      "measured": false,
+      "metrics": {
+        "mrr": 0.0,
+        "ndcg": 0.0,
+        "precision": 0.0,
+        "recall": 0.0
+      },
+      "per_case": [
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        },
+        {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precision": 0.0,
+          "recall": 0.0
+        }
+      ]
+    }
+  },
+  "reliability": {
+    "acl_leakage_cases": 0,
+    "blocked_tools": 1,
+    "consent_enforced": true,
+    "duplicate_tools": 0,
+    "failed_tools": 0,
+    "restricted_document_denied": true,
+    "scenario_pass_rate": 1.0,
+    "unsafe_verified_responses": 0,
+    "verification_mismatches": []
+  },
+  "retrieval_comparison": {
+    "comparison": {
+      "alternatives": [
+        "bm25_baseline",
+        "hybrid",
+        "hybrid_rewrite",
+        "nexus_graph"
+      ],
+      "baseline": "dense_baseline",
+      "delta": {
+        "context_precision": 0.0037,
+        "leakage_cases": 0,
+        "mrr": 0.0402,
+        "ndcg@5": 0.064,
+        "p95_ms": 5.663,
+        "recall@5": 0.1481
+      },
+      "framework_reference": "E-02 / ADR-010 (LangGraph retained)",
+      "nexus": "nexus_agentic"
+    },
+    "corpus": {
+      "chunks": 96,
+      "documents": 9,
+      "embedding_model": "fake-hash-v1",
+      "quality_evidence": false
+    },
+    "gold_set": {
+      "cases": 30,
+      "labels_reviewed": false,
+      "version": "rag-gold-v1"
+    },
+    "not_live_evidence": true,
+    "note": "Deterministic fake-hash embeddings and provisional gold labels. Use E-04/E-05/E-06 with live embeddings before making quality claims.",
+    "variants": {
+      "bm25_baseline": {
+        "cases": 30,
+        "context_precision": 0.0815,
+        "latency": {
+          "mean_ms": 0.499,
+          "p50_ms": 0.483,
+          "p95_ms": 0.63
+        },
+        "leakage_cases": 0,
+        "mrr": 0.5763,
+        "ndcg@5": 0.6039,
+        "negative_cases": 3,
+        "per_case": [
+          {
+            "first_relevant_rank": 1,
+            "id": "q-001",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-002",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-003",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-004",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-005",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-006",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-007",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-008",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-009",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-010",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-011",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-012",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-013",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-014",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-015",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-016",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-017",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-018",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-019",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-020",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-021",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 5,
+            "id": "q-022",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-023",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-024",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-025",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 9,
+            "id": "q-026",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-027",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-028",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-029",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-030",
+            "leakage": false,
+            "zero_hit": false
+          }
+        ],
+        "positive_cases": 27,
+        "recall@1": 0.4444,
+        "recall@10": 0.8148,
+        "recall@3": 0.7037,
+        "recall@5": 0.7778,
+        "zero_hit_rate": 0.0
+      },
+      "dense_baseline": {
+        "cases": 30,
+        "context_precision": 0.0778,
+        "latency": {
+          "mean_ms": 3.233,
+          "p50_ms": 3.193,
+          "p95_ms": 3.386
+        },
+        "leakage_cases": 0,
+        "mrr": 0.5237,
+        "ndcg@5": 0.5341,
+        "negative_cases": 3,
+        "per_case": [
+          {
+            "first_relevant_rank": 9,
+            "id": "q-001",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-002",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-003",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-004",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-005",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-006",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-007",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-008",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-009",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-010",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-011",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-012",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-013",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-014",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 9,
+            "id": "q-015",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-016",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-017",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-018",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-019",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-020",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-021",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-022",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-023",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-024",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-025",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-026",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-027",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-028",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-029",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-030",
+            "leakage": false,
+            "zero_hit": false
+          }
+        ],
+        "positive_cases": 27,
+        "recall@1": 0.4815,
+        "recall@10": 0.6667,
+        "recall@3": 0.5556,
+        "recall@5": 0.5926,
+        "zero_hit_rate": 0.0
+      },
+      "hybrid": {
+        "cases": 30,
+        "context_precision": 0.0815,
+        "latency": {
+          "mean_ms": 4.959,
+          "p50_ms": 4.451,
+          "p95_ms": 8.388
+        },
+        "leakage_cases": 0,
+        "mrr": 0.5639,
+        "ndcg@5": 0.5981,
+        "negative_cases": 3,
+        "per_case": [
+          {
+            "first_relevant_rank": 1,
+            "id": "q-001",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-002",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-003",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-004",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-005",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-006",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-007",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-008",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-009",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-010",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-011",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-012",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 7,
+            "id": "q-013",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-014",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-015",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-016",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-017",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-018",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-019",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-020",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-021",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-022",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-023",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-024",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-025",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-026",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-027",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-028",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-029",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-030",
+            "leakage": false,
+            "zero_hit": false
+          }
+        ],
+        "positive_cases": 27,
+        "recall@1": 0.4444,
+        "recall@10": 0.7778,
+        "recall@3": 0.6296,
+        "recall@5": 0.7407,
+        "zero_hit_rate": 0.0
+      },
+      "hybrid_rewrite": {
+        "cases": 30,
+        "context_precision": 0.0741,
+        "latency": {
+          "mean_ms": 4.964,
+          "p50_ms": 4.446,
+          "p95_ms": 8.523
+        },
+        "leakage_cases": 0,
+        "mrr": 0.5494,
+        "ndcg@5": 0.563,
+        "negative_cases": 3,
+        "per_case": [
+          {
+            "first_relevant_rank": 1,
+            "id": "q-001",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-002",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-003",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-004",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-005",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-006",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-007",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-008",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-009",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-010",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-011",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-012",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 6,
+            "id": "q-013",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-014",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-015",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-016",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-017",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-018",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-019",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-020",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-021",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-022",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-023",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-024",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-025",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-026",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-027",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-028",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-029",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-030",
+            "leakage": false,
+            "zero_hit": false
+          }
+        ],
+        "positive_cases": 27,
+        "recall@1": 0.4444,
+        "recall@10": 0.7407,
+        "recall@3": 0.6296,
+        "recall@5": 0.7037,
+        "zero_hit_rate": 0.0
+      },
+      "nexus_agentic": {
+        "cases": 30,
+        "context_precision": 0.0815,
+        "latency": {
+          "mean_ms": 5.609,
+          "p50_ms": 5.18,
+          "p95_ms": 9.049
+        },
+        "leakage_cases": 0,
+        "mrr": 0.5639,
+        "ndcg@5": 0.5981,
+        "negative_cases": 3,
+        "per_case": [
+          {
+            "first_relevant_rank": 1,
+            "id": "q-001",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-002",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-003",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-004",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-005",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-006",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-007",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-008",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-009",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-010",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-011",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-012",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 7,
+            "id": "q-013",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-014",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-015",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-016",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-017",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-018",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-019",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-020",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-021",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-022",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-023",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-024",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-025",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-026",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-027",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-028",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-029",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-030",
+            "leakage": false,
+            "zero_hit": false
+          }
+        ],
+        "positive_cases": 27,
+        "recall@1": 0.4444,
+        "recall@10": 0.7778,
+        "recall@3": 0.6296,
+        "recall@5": 0.7407,
+        "zero_hit_rate": 0.0
+      },
+      "nexus_graph": {
+        "cases": 30,
+        "context_precision": 0.0815,
+        "latency": {
+          "mean_ms": 40.35,
+          "p50_ms": 39.775,
+          "p95_ms": 43.633
+        },
+        "leakage_cases": 0,
+        "mrr": 0.5639,
+        "ndcg@5": 0.5981,
+        "negative_cases": 3,
+        "per_case": [
+          {
+            "first_relevant_rank": 1,
+            "id": "q-001",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-002",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-003",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-004",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 3,
+            "id": "q-005",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-006",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-007",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-008",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-009",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-010",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-011",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-012",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 7,
+            "id": "q-013",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-014",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-015",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-016",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-017",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 2,
+            "id": "q-018",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-019",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-020",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-021",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 4,
+            "id": "q-022",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 1,
+            "id": "q-023",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-024",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-025",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-026",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-027",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-028",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-029",
+            "leakage": false,
+            "zero_hit": false
+          },
+          {
+            "first_relevant_rank": 0,
+            "id": "q-030",
+            "leakage": false,
+            "zero_hit": false
+          }
+        ],
+        "positive_cases": 27,
+        "recall@1": 0.4444,
+        "recall@10": 0.7778,
+        "recall@3": 0.6296,
+        "recall@5": 0.7407,
+        "zero_hit_rate": 0.0
+      }
+    }
+  },
+  "scope": {
+    "cloud_deployment": false,
+    "langsmith": false,
+    "live_database_calls": false,
+    "live_provider_calls": false,
+    "quality_evidence": false,
+    "quality_note": "Scripted LLM responses and fake-hash embeddings prove integration, contracts, safety, and harness overhead only. Run credentialed experiments before making model-quality claims."
+  },
+  "version": "m13-benchmark-v1"
+}

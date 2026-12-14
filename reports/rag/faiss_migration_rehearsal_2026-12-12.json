@@ -1,0 +1,56 @@
+{
+  "kind": "legacy_faiss_migration_rehearsal",
+  "date": "2026-12-12",
+  "not_quality_evidence": true,
+  "live_provider_calls": false,
+  "embedding_calls": 0,
+  "source_index": {
+    "documents": 59,
+    "dimension": 3072,
+    "hashes": {
+      "index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573",
+      "docstore_sha256": "a67e4425846c0d5af40ad9fd79111e0816f3893e737fab3b0464440f684c7766"
+    }
+  },
+  "apply_on_full_copy": {
+    "state": "complete",
+    "documents": 59,
+    "migrated_index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573",
+    "vector_values_modified": false
+  },
+  "rollback_on_full_copy": {
+    "rolled_back": true,
+    "restored_hashes": {
+      "index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573",
+      "docstore_sha256": "a67e4425846c0d5af40ad9fd79111e0816f3893e737fab3b0464440f684c7766"
+    },
+    "backup_removed_after_restore": true
+  },
+  "interrupted_cutover_recovery": {
+    "simulated_state": "source moved to backup before journal update",
+    "result_state": "rolled_back",
+    "action": "restored_original",
+    "restored_hashes": {
+      "index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573",
+      "docstore_sha256": "a67e4425846c0d5af40ad9fd79111e0816f3893e737fab3b0464440f684c7766"
+    },
+    "backup_removed_after_restore": true
+  },
+  "tests": {
+    "file": "tests/test_faiss_migration.py",
+    "passed": 16,
+    "covers": [
+      "dry-run source preservation",
+      "apply and verified backup",
+      "tenant/ACL provenance requirements",
+      "unknown source and mismatched document identity",
+      "missing page metadata and duplicate chunk IDs",
+      "rollback after success",
+      "tampered backup rejection",
+      "post-cutover validation failure rollback",
+      "interrupted cutover after source move",
+      "journal-lag recovery before/after source move",
+      "no network or embedding calls"
+    ]
+  }
+}

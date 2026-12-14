@@ -1,0 +1,59 @@
+{
+  "concurrency": {
+    "ledger": {
+      "by_model": {
+        "deterministic-local": {
+          "cost_usd": 0.0,
+          "requests": 40
+        }
+      },
+      "cost_usd": 0.0,
+      "input_tokens": 240,
+      "output_tokens": 400,
+      "requests": 40
+    },
+    "p95_ms": 0.009,
+    "requests": 40,
+    "throughput_rps": 52936.3,
+    "wall_seconds": 0.0008,
+    "workers": 8
+  },
+  "cost": {
+    "budget_usd": 0.05,
+    "by_task": {
+      "support": {
+        "cost_usd": 0.0,
+        "input_tokens": 600,
+        "output_tokens": 1000,
+        "requests": 100
+      }
+    },
+    "cost_usd": 0.0,
+    "remaining_usd": 0.05,
+    "requests": 100,
+    "within_budget": true
+  },
+  "environment": "offline-deterministic",
+  "generated_at": "2026-12-13T07:42:35Z",
+  "prompt_cache": {
+    "cached_p50_ms": 0.0,
+    "fresh_p50_ms": 0.003,
+    "hit_ratio": 0.99,
+    "hits": 99,
+    "iterations": 100,
+    "misses": 1
+  },
+  "provider": {
+    "iterations": 100,
+    "mean_ms": 0.001,
+    "p50_ms": 0.001,
+    "p95_ms": 0.002
+  },
+  "retrieval": {
+    "cache_hits": 96,
+    "cache_misses": 4,
+    "iterations": 100,
+    "p50_ms": 0.002,
+    "p95_ms": 0.003
+  }
+}

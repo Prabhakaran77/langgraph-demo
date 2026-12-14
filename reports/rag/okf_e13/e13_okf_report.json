@@ -1,0 +1,145 @@
+{
+  "experiment": "E-13",
+  "kind": "offline_okf_packaging_comparison",
+  "not_live_evidence": true,
+  "live_provider_calls": false,
+  "generated_at": "2026-12-13T12:14:14+00:00",
+  "okf_version": "0.3",
+  "manifest": "corpus/manifest.yaml",
+  "gold_set": "experiments/rag/gold_set_v1.json",
+  "gold_status": "provisional",
+  "labels_reviewed": false,
+  "corpus": {
+    "documents": 9,
+    "traditional_chunks": 96,
+    "okf_concepts": 9,
+    "okf_files": 10,
+    "okf_bundle_bytes": 73285,
+    "okf_checksum": "69876719242192ce0c4228068cda7117b6869967595dd589076d2d0431990562"
+  },
+  "validation": {
+    "conformant": true,
+    "errors": [],
+    "warnings": [],
+    "declared_version": "0.3",
+    "nexus_metadata_completeness": 1.0
+  },
+  "traditional": {
+    "metadata": {
+      "fields": [
+        "document_id",
+        "version",
+        "title",
+        "section",
+        "tenant_id",
+        "acl_tags",
+        "source",
+        "owner",
+        "checksum"
+      ],
+      "coverage": 0.6667,
+      "present": 576,
+      "total": 864
+    },
+    "retrieval": {
+      "backend": "traditional-chunks",
+      "mrr": 0.5722,
+      "ndcg@5": 0.6039,
+      "recall@1": 0.4444,
+      "recall@3": 0.7037,
+      "recall@5": 0.7778,
+      "context_precision": 0.1556,
+      "zero_hit_rate": 0.0,
+      "leakage_cases": 0,
+      "latency_ms_per_query": 0.423
+    },
+    "requires_embeddings": true,
+    "concept_granularity": "recursive chunks"
+  },
+  "okf": {
+    "metadata": {
+      "fields": [
+        "document_id",
+        "version",
+        "title",
+        "section",
+        "tenant_id",
+        "acl_tags",
+        "source",
+        "owner",
+        "checksum"
+      ],
+      "coverage": 1.0,
+      "present": 81,
+      "total": 81
+    },
+    "retrieval": {
+      "backend": "okf",
+      "mrr": 0.6617,
+      "ndcg@5": 0.7143,
+      "recall@1": 0.5185,
+      "recall@3": 0.8148,
+      "recall@5": 0.8519,
+      "context_precision": 0.1852,
+      "zero_hit_rate": 0.0,
+      "leakage_cases": 0,
+      "latency_ms_per_query": 2.244
+    },
+    "admin_retrieval": {
+      "backend": "okf",
+      "mrr": 0.6636,
+      "ndcg@5": 0.715,
+      "recall@1": 0.5185,
+      "recall@3": 0.8148,
+      "recall@5": 0.8519,
+      "context_precision": 0.1852,
+      "zero_hit_rate": 0.0,
+      "leakage_cases": 1,
+      "latency_ms_per_query": 2.328
+    },
+    "requires_embeddings": false,
+    "concept_granularity": "document concepts with section retrieval"
+  },
+  "comparison": {
+    "recall@5_delta": 0.0741,
+    "mrr_delta": 0.0895,
+    "ndcg@5_delta": 0.1104,
+    "metadata_coverage_delta": 0.3333
+  },
+  "ingestion_effort": {
+    "traditional": {
+      "steps": [
+        "load",
+        "chunk",
+        "embed",
+        "index"
+      ],
+      "embedding_required": true,
+      "chunk_count": 96
+    },
+    "okf": {
+      "steps": [
+        "load",
+        "export markdown+frontmatter"
+      ],
+      "embedding_required": false,
+      "concept_count": 9,
+      "index_generation": "deterministic index.md"
+    }
+  },
+  "portability": {
+    "plain_markdown": true,
+    "yaml_frontmatter": true,
+    "git_friendly": true,
+    "validator": "support_agent.rag.okf.validate_bundle",
+    "consumer": "support_agent.rag.okf.OKFRetriever",
+    "file_count": 12,
+    "unknown_extension_keys_preserved": true
+  },
+  "caveats": [
+    "Offline lexical retrieval is used for a reproducible packaging comparison; it is not evidence about Gemini/pgvector quality.",
+    "Gold labels are provisional and have not been human-reviewed.",
+    "OKF is a packaging format, not a retrieval algorithm; this experiment does not claim packaging alone improves grounding.",
+    "Bundle access metadata is NEXUS-specific extension frontmatter; other OKF consumers may ignore it."
+  ]
+}

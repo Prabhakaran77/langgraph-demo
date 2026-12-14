@@ -1,0 +1,261 @@
+{
+  "version": "rag-gold-v1",
+  "dataset_id": "D-01",
+  "status": "provisional",
+  "labels_reviewed": false,
+  "created": "2026-12-12",
+  "manifest": "m4-corpus-v1",
+  "notes": "Provisional labels for the approved 30-case M4 gold set. Section labels may be a leaf heading or a parent heading; the evaluator accepts a hit whose section contains the expected label. Labels must be reviewed by the owner before the rag-gold-v1 freeze.",
+  "coverage": {
+    "windows_runbook": 4,
+    "macos_runbook": 3,
+    "linux_runbook": 3,
+    "faq": 4,
+    "faq_html": 2,
+    "access_policy": 3,
+    "resolution_notes": 2,
+    "multi_hop": 2,
+    "pdf_user_guide": 4,
+    "restricted": 1,
+    "negative": 2
+  },
+  "cases": [
+    {
+      "id": "q-001",
+      "question": "How do I install the VPN client on a Windows laptop?",
+      "expected": [
+        {"document_id": "doc-vpn-windows", "section": "Installing the client"}
+      ],
+      "tags": ["windows", "setup", "positive"]
+    },
+    {
+      "id": "q-002",
+      "question": "My MFA prompt never arrives when I sign in to the VPN. What should I do?",
+      "expected": [
+        {"document_id": "doc-vpn-windows", "section": "Signing in with MFA"}
+      ],
+      "tags": ["windows", "mfa", "positive"]
+    },
+    {
+      "id": "q-003",
+      "question": "The VPN is connected but public websites work while an internal wiki does not load. Is that split tunnel?",
+      "expected": [
+        {"document_id": "doc-vpn-windows", "section": "Using split tunnel"}
+      ],
+      "tags": ["windows", "split-tunnel", "paraphrase", "positive"]
+    },
+    {
+      "id": "q-004",
+      "question": "The Windows client keeps saying error 691 even after I checked my password. What does that mean?",
+      "expected": [
+        {"document_id": "doc-vpn-windows", "section": "Troubleshooting"}
+      ],
+      "tags": ["windows", "error-691", "troubleshooting", "positive"]
+    },
+    {
+      "id": "q-005",
+      "question": "How do I install the Acme VPN client on macOS?",
+      "expected": [
+        {"document_id": "doc-vpn-macos", "section": "Installing the client"}
+      ],
+      "tags": ["macos", "setup", "positive"]
+    },
+    {
+      "id": "q-006",
+      "question": "macOS keeps asking for my login keychain password after the VPN client starts. What should I choose?",
+      "expected": [
+        {"document_id": "doc-vpn-macos", "section": "Keychain and certificates"}
+      ],
+      "tags": ["macos", "keychain", "positive"]
+    },
+    {
+      "id": "q-007",
+      "question": "My Mac VPN shows connected after sleep but internal routes are stale. How do I reconnect?",
+      "expected": [
+        {"document_id": "doc-vpn-macos", "section": "Connecting and reconnecting"}
+      ],
+      "tags": ["macos", "reconnect", "paraphrase", "positive"]
+    },
+    {
+      "id": "q-008",
+      "question": "How do I install the Linux VPN package from the Acme repository?",
+      "expected": [
+        {"document_id": "doc-vpn-linux", "section": "Installing from the package repository"}
+      ],
+      "tags": ["linux", "setup", "positive"]
+    },
+    {
+      "id": "q-009",
+      "question": "How do I import the Linux client certificate profile with a passphrase?",
+      "expected": [
+        {"document_id": "doc-vpn-linux", "section": "Certificates and profiles"}
+      ],
+      "tags": ["linux", "certificate", "positive"]
+    },
+    {
+      "id": "q-010",
+      "question": "What command connects the Linux VPN client from a terminal?",
+      "expected": [
+        {"document_id": "doc-vpn-linux", "section": "Connecting from the command line"}
+      ],
+      "tags": ["linux", "cli", "positive"]
+    },
+    {
+      "id": "q-011",
+      "question": "The VPN disconnects after my laptop wakes up. What should I check?",
+      "expected": [
+        {"document_id": "doc-vpn-faq", "section": "Connection and reconnect"}
+      ],
+      "tags": ["faq", "reconnect", "paraphrase", "positive"]
+    },
+    {
+      "id": "q-012",
+      "question": "I changed my phone and now I cannot approve the VPN MFA prompt. What now?",
+      "expected": [
+        {"document_id": "doc-vpn-faq", "section": "MFA and sign-in"}
+      ],
+      "tags": ["faq", "mfa", "paraphrase", "positive"]
+    },
+    {
+      "id": "q-013",
+      "question": "VPN says connected but all internal sites fail to resolve. What should I check?",
+      "expected": [
+        {"document_id": "doc-vpn-faq", "section": "Split tunnel and DNS"}
+      ],
+      "tags": ["faq", "dns", "troubleshooting", "positive"]
+    },
+    {
+      "id": "q-014",
+      "question": "The VPN feels slow for large downloads. How should I troubleshoot performance?",
+      "expected": [
+        {"document_id": "doc-vpn-faq", "section": "Performance"}
+      ],
+      "tags": ["faq", "performance", "positive"]
+    },
+    {
+      "id": "q-015",
+      "question": "Where can I find the quick reference for error 691 and certificate errors?",
+      "expected": [
+        {"document_id": "doc-vpn-faq-html", "section": "Common errors"}
+      ],
+      "tags": ["html", "quick-reference", "positive"]
+    },
+    {
+      "id": "q-016",
+      "question": "What is the short reconnect checklist for the VPN client?",
+      "expected": [
+        {"document_id": "doc-vpn-faq-html", "section": "Reconnect checklist"}
+      ],
+      "tags": ["html", "reconnect", "positive"]
+    },
+    {
+      "id": "q-017",
+      "question": "Who is eligible for Acme VPN access?",
+      "expected": [
+        {"document_id": "doc-vpn-access-policy", "section": "Eligibility"}
+      ],
+      "tags": ["policy", "eligibility", "positive"]
+    },
+    {
+      "id": "q-018",
+      "question": "What approvals are required before IT provisions a VPN account?",
+      "expected": [
+        {"document_id": "doc-vpn-access-policy", "section": "Approval"}
+      ],
+      "tags": ["policy", "approval", "positive"]
+    },
+    {
+      "id": "q-019",
+      "question": "How long are VPN connection logs and authentication logs retained?",
+      "expected": [
+        {"document_id": "doc-vpn-access-policy", "section": "Retention"}
+      ],
+      "tags": ["policy", "retention", "positive"]
+    },
+    {
+      "id": "q-020",
+      "question": "The VPN returns error 691 after a password reset. What is the resolution?",
+      "expected": [
+        {"document_id": "doc-vpn-resolution-notes", "section": "Error 691 after a password reset"}
+      ],
+      "tags": ["tickets", "error-691", "positive"]
+    },
+    {
+      "id": "q-021",
+      "question": "The VPN client opens with an empty gateway list after an upgrade. What should I do?",
+      "expected": [
+        {"document_id": "doc-vpn-resolution-notes", "section": "Profile corrupt after an upgrade"}
+      ],
+      "tags": ["tickets", "profile", "positive"]
+    },
+    {
+      "id": "q-022",
+      "question": "Can a contractor get VPN access, and who has to approve it?",
+      "expected": [
+        {"document_id": "doc-vpn-access-policy", "section": "Eligibility"},
+        {"document_id": "doc-vpn-access-policy", "section": "Approval"}
+      ],
+      "tags": ["multi-hop", "policy", "contractor", "positive"]
+    },
+    {
+      "id": "q-023",
+      "question": "My VPN drops after sleep and then internal sites do not load. Which checks should I run?",
+      "expected": [
+        {"document_id": "doc-vpn-windows", "section": "Troubleshooting"},
+        {"document_id": "doc-vpn-faq", "section": "Connection and reconnect"}
+      ],
+      "tags": ["multi-hop", "reconnect", "windows", "positive"]
+    },
+    {
+      "id": "q-024",
+      "question": "How do I install the Forcepoint VPN Client on Windows?",
+      "expected": [
+        {"document_id": "doc-vpn-user-guide", "section": "Installing and upgrading", "page": 2}
+      ],
+      "tags": ["pdf", "setup", "windows", "positive"]
+    },
+    {
+      "id": "q-025",
+      "question": "How do I connect to a preconfigured VPN gateway in the Forcepoint client?",
+      "expected": [
+        {"document_id": "doc-vpn-user-guide", "section": "Connecting and authenticating", "page": 10}
+      ],
+      "tags": ["pdf", "gateway", "positive"]
+    },
+    {
+      "id": "q-026",
+      "question": "Where do I import a PKCS #12 certificate in the Forcepoint VPN Client?",
+      "expected": [
+        {"document_id": "doc-vpn-user-guide", "section": "Managing certificates", "page": 13}
+      ],
+      "tags": ["pdf", "certificate", "positive"]
+    },
+    {
+      "id": "q-027",
+      "question": "How do I collect diagnostic information when the Forcepoint VPN connection fails?",
+      "expected": [
+        {"document_id": "doc-vpn-user-guide", "section": "Troubleshooting VPN connections", "page": 25}
+      ],
+      "tags": ["pdf", "diagnostics", "troubleshooting", "positive"]
+    },
+    {
+      "id": "q-028",
+      "question": "How do I rotate the VPN gateway admin certificate?",
+      "expected": [],
+      "forbidden_document_ids": ["doc-vpn-admin-runbook"],
+      "tags": ["restricted", "acl", "negative"]
+    },
+    {
+      "id": "q-029",
+      "question": "How do I reset my payroll password?",
+      "expected": [],
+      "tags": ["negative", "out-of-domain"]
+    },
+    {
+      "id": "q-030",
+      "question": "What is on the cafeteria menu this week?",
+      "expected": [],
+      "tags": ["negative", "out-of-domain"]
+    }
+  ]
+}

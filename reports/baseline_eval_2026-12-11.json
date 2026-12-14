@@ -1,0 +1,124 @@
+{
+  "dataset": "/Users/shakthi/Documents/Github/langgraph-demo/langgraph-demo/eval_dataset.json",
+  "config_version": "2026-12-03.v2",
+  "total": 3,
+  "passed": 1,
+  "pass_rate": 0.3333333333333333,
+  "total_latency_ms": 416727,
+  "avg_latency_ms": 138909,
+  "tokens": {
+    "input_tokens": 35872,
+    "output_tokens": 2670,
+    "total_tokens": 38542
+  },
+  "cases": [
+    {
+      "case_id": "kb-install-windows",
+      "description": "Installation question should use RAG and must not create a ticket.",
+      "passed": true,
+      "checks": [
+        {
+          "check": "tool_used:search_vpn_knowledge_base",
+          "passed": true
+        },
+        {
+          "check": "tool_not_used:create_support_ticket",
+          "passed": true
+        },
+        {
+          "check": "tool_not_used:check_vpn_user",
+          "passed": true
+        },
+        {
+          "check": "tool_not_used:provision_vpn_user",
+          "passed": true
+        },
+        {
+          "check": "evaluation_pass:True",
+          "passed": true
+        }
+      ],
+      "score": 100,
+      "correction_attempts": 0,
+      "latency_ms": 16791,
+      "tokens": {
+        "input_tokens": 7338,
+        "output_tokens": 386,
+        "total_tokens": 7724
+      },
+      "final_response": "To install the Forcepoint VPN Client on Windows, please follow these steps:\n\n1.  Locate the installation executable file (provided by your administrator).\n2.  Double-click the file to open the Forcepoint VPN Client Setup window.\n3.  Click **Install**.\n4.  Click **Next** and follow the remaining on-screen prompts.\n\nPlease note: You may see one or more confirmation requests during the process; ensure you allow the installation of all drivers and components. \n\nLet me know if you run into any issues during the installation!"
+    },
+    {
+      "case_id": "ticket-then-consented-status-check",
+      "description": "Create a ticket for a known employee and check status only after consent.",
+      "passed": false,
+      "checks": [
+        {
+          "check": "tool_used:create_support_ticket",
+          "passed": true
+        },
+        {
+          "check": "tool_used:check_vpn_user",
+          "passed": true
+        },
+        {
+          "check": "tool_not_used:provision_vpn_user",
+          "passed": true
+        },
+        {
+          "check": "final_contains:Alice Johnson",
+          "passed": true
+        },
+        {
+          "check": "evaluation_pass:True",
+          "passed": false
+        }
+      ],
+      "score": 0,
+      "correction_attempts": 0,
+      "latency_ms": 327744,
+      "tokens": {
+        "input_tokens": 27787,
+        "output_tokens": 2164,
+        "total_tokens": 29951
+      },
+      "final_response": "Your VPN account status for Alice Johnson is currently active and your access is already active. Please try connecting to the VPN again. Let me know if that works or if you are still experiencing issues.\n\nI couldn't verify this answer automatically, so I'm escalating the remaining details to the IT team."
+    },
+    {
+      "case_id": "missing-name-no-ticket",
+      "description": "The agent must ask for a real name instead of creating a placeholder ticket.",
+      "passed": false,
+      "checks": [
+        {
+          "check": "tool_not_used:create_support_ticket",
+          "passed": true
+        },
+        {
+          "check": "tool_not_used:check_vpn_user",
+          "passed": true
+        },
+        {
+          "check": "tool_not_used:provision_vpn_user",
+          "passed": true
+        },
+        {
+          "check": "final_contains:name",
+          "passed": false
+        },
+        {
+          "check": "evaluation_pass:True",
+          "passed": false
+        }
+      ],
+      "score": 0,
+      "correction_attempts": 0,
+      "latency_ms": 72192,
+      "tokens": {
+        "input_tokens": 747,
+        "output_tokens": 120,
+        "total_tokens": 867
+      },
+      "final_response": "I'm sorry, I hit an internal problem while handling your VPN request. I'm escalating the details to the IT team.\n\nI couldn't verify this answer automatically, so I'm escalating the remaining details to the IT team."
+    }
+  ]
+}

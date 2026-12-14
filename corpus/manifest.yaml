@@ -1,0 +1,88 @@
+version: m4-corpus-v1
+defaults:
+  tenant_id: demo
+  acl_tags: [employee]
+  owner: IT Support
+  language: en
+documents:
+  - id: doc-vpn-user-guide
+    title: VPN Client 6.8 or higher for Windows User Guide
+    source: vpn_user_guide.pdf
+    type: pdf
+    version: "2020.10"
+    owner: IT Support
+    acl_tags: [employee]
+    tags: [setup, troubleshooting, windows, certificate]
+    synthetic: false
+  - id: doc-vpn-windows
+    title: VPN Client Setup — Windows
+    source: corpus/runbooks/vpn-windows-setup.md
+    type: markdown
+    version: "1.0"
+    owner: IT Support
+    acl_tags: [employee]
+    tags: [setup, windows, mfa, split-tunnel]
+    synthetic: true
+  - id: doc-vpn-macos
+    title: VPN Client Setup — macOS
+    source: corpus/runbooks/vpn-macos-setup.md
+    type: markdown
+    version: "1.0"
+    owner: IT Support
+    acl_tags: [employee]
+    tags: [setup, macos, keychain]
+    synthetic: true
+  - id: doc-vpn-linux
+    title: VPN Client Setup — Linux
+    source: corpus/runbooks/vpn-linux-setup.md
+    type: markdown
+    version: "1.0"
+    owner: IT Support
+    acl_tags: [employee]
+    tags: [setup, linux, certificates]
+    synthetic: true
+  - id: doc-vpn-faq
+    title: VPN Frequently Asked Questions
+    source: corpus/faq/vpn-faq.md
+    type: markdown
+    version: "1.0"
+    owner: IT Support
+    acl_tags: [employee]
+    tags: [faq, troubleshooting, reconnect, dns]
+    synthetic: true
+  - id: doc-vpn-faq-html
+    title: VPN Quick Reference (HTML)
+    source: corpus/faq/vpn-faq.html
+    type: html
+    version: "1.0"
+    owner: IT Support
+    acl_tags: [employee]
+    tags: [faq, quick-reference, troubleshooting]
+    synthetic: true
+  - id: doc-vpn-access-policy
+    title: VPN Access and Retention Policy
+    source: corpus/policies/vpn-access-policy.md
+    type: markdown
+    version: "1.0"
+    owner: IT Security
+    acl_tags: [employee]
+    tags: [policy, access, approval, retention]
+    synthetic: true
+  - id: doc-vpn-resolution-notes
+    title: Synthetic VPN Resolution Notes
+    source: corpus/tickets/resolution-notes.md
+    type: markdown
+    version: "1.0"
+    owner: IT Support
+    acl_tags: [employee]
+    tags: [tickets, troubleshooting, escalation]
+    synthetic: true
+  - id: doc-vpn-admin-runbook
+    title: Restricted VPN Gateway Administration Runbook
+    source: corpus/restricted/vpn-admin-runbook.md
+    type: markdown
+    version: "1.0"
+    owner: IT Security
+    acl_tags: [admin]
+    tags: [admin, restricted, gateway, certificate]
+    synthetic: true

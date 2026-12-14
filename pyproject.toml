@@ -1,5 +1,50 @@
 [project]
 name = "langgraph-demo"
-version = "0.1.0"
-requires-python = ">=3.9"
-dependencies = []
+version = "0.2.0"
+description = "Autonomous planner/executor/evaluator VPN support agent built on LangGraph"
+requires-python = ">=3.10"
+dependencies = [
+    "langgraph==1.2.9",
+    "langchain==1.3.14",
+    "langchain-openai==1.4.1",
+    "langchain-community==0.4.2",
+    "langchain-text-splitters==1.1.2",
+    "pypdf==5.9.0",
+    "faiss-cpu==1.14.3",
+    "python-dotenv==1.2.2",
+    "langchain-google-genai==4.4.2",
+    "langsmith==0.14.11",
+    "fastapi==0.165.1",
+    "uvicorn==0.55.0",
+    "psycopg[binary,pool]==3.3.10",
+    "pgvector==0.5.1",
+    "beautifulsoup4==4.15.0",
+    "PyYAML==6.0.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "httpx>=0.27",
+]
+
+# requirements.txt is kept as the canonical pinned install list for the demo.
+# Keep the dependency versions above in sync with requirements.txt.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "integration: live Gemini/FAISS checks; only run with RUN_LIVE_TESTS=1",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+# E402: demo scripts intentionally call load_dotenv() before importing clients.
+# E501: prompts and long business-rule strings are more readable unwrapped.
+ignore = ["E402", "E501"]

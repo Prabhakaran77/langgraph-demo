@@ -1,0 +1,222 @@
+"""Opt-in pgvector integration tests.
+
+Set ``TEST_DATABASE_URL`` to a disposable PostgreSQL database with the vector
+extension available (for example the Docker Compose service). The test creates
+an isolated schema and drops it afterwards. No provider calls are made.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from typing import Iterator
+
+import psycopg
+import pytest
+from psycopg import sql
+
+from support_agent.rag.access import RetrievalAccess
+from support_agent.rag.embeddings import FakeEmbeddingProvider
+from support_agent.rag.models import (
+    Chunk,
+    DocumentSpec,
+    LoadedDocument,
+    TextBlock,
+)
+from support_agent.rag.store import PgVectorStore, StoreError
+
+DATABASE_URL = os.getenv("TEST_DATABASE_URL", "")
+pytestmark = pytest.mark.skipif(
+    not DATABASE_URL, reason="TEST_DATABASE_URL is not configured"
+)
+DIMENSION = 8
+MODEL = "fake-hash-v1"
+STRATEGY = "recursive"
+
+EMPLOYEE_ACCESS = RetrievalAccess(
+    tenant_id="demo",
+    principal_id="test:employee",
+    acl_tags=("employee",),
+)
+ADMIN_ACCESS = RetrievalAccess(
+    tenant_id="demo",
+    principal_id="test:admin",
+    acl_tags=("admin",),
+)
+BOTH_ACCESS = RetrievalAccess(
+    tenant_id="demo",
+    principal_id="test:both",
+    acl_tags=("employee", "admin"),
+)
+
+
+@pytest.fixture()
+def store() -> Iterator[PgVectorStore]:
+    schema = f"nexus_test_{uuid.uuid4().hex[:10]}"
+    try:
+        conn = psycopg.connect(DATABASE_URL, connect_timeout=5)
+    except Exception as exc:
+        pytest.skip(f"test database unavailable: {type(exc).__name__}")
+    conn.close()
+
+    configured = PgVectorStore(DATABASE_URL, schema=schema, dimension=DIMENSION)
+    try:
+        yield configured
+    finally:
+        cleanup = psycopg.connect(DATABASE_URL, connect_timeout=5)
+        with cleanup.cursor() as cursor:
+            cursor.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
+                    sql.Identifier(schema)
+                )
+            )
+        cleanup.commit()
+        cleanup.close()
+
+
+def _document(
+    document_id: str,
+    *,
+    content: str,
+    acl_tags: tuple[str, ...],
+) -> tuple[LoadedDocument, list[Chunk]]:
+    spec = DocumentSpec(
+        id=document_id,
+        title=f"Title for {document_id}",
+        source=f"corpus/{document_id}.md",
+        source_type="markdown",
+        version="1.0",
+        acl_tags=acl_tags,
+        checksum=f"checksum-{document_id}",
+    )
+    loaded = LoadedDocument(
+        spec=spec,
+        blocks=(TextBlock(text=content, section="Overview"),),
+        checksum=spec.checksum,
+    )
+    chunks = [
+        Chunk(
+            chunk_id=f"chk_{document_id}",
+            document_id=document_id,
+            version="1.0",
+            title=spec.title,
+            ordinal=1,
+            content=content,
+            page=None,
+            section="Overview",
+            token_estimate=max(1, len(content) // 4),
+            strategy=STRATEGY,
+            metadata={"acl_tags": list(acl_tags)},
+        )
+    ]
+    return loaded, chunks
+
+
+def test_migration_is_idempotent_and_health_reports_counts(store: PgVectorStore) -> None:
+    assert store.migrate() == ["001_initial"]
+    assert store.migrate() == []
+
+    status = store.status()
+    assert status["initialized"] is True
+    assert status["up_to_date"] is True
+    assert status["pgvector_version"]
+
+    health = store.health()
+    assert health["ok"] is True
+    assert health["documents"] == 0
+    assert health["chunks"] == 0
+
+
+def test_ingestion_search_and_acl_filtering_round_trip(store: PgVectorStore) -> None:
+    store.migrate()
+    provider = FakeEmbeddingProvider(dimensions=DIMENSION, model=MODEL)
+
+    employee, employee_chunks = _document(
+        "doc-vpn-windows",
+        content="Install the VPN client and approve the MFA prompt.",
+        acl_tags=("employee",),
+    )
+    admin, admin_chunks = _document(
+        "doc-vpn-admin-runbook",
+        content="Rotate the gateway certificate during a change window.",
+        acl_tags=("admin",),
+    )
+
+    for loaded, chunks in ((employee, employee_chunks), (admin, admin_chunks)):
+        embeddings = store.cached_embeddings(
+            [chunk.content for chunk in chunks], provider
+        )
+        result = store.upsert_document(
+            loaded,
+            chunks,
+            embeddings,
+            strategy=STRATEGY,
+            model=MODEL,
+            dimension=DIMENSION,
+            corpus_version="test-v1",
+        )
+        assert result["status"] == "inserted"
+        assert result["chunks"] == 1
+
+    # Re-ingesting an unchanged document is a no-op.
+    embeddings = store.cached_embeddings(
+        [chunk.content for chunk in employee_chunks], provider
+    )
+    unchanged = store.upsert_document(
+        employee,
+        employee_chunks,
+        embeddings,
+        strategy=STRATEGY,
+        model=MODEL,
+        dimension=DIMENSION,
+    )
+    assert unchanged["status"] == "unchanged"
+
+    query = provider.embed_query("How do I install the VPN client?")
+    employee_hits = store.search(
+        query,
+        access=EMPLOYEE_ACCESS,
+        k=4,
+        strategy=STRATEGY,
+        model=MODEL,
+        dimension=DIMENSION,
+    )
+    admin_hits = store.search(
+        query,
+        access=ADMIN_ACCESS,
+        k=4,
+        strategy=STRATEGY,
+        model=MODEL,
+        dimension=DIMENSION,
+    )
+    both_hits = store.search(
+        query,
+        access=BOTH_ACCESS,
+        k=4,
+        strategy=STRATEGY,
+        model=MODEL,
+        dimension=DIMENSION,
+    )
+
+    assert [hit.document_id for hit in employee_hits] == ["doc-vpn-windows"]
+    assert [hit.document_id for hit in admin_hits] == ["doc-vpn-admin-runbook"]
+    assert {hit.document_id for hit in both_hits} == {
+        "doc-vpn-windows",
+        "doc-vpn-admin-runbook",
+    }
+    assert employee_hits[0].backend == "pgvector"
+    assert employee_hits[0].score is not None
+
+    stats = store.stats()
+    assert stats["documents"] == 2
+    assert stats["chunks"] == 2
+    assert stats["strategies"] == [
+        {"strategy": STRATEGY, "embedding_dim": DIMENSION, "versions": 2}
+    ]
+
+    with pytest.raises(StoreError, match="query dimension"):
+        store.search(
+            [0.0] * 3,
+            access=EMPLOYEE_ACCESS,
+            dimension=DIMENSION,
+        )

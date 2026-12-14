@@ -1,0 +1,343 @@
+"""Offline tests for manifest validation, loaders, chunking, and embeddings."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ingest_corpus import main as ingest_main
+from support_agent.rag.chunking import ChunkingError, chunk_document
+from support_agent.rag.embeddings import (
+    BudgetedEmbeddingProvider,
+    EmbeddingBudgetExceeded,
+    FakeEmbeddingProvider,
+    LiveProviderBlocked,
+    build_embedding_provider,
+)
+from support_agent.rag.ingest import ingest_manifest
+from support_agent.rag.loaders import load_document
+from support_agent.rag.manifest import ManifestError, load_manifest
+from support_agent.rag.models import DocumentSpec
+from support_agent.rag.settings import ConfigurationError, RagSettings
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST_PATH = ROOT / "corpus" / "manifest.yaml"
+GOLD_PATH = ROOT / "experiments" / "rag" / "gold_set_v1.json"
+
+
+def test_manifest_covers_the_approved_m4_corpus() -> None:
+    manifest = load_manifest(MANIFEST_PATH)
+
+    assert manifest.version == "m4-corpus-v1"
+    assert len(manifest.documents) == 9
+    by_type = {}
+    for document in manifest.documents:
+        by_type.setdefault(document.source_type, []).append(document)
+
+    assert len(by_type["pdf"]) == 1
+    assert len(by_type["markdown"]) == 7
+    assert len(by_type["html"]) == 1
+    assert sum(1 for document in manifest.documents if document.synthetic) == 8
+    restricted = manifest.document("doc-vpn-admin-runbook")
+    assert restricted is not None
+    assert restricted.acl_tags == ("admin",)
+    pdf = manifest.document("doc-vpn-user-guide")
+    assert pdf is not None
+    assert pdf.synthetic is False
+    assert pdf.source_type == "pdf"
+
+
+def _write_manifest(root: Path, documents: str) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "doc.md").write_text("# Doc\n\nHello.", encoding="utf-8")
+    path = root / "corpus" / "manifest.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "version: test\ndocuments:\n" + documents,
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_manifest_rejects_path_traversal(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Outside", encoding="utf-8")
+    root = tmp_path / "root"
+    path = _write_manifest(
+        root,
+        "  - id: doc-escape\n"
+        "    title: Escape\n"
+        "    source: ../outside.md\n"
+        "    type: markdown\n"
+        "    version: '1.0'\n",
+    )
+
+    with pytest.raises(ManifestError, match="escapes"):
+        load_manifest(path, base_dir=root)
+
+
+def test_manifest_rejects_duplicate_ids_and_type_mismatch(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    duplicate = _write_manifest(
+        root,
+        "  - id: doc-one\n"
+        "    title: One\n"
+        "    source: doc.md\n"
+        "    type: markdown\n"
+        "    version: '1.0'\n"
+        "  - id: doc-one\n"
+        "    title: Two\n"
+        "    source: doc.md\n"
+        "    type: markdown\n"
+        "    version: '1.0'\n",
+    )
+    with pytest.raises(ManifestError, match="duplicate document id"):
+        load_manifest(duplicate, base_dir=root)
+
+    mismatch = _write_manifest(
+        root,
+        "  - id: doc-mismatch\n"
+        "    title: Mismatch\n"
+        "    source: doc.md\n"
+        "    type: html\n"
+        "    version: '1.0'\n",
+    )
+    with pytest.raises(ManifestError, match="does not match extension"):
+        load_manifest(mismatch, base_dir=root)
+
+
+def test_markdown_loader_preserves_heading_path() -> None:
+    manifest = load_manifest(MANIFEST_PATH)
+    spec = manifest.document("doc-vpn-windows")
+    assert spec is not None
+
+    loaded = load_document(spec)
+    sections = {block.section for block in loaded.blocks}
+
+    assert loaded.checksum == spec.checksum
+    assert "VPN Client Setup — Windows > Installing the client" in sections
+    assert any("run it as an administrator" in b.text for b in loaded.blocks)
+
+
+def test_html_loader_drops_navigation_and_scripts() -> None:
+    manifest = load_manifest(MANIFEST_PATH)
+    spec = manifest.document("doc-vpn-faq-html")
+    assert spec is not None
+
+    loaded = load_document(spec)
+    text = "\n".join(block.text for block in loaded.blocks)
+
+    assert "Service Status" not in text
+    assert "window.analytics" not in text
+    assert "Error 691" in text
+    assert any(
+        block.section.endswith("Common errors") for block in loaded.blocks
+    )
+
+
+def test_pdf_loader_preserves_page_and_section_metadata() -> None:
+    manifest = load_manifest(MANIFEST_PATH)
+    spec = manifest.document("doc-vpn-user-guide")
+    assert spec is not None
+
+    loaded = load_document(spec)
+
+    assert len(loaded.blocks) >= 20
+    assert loaded.blocks[0].page == 1
+    assert all(block.page for block in loaded.blocks)
+    assert any("Forcepoint VPN Client" in block.text for block in loaded.blocks)
+
+
+def test_chunking_is_deterministic_and_preserves_provenance() -> None:
+    manifest = load_manifest(MANIFEST_PATH)
+    spec = manifest.document("doc-vpn-windows")
+    assert spec is not None
+    loaded = load_document(spec)
+
+    first = chunk_document(loaded, strategy="recursive", chunk_size=400, chunk_overlap=40)
+    second = chunk_document(
+        loaded, strategy="recursive", chunk_size=400, chunk_overlap=40
+    )
+
+    assert first
+    assert [chunk.chunk_id for chunk in first] == [
+        chunk.chunk_id for chunk in second
+    ]
+    assert len({chunk.chunk_id for chunk in first}) == len(first)
+    chunk = first[0]
+    assert chunk.document_id == "doc-vpn-windows"
+    assert chunk.version == "1.0"
+    assert chunk.section
+    assert chunk.token_estimate > 0
+    assert chunk.metadata["source_type"] == "markdown"
+
+
+def test_semantic_chunking_fails_closed() -> None:
+    manifest = load_manifest(MANIFEST_PATH)
+    spec = manifest.document("doc-vpn-faq")
+    assert spec is not None
+    loaded = load_document(spec)
+
+    with pytest.raises(ChunkingError, match="not implemented"):
+        chunk_document(loaded, strategy="semantic")
+
+
+def test_fake_embeddings_are_deterministic_and_unit_length() -> None:
+    provider = FakeEmbeddingProvider(dimensions=1536)
+
+    first = provider.embed_documents(["reset the VPN password"])
+    second = provider.embed_query("reset the VPN password")
+
+    assert len(first[0]) == 1536
+    assert first[0] == second
+    norm = sum(value * value for value in first[0]) ** 0.5
+    assert abs(norm - 1.0) < 1e-9
+    assert first[0] != provider.embed_query("cafeteria menu")
+
+
+def test_gemini_embeddings_are_blocked_without_live_permission(
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    settings = RagSettings(
+        embedding_provider="gemini",
+        embedding_dim=1536,
+        allow_live_calls=False,
+    )
+
+    with pytest.raises(LiveProviderBlocked, match="ALLOW_LIVE_PROVIDER_CALLS"):
+        build_embedding_provider(settings)
+
+
+def test_embedding_budget_fails_closed() -> None:
+    provider = BudgetedEmbeddingProvider(
+        FakeEmbeddingProvider(dimensions=16), max_tokens=2
+    )
+
+    with pytest.raises(EmbeddingBudgetExceeded, match="cap exceeded"):
+        provider.embed_documents(["a sentence with many words in it"])
+
+
+def test_settings_validate_backend_dimension_and_database_requirement() -> None:
+    with pytest.raises(ConfigurationError, match="RETRIEVAL_BACKEND"):
+        RagSettings(retrieval_backend="oracle").validate()
+    with pytest.raises(ConfigurationError, match="EMBEDDING_DIM"):
+        RagSettings(embedding_dim=3072).validate()
+    with pytest.raises(ConfigurationError, match="DATABASE_URL"):
+        RagSettings(retrieval_backend="pgvector").validate()
+
+    settings = RagSettings.from_env(
+        {
+            "RETRIEVAL_BACKEND": "faiss",
+            "EMBEDDING_PROVIDER": "fake",
+            "EMBEDDING_DIM": "768",
+            "RETRIEVAL_K": "3",
+        }
+    )
+    assert settings.embedding_dim == 768
+    assert settings.k == 3
+
+
+def test_dry_run_ingests_every_document_without_a_database(tmp_path: Path) -> None:
+    report = ingest_manifest(
+        MANIFEST_PATH,
+        store=None,
+        embedder=None,
+        strategy="recursive",
+        dry_run=True,
+        report_dir=tmp_path,
+    )
+
+    assert report["status"] == "dry_run"
+    assert report["document_count"] == 9
+    assert report["ingested_documents"] == 9
+    assert report["chunk_count"] > 0
+    assert report["errors"] == []
+    assert (tmp_path / f"{report['run_id']}.json").exists()
+
+
+def test_cli_dry_run_ignores_pgvector_settings_without_database(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("RETRIEVAL_BACKEND", "pgvector")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "gemini")
+
+    code = ingest_main(
+        [
+            "--dry-run",
+            "--manifest",
+            str(MANIFEST_PATH),
+            "--report-dir",
+            str(tmp_path),
+        ]
+    )
+
+    assert code == 0
+    import json
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "dry_run"
+    assert report["document_count"] == 9
+
+
+def test_gold_set_has_thirty_valid_provisional_cases() -> None:
+    from experiments.rag.gold import load_gold_set, validate_gold_set
+
+    manifest = load_manifest(MANIFEST_PATH)
+    payload = load_gold_set(GOLD_PATH)
+
+    assert validate_gold_set(payload, manifest) == []
+    assert payload["labels_reviewed"] is False
+    assert payload["status"] == "provisional"
+    assert len({case["id"] for case in payload["cases"]}) == 30
+    assert any(case["expected"] == [] for case in payload["cases"])
+    assert any("forbidden_document_ids" in case for case in payload["cases"])
+
+
+def test_gold_validation_catches_unknown_documents_and_duplicate_ids() -> None:
+    from experiments.rag.gold import load_gold_set, validate_gold_set
+
+    manifest = load_manifest(MANIFEST_PATH)
+    payload = load_gold_set(GOLD_PATH)
+    payload = {
+        **payload,
+        "cases": [
+            {
+                "id": "q-001",
+                "question": "Duplicate?",
+                "expected": [{"document_id": "doc-missing", "section": "X"}],
+                "tags": ["negative"],
+            },
+            {
+                "id": "q-001",
+                "question": "Duplicate?",
+                "expected": [],
+                "tags": "not-a-list",
+            },
+        ],
+    }
+
+    errors = validate_gold_set(payload, manifest)
+    joined = "\n".join(errors)
+
+    assert "duplicate case id" in joined
+    assert "not in the manifest" in joined
+    assert "tags must be a list" in joined
+    assert "expected 30 cases" in joined
+
+
+def test_document_spec_requires_a_resolved_source_path(tmp_path: Path) -> None:
+    spec = DocumentSpec(
+        id="doc-no-path",
+        title="No path",
+        source="missing.md",
+        source_type="markdown",
+        version="1.0",
+    )
+
+    from support_agent.rag.loaders import LoaderError
+
+    with pytest.raises(LoaderError, match="no resolved path"):
+        load_document(spec)

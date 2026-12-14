@@ -1,0 +1,107 @@
+groups:
+  - name: nexus-api
+    rules:
+      - alert: NexusHighHttpErrorRate
+        expr: |
+          (
+            sum(rate(nexus_http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(nexus_http_requests_total[5m])), 0.001)
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "NEXUS API 5xx rate is above 5%"
+          description: "More than 5% of API responses have failed for 10 minutes."
+
+      - alert: NexusHttpLatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(nexus_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 2.5
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "NEXUS API p95 latency is above 2.5s"
+          description: "p95 HTTP latency has exceeded the 2.5s objective for 10 minutes."
+
+      - alert: NexusJobFailures
+        expr: |
+          sum(increase(nexus_job_events_total{event="run",status="failed"}[15m])) > 0
+        for: 1m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A background job failed"
+          description: "At least one ingestion/evaluation job failed in the last 15 minutes. Check /api/platform/jobs and the audit log."
+
+      - alert: NexusJobRecovery
+        expr: |
+          sum(increase(nexus_job_events_total{event="recover"}[15m])) > 0
+        for: 1m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A stale job worker was recovered"
+          description: "A running job lost its heartbeat and was marked interrupted. Verify side effects before retrying."
+
+      - alert: NexusJobWorkerDown
+        expr: nexus_jobs_worker_running == 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The in-process job worker is not running"
+          description: "Queued jobs will not progress unless a dedicated worker is running. Confirm NEXUS_JOBS_WORKER and process health."
+
+      - alert: NexusToolFailures
+        expr: |
+          sum(increase(nexus_tool_calls_total{outcome=~"error|denied|blocked|approval_denied"}[10m])) > 3
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Elevated tool failures or denials"
+          description: "Tool calls are failing or being denied at an unusual rate. Check ACL/approval configuration and audit events."
+
+      - alert: NexusAuthFailures
+        expr: |
+          sum(increase(nexus_auth_events_total{outcome="failed"}[10m])) > 5
+        for: 5m
+        labels:
+          severity: security
+        annotations:
+          summary: "Elevated authentication failures"
+          description: "More than five authentication failures in ten minutes. Confirm the identity provider and investigate possible abuse."
+
+      - alert: NexusMcpFailures
+        expr: |
+          sum(increase(nexus_mcp_calls_total{outcome=~"error|remote_error"}[10m])) > 3
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "External MCP calls are failing"
+          description: "The MCP circuit breaker may be open. Check server availability, host allowlist, and credentials."
+
+      - alert: NexusProviderFailures
+        expr: |
+          sum(increase(nexus_provider_requests_total{outcome="error"}[10m])) > 3
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "LLM provider requests are failing"
+          description: "Provider errors exceeded the threshold. Check credentials, quotas, and the routing/circuit status."
+
+      - alert: NexusErrorRate
+        expr: sum(increase(nexus_errors_total[10m])) > 5
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Application errors recorded"
+          description: "Sanitized component errors are elevated. Inspect logs and traces."

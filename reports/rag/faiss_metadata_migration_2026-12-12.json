@@ -1,0 +1,431 @@
+{
+  "backup": {
+    "hashes": {
+      "docstore_sha256": "a67e4425846c0d5af40ad9fd79111e0816f3893e737fab3b0464440f684c7766",
+      "index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573"
+    },
+    "path": "/Users/pvks/PycharmProjects/langgraph-demo/faiss_index.backup-20261212T075806Z",
+    "record": "/Users/pvks/PycharmProjects/langgraph-demo/faiss_index.backup-20261212T075806Z.json"
+  },
+  "candidate": {
+    "dimension": 3072,
+    "documents": 59,
+    "hashes": {
+      "docstore_sha256": "067619bee6fb23e708cc50f0a216e04aea76dd8b52cf1554e557cdf2f8e2797e",
+      "index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573"
+    },
+    "path": "/Users/pvks/PycharmProjects/langgraph-demo/faiss_index.candidate-20261212T075806Z"
+  },
+  "caveats": [
+    "This migration proves metadata and retrieval plumbing, not retrieval quality.",
+    "The legacy index does not record its embedding model; only dimension 3072 is verified.",
+    "The section label remains the legacy default 'Knowledge base'; it is not a parsed heading.",
+    "The vector index file is copied byte-for-byte; no embeddings or provider calls are made."
+  ],
+  "cutover": {
+    "applied": true,
+    "backup_dir": "/Users/pvks/PycharmProjects/langgraph-demo/faiss_index.backup-20261212T075806Z",
+    "backup_hashes": {
+      "docstore_sha256": "a67e4425846c0d5af40ad9fd79111e0816f3893e737fab3b0464440f684c7766",
+      "index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573"
+    },
+    "backup_record": "/Users/pvks/PycharmProjects/langgraph-demo/faiss_index.backup-20261212T075806Z.json",
+    "journal": "/Users/pvks/PycharmProjects/langgraph-demo/faiss_index.migration-20261212T075806Z.json",
+    "post_cutover_validation": {
+      "adapter_contract": {
+        "ok": true,
+        "sample": {
+          "chunk_id": "chk_legacy_fc4722aed92dfed1",
+          "document_id": "doc-vpn-user-guide",
+          "page": 1,
+          "score": 0.6667,
+          "section": "Knowledge base",
+          "snippet": "VPN Client 6.8 or higher for Windows User Guide Revision B",
+          "title": "VPN Client 6.8 or higher for Windows User Guide",
+          "version": "2020.10"
+        }
+      },
+      "candidate": {
+        "dimension": 3072,
+        "documents": 59,
+        "hashes": {
+          "docstore_sha256": "067619bee6fb23e708cc50f0a216e04aea76dd8b52cf1554e557cdf2f8e2797e",
+          "index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573"
+        },
+        "path": "/Users/pvks/PycharmProjects/langgraph-demo/faiss_index"
+      },
+      "chunk_id_parity": {
+        "documents": 59,
+        "matches": true,
+        "sample": "chk_legacy_fc4722aed92dfed1"
+      },
+      "content_parity": {
+        "docstore_ids_equal": true,
+        "documents": 59,
+        "page_content_equal": true
+      },
+      "metadata": {
+        "acl_tags": [
+          "employee"
+        ],
+        "acl_tags_source": "manifest.documents[doc-vpn-user-guide].acl_tags",
+        "coverage": 1.0,
+        "documents": 59,
+        "embedding_dim": 3072,
+        "embedding_model": null,
+        "embedding_model_verified": false,
+        "required_fields": [
+          "metadata_schema_version",
+          "tenant_id",
+          "acl_tags",
+          "document_id",
+          "document_version_id",
+          "version",
+          "chunk_id",
+          "title",
+          "source",
+          "source_type",
+          "source_checksum",
+          "page",
+          "page_label",
+          "total_pages",
+          "section",
+          "section_source",
+          "embedding_dim",
+          "embedding_model_verified",
+          "corpus_version",
+          "synthetic",
+          "owner",
+          "language",
+          "tags",
+          "legacy_index",
+          "metadata_provenance"
+        ],
+        "sample": {
+          "acl_tags": [
+            "employee"
+          ],
+          "chunk_id": "chk_legacy_fc4722aed92dfed1",
+          "document_id": "doc-vpn-user-guide",
+          "document_version_id": "doc-vpn-user-guide@2020.10",
+          "embedding_dim": 3072,
+          "embedding_model_verified": false,
+          "legacy_index": true,
+          "page": 0,
+          "page_label": "1",
+          "section": "Knowledge base",
+          "section_source": "legacy_default",
+          "source": "vpn_user_guide.pdf",
+          "source_checksum": "6beaa6f341247c8a38c17fd68cb96137b522a5f47e4915a8a4d448c9a9f2d38f",
+          "synthetic": false,
+          "tenant_id": "demo",
+          "title": "VPN Client 6.8 or higher for Windows User Guide",
+          "version": "2020.10"
+        },
+        "section": "Knowledge base",
+        "section_source": "legacy_default",
+        "tenant_id": "demo",
+        "tenant_id_source": "manifest.defaults.tenant_id",
+        "unique_chunk_ids": 59
+      },
+      "ok": true,
+      "retrieval_parity": {
+        "all_match": true,
+        "comparisons": 236,
+        "k_values": [
+          1,
+          3,
+          5,
+          10
+        ],
+        "max_score_delta": 0.0,
+        "mismatches": 0,
+        "probe_count": 59
+      },
+      "vector_values": {
+        "dimension": 3072,
+        "max_abs_delta": 0.0,
+        "vectors": 59,
+        "vectors_equal": true
+      }
+    },
+    "state": "complete"
+  },
+  "dry_run": false,
+  "embedding_calls": 0,
+  "generated_at": "2026-12-12T07:58:06.775902+00:00",
+  "kind": "legacy_faiss_metadata_migration",
+  "live_provider_calls": false,
+  "manifest": {
+    "document_id": "doc-vpn-user-guide",
+    "path": "/Users/pvks/PycharmProjects/langgraph-demo/corpus/manifest.yaml",
+    "source": "vpn_user_guide.pdf",
+    "source_type": "pdf",
+    "synthetic": false,
+    "version": "m4-corpus-v1"
+  },
+  "metadata": {
+    "acl_tags": [
+      "employee"
+    ],
+    "acl_tags_source": "manifest.documents[doc-vpn-user-guide].acl_tags",
+    "classes": {
+      "derived": [
+        "document_version_id",
+        "chunk_id"
+      ],
+      "inferred_not_verified": [
+        "embedding_model"
+      ],
+      "legacy_default": [
+        "section"
+      ],
+      "migration_constants": [
+        "metadata_schema_version",
+        "section_source",
+        "embedding_model_verified",
+        "legacy_index",
+        "metadata_provenance"
+      ],
+      "verified_from_legacy_index": [
+        "page",
+        "page_label",
+        "total_pages",
+        "embedding_dim"
+      ],
+      "verified_from_manifest": [
+        "document_id",
+        "tenant_id",
+        "acl_tags",
+        "title",
+        "version",
+        "source",
+        "source_type",
+        "synthetic",
+        "source_checksum",
+        "corpus_version",
+        "owner",
+        "language",
+        "tags"
+      ]
+    },
+    "coverage": 1.0,
+    "documents": 59,
+    "embedding_dim": 3072,
+    "embedding_model": null,
+    "embedding_model_verified": false,
+    "provenance": {
+      "acl_tags": "manifest.documents[doc-vpn-user-guide].acl_tags",
+      "chunk_id": "derived:sha256(document_id|page_label|content)",
+      "corpus_version": "manifest.version",
+      "document_id": "manifest.documents[doc-vpn-user-guide].id",
+      "document_version_id": "derived:document_id@version",
+      "embedding_dim": "legacy_index.index.d",
+      "embedding_model": "not recorded in legacy index",
+      "embedding_model_verified": "migration_constant:false",
+      "language": "manifest.defaults.language",
+      "legacy_index": "migration_constant",
+      "metadata_provenance": "migration_constant:field_sources",
+      "metadata_schema_version": "migration_constant",
+      "owner": "manifest.documents[doc-vpn-user-guide].owner",
+      "page": "legacy_index.document.metadata.page",
+      "page_label": "legacy_index.document.metadata.page_label",
+      "section": "legacy_default",
+      "section_source": "migration_constant:legacy_default",
+      "source": "manifest.documents[doc-vpn-user-guide].source",
+      "source_checksum": "manifest_loader:sha256(source_file)",
+      "source_type": "manifest.documents[doc-vpn-user-guide].type",
+      "synthetic": "manifest.documents[doc-vpn-user-guide].synthetic",
+      "tags": "manifest.documents[doc-vpn-user-guide].tags",
+      "tenant_id": "manifest.defaults.tenant_id",
+      "title": "manifest.documents[doc-vpn-user-guide].title",
+      "total_pages": "legacy_index.document.metadata.total_pages",
+      "version": "manifest.documents[doc-vpn-user-guide].version"
+    },
+    "required_fields": [
+      "metadata_schema_version",
+      "tenant_id",
+      "acl_tags",
+      "document_id",
+      "document_version_id",
+      "version",
+      "chunk_id",
+      "title",
+      "source",
+      "source_type",
+      "source_checksum",
+      "page",
+      "page_label",
+      "total_pages",
+      "section",
+      "section_source",
+      "embedding_dim",
+      "embedding_model_verified",
+      "corpus_version",
+      "synthetic",
+      "owner",
+      "language",
+      "tags",
+      "legacy_index",
+      "metadata_provenance"
+    ],
+    "sample": {
+      "acl_tags": [
+        "employee"
+      ],
+      "chunk_id": "chk_legacy_fc4722aed92dfed1",
+      "document_id": "doc-vpn-user-guide",
+      "document_version_id": "doc-vpn-user-guide@2020.10",
+      "embedding_dim": 3072,
+      "embedding_model_verified": false,
+      "legacy_index": true,
+      "page": 0,
+      "page_label": "1",
+      "section": "Knowledge base",
+      "section_source": "legacy_default",
+      "source": "vpn_user_guide.pdf",
+      "source_checksum": "6beaa6f341247c8a38c17fd68cb96137b522a5f47e4915a8a4d448c9a9f2d38f",
+      "synthetic": false,
+      "tenant_id": "demo",
+      "title": "VPN Client 6.8 or higher for Windows User Guide",
+      "version": "2020.10"
+    },
+    "section": "Knowledge base",
+    "section_source": "legacy_default",
+    "tenant_id": "demo",
+    "tenant_id_source": "manifest.defaults.tenant_id",
+    "unique_chunk_ids": 59
+  },
+  "not_quality_evidence": true,
+  "rollback_command": "python migrate_faiss_index.py --rollback /Users/pvks/PycharmProjects/langgraph-demo/faiss_index.backup-20261212T075806Z --journal /Users/pvks/PycharmProjects/langgraph-demo/faiss_index.migration-20261212T075806Z.json",
+  "source": {
+    "dimension": 3072,
+    "documents": 59,
+    "hashes": {
+      "docstore_sha256": "a67e4425846c0d5af40ad9fd79111e0816f3893e737fab3b0464440f684c7766",
+      "index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573"
+    },
+    "page_count": 28,
+    "path": "/Users/pvks/PycharmProjects/langgraph-demo/faiss_index",
+    "source": "vpn_user_guide.pdf"
+  },
+  "validation": {
+    "adapter_contract": {
+      "ok": true,
+      "sample": {
+        "chunk_id": "chk_legacy_fc4722aed92dfed1",
+        "document_id": "doc-vpn-user-guide",
+        "page": 1,
+        "score": 0.6667,
+        "section": "Knowledge base",
+        "snippet": "VPN Client 6.8 or higher for Windows User Guide Revision B",
+        "title": "VPN Client 6.8 or higher for Windows User Guide",
+        "version": "2020.10"
+      }
+    },
+    "candidate": {
+      "dimension": 3072,
+      "documents": 59,
+      "hashes": {
+        "docstore_sha256": "067619bee6fb23e708cc50f0a216e04aea76dd8b52cf1554e557cdf2f8e2797e",
+        "index_sha256": "587634cf1aba951a9aae6b9756429bdd69e53957bd4a3cd5308809c999986573"
+      },
+      "path": "/Users/pvks/PycharmProjects/langgraph-demo/faiss_index.candidate-20261212T075806Z"
+    },
+    "chunk_id_parity": {
+      "documents": 59,
+      "matches": true,
+      "sample": "chk_legacy_fc4722aed92dfed1"
+    },
+    "content_parity": {
+      "docstore_ids_equal": true,
+      "documents": 59,
+      "page_content_equal": true
+    },
+    "metadata": {
+      "acl_tags": [
+        "employee"
+      ],
+      "acl_tags_source": "manifest.documents[doc-vpn-user-guide].acl_tags",
+      "coverage": 1.0,
+      "documents": 59,
+      "embedding_dim": 3072,
+      "embedding_model": null,
+      "embedding_model_verified": false,
+      "required_fields": [
+        "metadata_schema_version",
+        "tenant_id",
+        "acl_tags",
+        "document_id",
+        "document_version_id",
+        "version",
+        "chunk_id",
+        "title",
+        "source",
+        "source_type",
+        "source_checksum",
+        "page",
+        "page_label",
+        "total_pages",
+        "section",
+        "section_source",
+        "embedding_dim",
+        "embedding_model_verified",
+        "corpus_version",
+        "synthetic",
+        "owner",
+        "language",
+        "tags",
+        "legacy_index",
+        "metadata_provenance"
+      ],
+      "sample": {
+        "acl_tags": [
+          "employee"
+        ],
+        "chunk_id": "chk_legacy_fc4722aed92dfed1",
+        "document_id": "doc-vpn-user-guide",
+        "document_version_id": "doc-vpn-user-guide@2020.10",
+        "embedding_dim": 3072,
+        "embedding_model_verified": false,
+        "legacy_index": true,
+        "page": 0,
+        "page_label": "1",
+        "section": "Knowledge base",
+        "section_source": "legacy_default",
+        "source": "vpn_user_guide.pdf",
+        "source_checksum": "6beaa6f341247c8a38c17fd68cb96137b522a5f47e4915a8a4d448c9a9f2d38f",
+        "synthetic": false,
+        "tenant_id": "demo",
+        "title": "VPN Client 6.8 or higher for Windows User Guide",
+        "version": "2020.10"
+      },
+      "section": "Knowledge base",
+      "section_source": "legacy_default",
+      "tenant_id": "demo",
+      "tenant_id_source": "manifest.defaults.tenant_id",
+      "unique_chunk_ids": 59
+    },
+    "ok": true,
+    "retrieval_parity": {
+      "all_match": true,
+      "comparisons": 236,
+      "k_values": [
+        1,
+        3,
+        5,
+        10
+      ],
+      "max_score_delta": 0.0,
+      "mismatches": 0,
+      "probe_count": 59
+    },
+    "vector_values": {
+      "dimension": 3072,
+      "max_abs_delta": 0.0,
+      "vectors": 59,
+      "vectors_equal": true
+    }
+  },
+  "vector_values_modified": false
+}

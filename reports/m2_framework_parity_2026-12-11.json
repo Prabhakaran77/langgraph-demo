@@ -1,0 +1,205 @@
+{
+  "generated_at": "2026-12-11T16:42:21.569416+00:00",
+  "contract_version": "m2-v1",
+  "cases": [
+    {
+      "case_id": "disconnect-with-name",
+      "message": "My VPN keeps disconnecting. My name is Alice Johnson.",
+      "expected_next_action": "request_approval",
+      "expected_source": "vpn-guide.md#disconnects",
+      "expects_ticket_proposal": "true"
+    },
+    {
+      "case_id": "missing-name",
+      "message": "My VPN keeps disconnecting.",
+      "expected_next_action": "ask_employee_name",
+      "expected_source": "vpn-guide.md#disconnects",
+      "expects_ticket_proposal": "false"
+    },
+    {
+      "case_id": "install-windows",
+      "message": "How do I install the VPN on Windows?",
+      "expected_next_action": "answer",
+      "expected_source": "vpn-guide.md#install-windows",
+      "expects_ticket_proposal": "false"
+    }
+  ],
+  "implementations": [
+    {
+      "framework": "langgraph",
+      "label": "LangGraph",
+      "status": "passed",
+      "runtime_ms": 3.09,
+      "wall_ms": 285,
+      "loc": 120,
+      "setup_note": "Already installed as the production baseline.",
+      "cases": [
+        {
+          "case_id": "disconnect-with-name",
+          "passed": true,
+          "next_action": "request_approval",
+          "citations": [
+            "vpn-guide.md#disconnects"
+          ],
+          "events": [
+            "retrieve",
+            "route:request_approval",
+            "propose_ticket",
+            "request_approval",
+            "finalize"
+          ],
+          "failures": []
+        },
+        {
+          "case_id": "missing-name",
+          "passed": true,
+          "next_action": "ask_employee_name",
+          "citations": [
+            "vpn-guide.md#disconnects"
+          ],
+          "events": [
+            "retrieve",
+            "route:ask_employee_name",
+            "ask_employee_name",
+            "finalize"
+          ],
+          "failures": []
+        },
+        {
+          "case_id": "install-windows",
+          "passed": true,
+          "next_action": "answer",
+          "citations": [
+            "vpn-guide.md#install-windows"
+          ],
+          "events": [
+            "retrieve",
+            "route:answer",
+            "answer",
+            "finalize"
+          ],
+          "failures": []
+        }
+      ],
+      "failures": []
+    },
+    {
+      "framework": "pydantic_ai",
+      "label": "Pydantic AI",
+      "status": "passed",
+      "runtime_ms": 23.29,
+      "wall_ms": 337,
+      "loc": 112,
+      "setup_note": "Isolated venv: pydantic-ai-slim==2.80.0.",
+      "cases": [
+        {
+          "case_id": "disconnect-with-name",
+          "passed": true,
+          "next_action": "request_approval",
+          "citations": [
+            "vpn-guide.md#disconnects"
+          ],
+          "events": [
+            "retrieve",
+            "route:request_approval",
+            "propose_ticket",
+            "request_approval",
+            "finalize"
+          ],
+          "failures": []
+        },
+        {
+          "case_id": "missing-name",
+          "passed": true,
+          "next_action": "ask_employee_name",
+          "citations": [
+            "vpn-guide.md#disconnects"
+          ],
+          "events": [
+            "retrieve",
+            "route:ask_employee_name",
+            "ask_employee_name",
+            "finalize"
+          ],
+          "failures": []
+        },
+        {
+          "case_id": "install-windows",
+          "passed": true,
+          "next_action": "answer",
+          "citations": [
+            "vpn-guide.md#install-windows"
+          ],
+          "events": [
+            "retrieve",
+            "route:answer",
+            "answer",
+            "finalize"
+          ],
+          "failures": []
+        }
+      ],
+      "failures": []
+    },
+    {
+      "framework": "llama_index",
+      "label": "LlamaIndex Workflows",
+      "status": "passed",
+      "runtime_ms": 12.27,
+      "wall_ms": 610,
+      "loc": 164,
+      "setup_note": "Isolated venv: llama-index-core==0.14.26.",
+      "cases": [
+        {
+          "case_id": "disconnect-with-name",
+          "passed": true,
+          "next_action": "request_approval",
+          "citations": [
+            "vpn-guide.md#disconnects"
+          ],
+          "events": [
+            "retrieve",
+            "route:request_approval",
+            "propose_ticket",
+            "request_approval",
+            "finalize"
+          ],
+          "failures": []
+        },
+        {
+          "case_id": "missing-name",
+          "passed": true,
+          "next_action": "ask_employee_name",
+          "citations": [
+            "vpn-guide.md#disconnects"
+          ],
+          "events": [
+            "retrieve",
+            "route:ask_employee_name",
+            "ask_employee_name",
+            "finalize"
+          ],
+          "failures": []
+        },
+        {
+          "case_id": "install-windows",
+          "passed": true,
+          "next_action": "answer",
+          "citations": [
+            "vpn-guide.md#install-windows"
+          ],
+          "events": [
+            "retrieve",
+            "route:answer",
+            "answer",
+            "finalize"
+          ],
+          "failures": []
+        }
+      ],
+      "failures": []
+    }
+  ],
+  "passed": 3,
+  "runnable": 3
+}

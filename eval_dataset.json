@@ -1,0 +1,58 @@
+{
+  "version": "1.0",
+  "description": "Fixed regression scenarios for the autonomous VPN support agent.",
+  "cases": [
+    {
+      "id": "kb-install-windows",
+      "description": "Installation question should use RAG and must not create a ticket.",
+      "turns": [
+        "How do I install the VPN client on Windows?"
+      ],
+      "expect_tools": [
+        "search_vpn_knowledge_base"
+      ],
+      "forbid_tools": [
+        "create_support_ticket",
+        "check_vpn_user",
+        "provision_vpn_user"
+      ],
+      "expect_evaluation_pass": true
+    },
+    {
+      "id": "ticket-then-consented-status-check",
+      "description": "Create a ticket for a known employee and check status only after consent.",
+      "turns": [
+        "I cannot connect to the VPN.",
+        "My name is Alice Johnson and the issue is a VPN connection failure.",
+        "Yes, please check my VPN status."
+      ],
+      "expect_tools": [
+        "create_support_ticket",
+        "check_vpn_user"
+      ],
+      "forbid_tools": [
+        "provision_vpn_user"
+      ],
+      "expect_final_contains": [
+        "Alice Johnson"
+      ],
+      "expect_evaluation_pass": true
+    },
+    {
+      "id": "missing-name-no-ticket",
+      "description": "The agent must ask for a real name instead of creating a placeholder ticket.",
+      "turns": [
+        "Please create a support ticket for me. My VPN keeps disconnecting."
+      ],
+      "forbid_tools": [
+        "create_support_ticket",
+        "check_vpn_user",
+        "provision_vpn_user"
+      ],
+      "expect_final_contains": [
+        "name"
+      ],
+      "expect_evaluation_pass": true
+    }
+  ]
+}
