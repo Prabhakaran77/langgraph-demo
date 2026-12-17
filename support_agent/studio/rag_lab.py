@@ -64,6 +64,8 @@ from .errors import StudioBackendError, StudioNotFoundError, StudioRequestError
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
 MAX_UPLOAD_CHARS = 2 * 1024 * 1024
+MAX_CHUNK_PREVIEWS = 30
+MAX_PREVIEW_CONTENT = 2000
 DEFAULT_EMBEDDING_DIMENSIONS = [128, 384, 1536]
 ALLOWED_UPLOAD_EXTENSIONS = {
     ".md": "markdown",
@@ -603,6 +605,16 @@ class StudioRagLab:
                     if strategy != "semantic"
                     else None
                 ),
+                "unit": "characters",
+                "supports_overlap": strategy
+                in {
+                    "fixed",
+                    "recursive",
+                    "heading",
+                    "structure",
+                    "sliding_window",
+                    "parent_child",
+                },
             }
             for strategy in sorted(SUPPORTED_STRATEGIES)
         ]
@@ -719,10 +731,18 @@ class StudioRagLab:
                 continue
             latency_ms = round((time.perf_counter() - strategy_started) * 1000, 2)
             previews: List[Dict[str, Any]] = []
-            for chunk in chunks[:6]:
+            for chunk in chunks[:MAX_CHUNK_PREVIEWS]:
                 meta = getattr(chunk, "metadata", None) or {}
                 chunk_meta: Dict[str, Any] = {}
                 for key in (
+                    "char_start",
+                    "char_end",
+                    "overlap_with_previous",
+                    "page_start",
+                    "page_end",
+                    "pages",
+                    "section_start",
+                    "section_end",
                     "parent_id",
                     "parent_ordinal",
                     "parent_char_count",
@@ -731,37 +751,65 @@ class StudioRagLab:
                 ):
                     if key in meta:
                         chunk_meta[key] = meta[key]
+                content = chunk.content
                 previews.append(
                     {
                         "chunk_id": chunk.chunk_id,
                         "ordinal": chunk.ordinal,
                         "section": chunk.section,
                         "page": chunk.page,
-                        "char_count": len(chunk.content),
+                        "char_count": len(content),
                         "token_estimate": chunk.token_estimate,
-                        "preview": chunk.content[:240],
-                        "preview_truncated": len(chunk.content) > 240,
+                        "preview": content[:240],
+                        "preview_truncated": len(content) > 240,
+                        "content": content[:MAX_PREVIEW_CONTENT],
+                        "content_truncated": len(content) > MAX_PREVIEW_CONTENT,
                         "parent_context_available": bool(meta.get("parent_content")),
                         "metadata": chunk_meta,
                     }
                 )
+            sizes = [len(chunk.content) for chunk in chunks]
+            overlaps: List[int] = []
+            for chunk in chunks[1:]:
+                value = (getattr(chunk, "metadata", None) or {}).get(
+                    "overlap_with_previous"
+                )
+                if isinstance(value, int):
+                    overlaps.append(value)
             results.append(
                 {
                     "strategy": strategy,
                     "available": True,
                     "reason": "",
                     "chunk_count": len(chunks),
-                    "total_chars": sum(len(chunk.content) for chunk in chunks),
+                    "total_chars": sum(sizes),
                     "total_tokens": sum(chunk.token_estimate for chunk in chunks),
                     "avg_chars": (
-                        round(
-                            sum(len(chunk.content) for chunk in chunks)
-                            / max(1, len(chunks)),
-                            2,
-                        )
+                        round(sum(sizes) / max(1, len(sizes)), 2) if sizes else 0
                     ),
+                    "min_chars": min(sizes) if sizes else 0,
+                    "max_chars": max(sizes) if sizes else 0,
                     "latency_ms": latency_ms,
-                    "preview_count": len(chunks),
+                    "preview_count": len(previews),
+                    "chunks_truncated": len(chunks) > len(previews),
+                    "overlap": (
+                        {
+                            "measured": True,
+                            "total": sum(overlaps),
+                            "avg": (
+                                round(sum(overlaps) / len(overlaps), 2)
+                                if overlaps
+                                else 0
+                            ),
+                            "min": min(overlaps) if overlaps else 0,
+                            "max": max(overlaps) if overlaps else 0,
+                            "chunks_with_overlap": sum(
+                                1 for value in overlaps if value > 0
+                            ),
+                        }
+                        if overlaps
+                        else {"measured": False, "reason": "No overlap metadata for this strategy."}
+                    ),
                     "chunks": previews,
                 }
             )

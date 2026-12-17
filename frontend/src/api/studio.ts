@@ -107,6 +107,8 @@ export interface StudioChunkingStrategy {
   reason: string
   default_chunk_size: number | null
   default_chunk_overlap: number | null
+  unit?: string
+  supports_overlap?: boolean
 }
 
 export interface StudioFaissStatus {
@@ -220,8 +222,20 @@ export interface StudioChunkPreview {
   token_estimate: number
   preview: string
   preview_truncated: boolean
+  content?: string
+  content_truncated?: boolean
   parent_context_available: boolean
   metadata: Record<string, unknown>
+}
+
+export interface StudioChunkOverlap {
+  measured: boolean
+  total?: number
+  avg?: number
+  min?: number
+  max?: number
+  chunks_with_overlap?: number
+  reason?: string
 }
 
 export interface StudioChunkingStrategyResult {
@@ -232,7 +246,12 @@ export interface StudioChunkingStrategyResult {
   total_chars: number
   total_tokens: number
   avg_chars?: number
+  min_chars?: number
+  max_chars?: number
   latency_ms: number
+  preview_count?: number
+  chunks_truncated?: boolean
+  overlap?: StudioChunkOverlap
   chunks: StudioChunkPreview[]
 }
 

@@ -8,6 +8,7 @@ import {
   WORKFLOW_PADDING,
   WORKFLOW_ROW_GAP,
   asRecord,
+  chunkBoundaryGeometry,
   formatBytes,
   formatCostUsd,
   formatDateTime,
@@ -17,6 +18,8 @@ import {
   formatTokens,
   humanizeKey,
   layoutWorkflowGraph,
+  resolveChunkParameter,
+  sharedChunkDefault,
   toneForStatus,
   valueText,
 } from './studio'
@@ -220,5 +223,57 @@ describe('layoutWorkflowGraph', () => {
     expect(layout.layers).toBe(1)
     expect(layout.width).toBe(320)
     expect(layout.height).toBe(180)
+  })
+})
+
+describe('chunking playground helpers', () => {
+  it('resolves custom, default, and missing chunk parameters', () => {
+    expect(resolveChunkParameter('400', 1200)).toEqual({
+      value: 400,
+      source: 'custom',
+    })
+    expect(resolveChunkParameter('   ', 1200)).toEqual({
+      value: 1200,
+      source: 'default',
+    })
+    expect(resolveChunkParameter('', null)).toEqual({
+      value: null,
+      source: 'none',
+    })
+    expect(resolveChunkParameter('not-a-number', 1200)).toEqual({
+      value: null,
+      source: 'none',
+    })
+    // Zero is a real value, not "empty".
+    expect(resolveChunkParameter('0', 1200)).toEqual({
+      value: 0,
+      source: 'custom',
+    })
+  })
+
+  it('only shares a default when every selected strategy agrees', () => {
+    expect(sharedChunkDefault([1200, 1200, null])).toBe(1200)
+    expect(sharedChunkDefault([1200, 1600])).toBeNull()
+    expect(sharedChunkDefault([null, null])).toBeNull()
+    expect(sharedChunkDefault([])).toBeNull()
+  })
+
+  it('maps chunk ranges onto a shared boundary axis', () => {
+    expect(chunkBoundaryGeometry(0, 400, 0, 1000)).toEqual({
+      left: 0,
+      width: 40,
+      overlapWidth: 0,
+    })
+    expect(chunkBoundaryGeometry(500, 700, 40, 1000)).toEqual({
+      left: 50,
+      width: 20,
+      overlapWidth: 20,
+    })
+    // Degenerate inputs stay finite and inside the axis.
+    expect(chunkBoundaryGeometry(10, 10, 10, 0)).toEqual({
+      left: 100,
+      width: 100,
+      overlapWidth: 100,
+    })
   })
 })

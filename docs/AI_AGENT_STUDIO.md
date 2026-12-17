@@ -115,8 +115,12 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   parsed with the existing loader logic, stored process-locally under the caller's
   access fingerprint, and given caller tenant/ACL metadata. Other callers cannot list
   or retrieve them.
-- **Chunking strategies** preserve existing `fixed`, `recursive`, `heading`, and
-  `sentence` behavior. Additive strategies are:
+- **Chunking strategies** preserve existing `recursive`, `heading`, and
+  `sentence` behavior. `fixed` is now document-level: windows of the configured size
+  run across page/section boundaries (they no longer restart per block), the
+  configured overlap is honored, and every chunk records its character span,
+  overlap with the previous chunk, and page/section provenance. The final chunk is
+  the remainder and may be shorter than the configured size. Additive strategies are:
   - `structure`: one chunk per structural section/block, recursive split only when a
     block exceeds the size limit;
   - `sliding_window`: deterministic overlapping character windows with word-boundary
@@ -164,6 +168,9 @@ cd frontend && npm test && npm run lint && npm run build
 
 Dedicated tests:
 
+- `tests/test_chunking_fixed.py` — fixed-size windows, final partial chunk, zero and
+  non-zero overlap, overlap boundaries, short/empty documents, Unicode, page metadata,
+  and the real VPN PDF.
 - `tests/test_studio_rag.py` — chunk extensions, upload parsing, embedding
   comparison, authorization filtering, retrieval scoping.
 - `tests/test_studio.py` — Studio API, auth/admin boundaries, workflow/tools/LLM,

@@ -166,6 +166,60 @@ export function humanizeKey(value: string): string {
     .replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
+// ---------------------------------------------------------------------------
+// Chunking playground helpers
+// ---------------------------------------------------------------------------
+
+export interface ResolvedChunkParameter {
+  value: number | null
+  source: 'custom' | 'default' | 'none'
+}
+
+export function resolveChunkParameter(
+  raw: string,
+  fallback: number | null,
+): ResolvedChunkParameter {
+  if (raw.trim()) {
+    const parsed = Number(raw)
+    return Number.isFinite(parsed)
+      ? { value: parsed, source: 'custom' }
+      : { value: null, source: 'none' }
+  }
+  return fallback === null
+    ? { value: null, source: 'none' }
+    : { value: fallback, source: 'default' }
+}
+
+export function sharedChunkDefault(values: Array<number | null>): number | null {
+  const unique = Array.from(
+    new Set(values.filter((value): value is number => typeof value === 'number')),
+  )
+  return unique.length === 1 ? unique[0] : null
+}
+
+export interface ChunkBoundaryGeometry {
+  left: number
+  width: number
+  overlapWidth: number
+}
+
+export function chunkBoundaryGeometry(
+  start: number,
+  end: number,
+  overlap: number,
+  maxEnd: number,
+): ChunkBoundaryGeometry {
+  const axis = Math.max(1, maxEnd)
+  const safeStart = Math.max(0, Math.min(start, axis))
+  const safeEnd = Math.max(safeStart, Math.min(end, axis))
+  const span = Math.max(1, safeEnd - safeStart)
+  return {
+    left: (safeStart / axis) * 100,
+    width: (span / axis) * 100,
+    overlapWidth: Math.min(100, (Math.max(0, overlap) / span) * 100),
+  }
+}
+
 export type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'muted'
 
 const OK_STATUSES = new Set([

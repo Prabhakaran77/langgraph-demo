@@ -47,8 +47,151 @@ def _chunk_id(
     return f"chk_{digest[:16]}"
 
 
-def _fixed_split(text: str, size: int) -> List[str]:
-    return [text[start : start + size] for start in range(0, len(text), size)]
+def _fixed_split(text: str, size: int, overlap: int = 0) -> List[str]:
+    """Fixed character windows with an optional overlap between neighbours."""
+
+    if not text:
+        return []
+    size = max(1, int(size))
+    overlap = max(0, min(int(overlap), size - 1))
+    step = max(1, size - overlap)
+    return [
+        text[start : start + size]
+        for start in range(0, len(text), step)
+        if text[start : start + size]
+    ]
+
+
+def _document_spans(
+    blocks: Sequence[TextBlock],
+) -> Tuple[str, List[Tuple[int, int, TextBlock]]]:
+    """Join blocks into one text while remembering each block's char range."""
+
+    parts: List[str] = []
+    spans: List[Tuple[int, int, TextBlock]] = []
+    offset = 0
+    for block in blocks:
+        text = str(block.text or "")
+        if not text:
+            continue
+        if parts:
+            offset += 2  # the "\n\n" separator
+        start = offset
+        parts.append(text)
+        offset += len(text)
+        spans.append((start, offset, block))
+    return "\n\n".join(parts), spans
+
+
+def _block_at(
+    spans: Sequence[Tuple[int, int, TextBlock]],
+    position: int,
+    *,
+    prefer_next: bool,
+) -> TextBlock | None:
+    for start, end, block in spans:
+        if start <= position < end:
+            return block
+    if prefer_next:
+        for start, _end, block in spans:
+            if start > position:
+                return block
+    for _start, end, block in reversed(spans):
+        if end <= position:
+            return block
+    return spans[0][2] if spans else None
+
+
+def _pages_between(
+    spans: Sequence[Tuple[int, int, TextBlock]], start: int, end: int
+) -> List[int]:
+    pages: List[int] = []
+    for span_start, span_end, block in spans:
+        if span_end <= start:
+            continue
+        if span_start >= end:
+            break
+        page = block.page
+        if page is not None and page not in pages:
+            pages.append(page)
+    return pages
+
+
+def _fixed_document_chunks(
+    document: LoadedDocument, *, size: int, overlap: int
+) -> List[Chunk]:
+    """Fixed windows across the whole document rather than per page.
+
+    Page/section boundaries must not cap the window size; a chunk that crosses
+    pages keeps the page where it starts plus the full page span in metadata.
+    """
+
+    text, spans = _document_spans(document.blocks)
+    if not text:
+        return []
+    step = max(1, size - overlap)
+    chunks: List[Chunk] = []
+    previous_end = 0
+    ordinal = 0
+    for start in range(0, len(text), step):
+        window = text[start : start + size]
+        if not window:
+            break
+        left = len(window) - len(window.lstrip())
+        right = len(window.rstrip())
+        if right <= left:
+            continue  # whitespace-only window: nothing meaningful to keep
+        content = window[left:right]
+        char_start = start + left
+        char_end = start + right
+        if char_end <= previous_end:
+            # Fully contained in the previous chunk (possible with a large
+            # overlap); keeping it would only duplicate a tiny tail.
+            continue
+        start_block = _block_at(spans, char_start, prefer_next=True)
+        end_block = _block_at(spans, char_end - 1, prefer_next=False)
+        if start_block is None or end_block is None:
+            continue
+        ordinal += 1
+        chunks.append(
+            Chunk(
+                chunk_id=_chunk_id(
+                    document.spec.id,
+                    document.spec.version,
+                    "fixed",
+                    ordinal,
+                    content,
+                ),
+                document_id=document.spec.id,
+                version=document.spec.version,
+                title=document.spec.title,
+                ordinal=ordinal,
+                content=content,
+                page=start_block.page,
+                section=start_block.section,
+                token_estimate=max(1, len(content) // 4),
+                strategy="fixed",
+                metadata={
+                    "source": document.spec.source,
+                    "source_type": document.spec.source_type,
+                    "synthetic": document.spec.synthetic,
+                    "tags": list(document.spec.tags),
+                    "strategy": "fixed",
+                    "char_start": char_start,
+                    "char_end": char_end,
+                    "overlap_with_previous": max(0, previous_end - char_start),
+                    "page_start": start_block.page,
+                    "page_end": end_block.page,
+                    "pages": _pages_between(spans, char_start, char_end),
+                    "section_start": start_block.section,
+                    "section_end": end_block.section,
+                },
+            )
+        )
+        previous_end = char_end
+    if len(chunks) > 10_000:
+        raise ChunkingError("document exceeds the 10,000-chunk limit")
+    return chunks
 
 
 def _recursive_split(text: str, size: int, overlap: int) -> List[str]:
@@ -264,7 +407,7 @@ def chunk_document(
         raise ChunkingError(f"unknown chunking strategy: {strategy}")
 
     default_size, default_overlap = DEFAULT_SIZES[strategy]
-    size = int(chunk_size or default_size)
+    size = int(default_size if chunk_size is None else chunk_size)
     overlap = int(
         default_overlap if chunk_overlap is None else chunk_overlap
     )
@@ -272,6 +415,11 @@ def chunk_document(
         raise ChunkingError("chunk_size must be positive")
     if overlap < 0 or overlap >= size:
         raise ChunkingError("chunk_overlap must be >= 0 and smaller than chunk_size")
+
+    if strategy == "fixed":
+        # Fixed windows span the whole document so page/section boundaries do
+        # not cap the configured size.
+        return _fixed_document_chunks(document, size=size, overlap=overlap)
 
     blocks = list(document.blocks)
     if strategy == "heading":
@@ -281,9 +429,7 @@ def chunk_document(
     ordinal = 0
     for block in blocks:
         extra_metadata: Dict[str, Any] = {}
-        if strategy == "fixed":
-            pieces: List[str] = _fixed_split(block.text, size)
-        elif strategy == "recursive" or strategy == "heading":
+        if strategy == "recursive" or strategy == "heading":
             pieces = _recursive_split(block.text, size, overlap)
         elif strategy == "sentence":
             pieces = _sentence_split(block.text, size)

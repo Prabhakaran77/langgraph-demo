@@ -6,17 +6,15 @@ import {
   getStudioRag,
   getStudioVectorStore,
   queryStudioRetrieval,
-  runStudioChunking,
   uploadStudioDocument,
 } from '../../api/studio'
 import type {
-  StudioChunkingRun,
   StudioEmbeddingCompare,
   StudioEmbeddingRequest,
   StudioRetrievalResponse,
   StudioUploadResponse,
 } from '../../api/studio'
-import { classNames, truncate } from '../../lib/format'
+import { truncate } from '../../lib/format'
 import {
   asRecord,
   formatBytes,
@@ -37,6 +35,7 @@ import {
   UnavailableNotice,
 } from './StudioUi'
 import { useStudioResource } from './useStudioResource'
+import ChunkingPlayground from './ChunkingPlayground'
 
 const RETRIEVAL_TECHNIQUES = [
   { value: 'basic', label: 'Basic search' },
@@ -75,18 +74,6 @@ export default function RagStudioView() {
   const [uploadResult, setUploadResult] = useState<StudioUploadResponse | null>(null)
 
   const [chunkDocumentId, setChunkDocumentId] = useState('')
-  const [chunkStrategies, setChunkStrategies] = useState<string[]>([
-    'recursive',
-    'structure',
-    'sliding_window',
-    'semantic_embedding',
-    'parent_child',
-  ])
-  const [chunkSize, setChunkSize] = useState('')
-  const [chunkOverlap, setChunkOverlap] = useState('')
-  const [chunkBusy, setChunkBusy] = useState(false)
-  const [chunkError, setChunkError] = useState('')
-  const [chunkRun, setChunkRun] = useState<StudioChunkingRun | null>(null)
 
   const [embedMode, setEmbedMode] = useState<'texts' | 'document'>('texts')
   const [embedText, setEmbedText] = useState(
@@ -180,38 +167,6 @@ export default function RagStudioView() {
       )
     }
     event.target.value = ''
-  }
-
-  function toggleStrategy(strategy: string): void {
-    setChunkStrategies((current) =>
-      current.includes(strategy)
-        ? current.filter((item) => item !== strategy)
-        : [...current, strategy],
-    )
-  }
-
-  async function handleChunking(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault()
-    setChunkBusy(true)
-    setChunkError('')
-    setChunkRun(null)
-    try {
-      if (!chunkDocumentId) throw new Error('Select a document to chunk.')
-      if (!chunkStrategies.length) throw new Error('Select at least one strategy.')
-      const run = await runStudioChunking({
-        document_id: chunkDocumentId,
-        strategies: chunkStrategies,
-        chunk_size: chunkSize.trim() ? Number(chunkSize) : undefined,
-        chunk_overlap: chunkOverlap.trim() ? Number(chunkOverlap) : undefined,
-      })
-      setChunkRun(run)
-    } catch (caught) {
-      setChunkError(
-        caught instanceof Error ? caught.message : 'Chunking run failed.',
-      )
-    } finally {
-      setChunkBusy(false)
-    }
   }
 
   function toggleDimension(value: number): void {
@@ -530,163 +485,17 @@ export default function RagStudioView() {
           </div>
 
           <StudioCard
-            title="Chunking strategy comparison"
-            subtitle={`${overview.chunking.strategies.length} strategies available; semantic stays fail-closed until implemented.`}
+            title="Chunking playground"
+            subtitle="Run the real chunkers on one document and inspect sizes, overlap, page provenance, and full chunk text."
             wide
           >
-            <form className="studio__form" onSubmit={(event) => void handleChunking(event)}>
-              <div className="studio__form-row">
-                <label className="studio__field">
-                  <span>Document</span>
-                  <select
-                    value={chunkDocumentId}
-                    onChange={(event) => setChunkDocumentId(event.target.value)}
-                  >
-                    <option value="">Select a document…</option>
-                    {documentOptions.map((item) => (
-                      <option value={item.id} key={item.id}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="studio__field studio__field--narrow">
-                  <span>Chunk size (optional)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20000}
-                    value={chunkSize}
-                    onChange={(event) => setChunkSize(event.target.value)}
-                    placeholder="default"
-                  />
-                </label>
-                <label className="studio__field studio__field--narrow">
-                  <span>Overlap (optional)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={20000}
-                    value={chunkOverlap}
-                    onChange={(event) => setChunkOverlap(event.target.value)}
-                    placeholder="default"
-                  />
-                </label>
-              </div>
-              <div className="studio__checks">
-                {overview.chunking.strategies.map((strategy) => (
-                  <label
-                    className={classNames(
-                      'studio__check',
-                      !strategy.available && 'studio__check--disabled',
-                    )}
-                    key={strategy.strategy}
-                    title={strategy.reason || 'Available'}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={chunkStrategies.includes(strategy.strategy)}
-                      onChange={() => toggleStrategy(strategy.strategy)}
-                    />
-                    <span>{strategy.strategy}</span>
-                    <StudioPill tone={strategy.available ? 'ok' : 'danger'}>
-                      {strategy.available ? 'available' : 'fail-closed'}
-                    </StudioPill>
-                  </label>
-                ))}
-              </div>
-              <p className="studio__muted">
-                Fail-closed: {overview.chunking.fail_closed.join(', ') || 'none'}.
-                Each run executes the real chunker with the supplied overrides.
-              </p>
-              <div className="studio__form-actions">
-                <button type="submit" className="studio__button" disabled={chunkBusy}>
-                  {chunkBusy ? 'Running chunkers…' : 'Run chunking comparison'}
-                </button>
-              </div>
-            </form>
-            {chunkError ? <InlineError message={chunkError} /> : null}
-            {chunkRun ? (
-              <>
-                <div className="studio__stats">
-                  <StudioStat label="Strategies run" value={chunkRun.strategies.length} />
-                  <StudioStat label="Total latency" value={formatMs(chunkRun.latency_ms)} />
-                  <StudioStat label="Source" value={chunkRun.measurement.source} />
-                  <StudioStat
-                    label="Process local"
-                    value={chunkRun.measurement.process_local ? 'Yes' : 'No'}
-                  />
-                </div>
-                <div className="studio__list">
-                  {chunkRun.strategies.map((strategy) => (
-                    <div className="studio__list-item" key={strategy.strategy}>
-                      <div className="studio__row-between">
-                        <strong>{strategy.strategy}</strong>
-                        <StudioPill tone={strategy.available ? 'ok' : 'danger'}>
-                          {strategy.available ? 'Executed' : 'Fail-closed'}
-                        </StudioPill>
-                      </div>
-                      {strategy.available ? (
-                        <div className="studio__checks">
-                          <span className="studio__tag">{strategy.chunk_count} chunks</span>
-                          <span className="studio__tag">{strategy.total_chars} chars</span>
-                          <span className="studio__tag">
-                            {formatTokens(strategy.total_tokens)} tokens
-                          </span>
-                          <span className="studio__tag">{formatMs(strategy.latency_ms)}</span>
-                          {typeof strategy.avg_chars === 'number' ? (
-                            <span className="studio__tag">avg {strategy.avg_chars} chars</span>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <p className="studio__muted">{strategy.reason}</p>
-                      )}
-                      {strategy.chunks.length ? (
-                        <div className="studio__table">
-                          <div className="studio__row studio__row--head studio__row--chunks">
-                            <span>#</span>
-                            <span>Section / page</span>
-                            <span>Chars / tokens</span>
-                            <span>Preview</span>
-                          </div>
-                          {strategy.chunks.map((chunk) => (
-                            <div className="studio__row studio__row--chunks" key={chunk.chunk_id}>
-                              <span>{chunk.ordinal}</span>
-                              <div className="studio__cell-stack">
-                                <span>{chunk.section || '—'}</span>
-                                <span className="studio__muted">
-                                  {chunk.page !== null ? `page ${chunk.page}` : 'no page'}
-                                </span>
-                              </div>
-                              <div className="studio__cell-stack">
-                                <span>{chunk.char_count} chars</span>
-                                <span className="studio__muted">
-                                  {formatTokens(chunk.token_estimate)} tokens
-                                </span>
-                              </div>
-                              <div className="studio__cell-stack">
-                                <span className="studio__mono">
-                                  {truncate(chunk.preview, 150)}
-                                  {chunk.preview_truncated ? '…' : ''}
-                                </span>
-                                {chunk.parent_context_available ? (
-                                  <span className="studio__muted">parent context available</span>
-                                ) : null}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-                      {strategy.available && strategy.chunk_count > strategy.chunks.length ? (
-                        <p className="studio__muted">
-                          Showing first {strategy.chunks.length} of {strategy.chunk_count} chunks.
-                        </p>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              </>
-            ) : null}
+            <ChunkingPlayground
+              strategies={overview.chunking.strategies}
+              documentOptions={documentOptions}
+              failClosed={overview.chunking.fail_closed}
+              documentId={chunkDocumentId}
+              onDocumentIdChange={setChunkDocumentId}
+            />
           </StudioCard>
 
           <StudioCard
