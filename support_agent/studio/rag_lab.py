@@ -1,0 +1,1514 @@
+"""RAG Studio: uploads, chunk experiments, embeddings, vector store, retrieval.
+
+Every result comes from real local execution: the manifest loader, the existing
+chunking strategies, :class:`FakeEmbeddingProvider`, the FAISS docstore/index,
+pgvector status, or the configured retriever.  Uploaded content and traces are
+process-local and scoped to the caller's access fingerprint.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import math
+import os
+import re
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from ..db import PROJECT_ROOT
+from ..rag.access import (
+    RETRIEVAL_POLICY_VERSION,
+    AccessContextError,
+    DocumentAccess,
+    RetrievalAccess,
+    RetrievalError,
+    authorize_document,
+    ensure_retrieval_access,
+)
+from ..rag.advanced import (
+    AdvancedRagConfig,
+    BM25Index,
+    HybridRetriever,
+    build_advanced_pipeline,
+    decompose_query,
+    reciprocal_rank_fusion,
+    rerank_hits,
+    rewrite_query,
+)
+from ..rag.chunking import DEFAULT_SIZES, ChunkingError, chunk_document
+from ..rag.embeddings import FakeEmbeddingProvider, build_embedding_provider
+from ..rag.loaders import LoaderError, load_document, normalize_text
+from ..rag.manifest import Manifest, ManifestError, load_manifest, sha256_bytes
+from ..rag.models import (
+    Chunk,
+    DocumentSpec,
+    LoadedDocument,
+    RetrievalHit,
+    RetrievalResult,
+    TextBlock,
+)
+from ..rag.retrieval import SearchRetriever, timed_search
+from ..rag.settings import (
+    SUPPORTED_STRATEGIES,
+    ConfigurationError,
+    RagSettings,
+)
+from .errors import StudioBackendError, StudioNotFoundError, StudioRequestError
+
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+MAX_UPLOAD_CHARS = 2 * 1024 * 1024
+DEFAULT_EMBEDDING_DIMENSIONS = [128, 384, 1536]
+ALLOWED_UPLOAD_EXTENSIONS = {
+    ".md": "markdown",
+    ".markdown": "markdown",
+    ".html": "html",
+    ".htm": "html",
+    ".txt": "text",
+    ".pdf": "pdf",
+}
+MANIFEST_PATH = PROJECT_ROOT / "corpus" / "manifest.yaml"
+_SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+_PARAGRAPH_SPLIT = re.compile(r"\n\s*\n")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _safe_filename(value: Any) -> str:
+    name = Path(str(value or "").strip()).name
+    name = _SAFE_NAME.sub("_", name).strip(" .")
+    if not name or len(name) > 160:
+        raise StudioRequestError("filename must be a non-empty file name (max 160).")
+    return name
+
+
+def _public_spec(spec: DocumentSpec) -> Dict[str, Any]:
+    size = 0
+    try:
+        if spec.path is not None and spec.path.exists():
+            size = int(spec.path.stat().st_size)
+    except OSError:
+        size = 0
+    return {
+        "id": spec.id,
+        "document_id": spec.id,
+        "title": spec.title,
+        "source": spec.source,
+        "source_type": spec.source_type,
+        "version": spec.version,
+        "owner": spec.owner,
+        "tenant_id": spec.tenant_id,
+        "acl_tags": list(spec.acl_tags),
+        "tags": list(spec.tags),
+        "synthetic": bool(spec.synthetic),
+        "language": spec.language,
+        "checksum": spec.checksum,
+        "size_bytes": size or None,
+    }
+
+
+def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
+    if len(left) != len(right) or not left:
+        return 0.0
+    dot = sum(a * b for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(v * v for v in left))
+    right_norm = math.sqrt(sum(v * v for v in right))
+    if left_norm <= 0 or right_norm <= 0:
+        return 0.0
+    return round(max(-1.0, min(1.0, dot / (left_norm * right_norm))), 6)
+
+
+def _vector_norm(vector: Sequence[float]) -> float:
+    return round(math.sqrt(sum(v * v for v in vector)), 6)
+
+
+@dataclass
+class UploadedDocument:
+    document_id: str
+    filename: str
+    title: str
+    source_type: str
+    loaded: LoadedDocument
+    chunks: List[Chunk]
+    uploaded_at: str
+    size_bytes: int
+    access_fingerprint: str
+    tenant_id: str
+    acl_tags: Tuple[str, ...]
+
+    def public(self) -> Dict[str, Any]:
+        return {
+            "id": self.document_id,
+            "document_id": self.document_id,
+            "filename": self.filename,
+            "title": self.title,
+            "source_type": self.source_type,
+            "version": self.loaded.spec.version,
+            "tenant_id": self.tenant_id,
+            "acl_tags": list(self.acl_tags),
+            "tags": list(self.loaded.spec.tags),
+            "synthetic": True,
+            "language": self.loaded.spec.language,
+            "checksum": self.loaded.checksum,
+            "size_bytes": self.size_bytes,
+            "uploaded_at": self.uploaded_at,
+            "block_count": len(self.loaded.blocks),
+            "chunk_count": len(self.chunks),
+            "token_estimate": sum(chunk.token_estimate for chunk in self.chunks),
+            "process_local": True,
+        }
+
+
+class UploadStore:
+    """Bounded process-local store of uploaded documents by access fingerprint."""
+
+    def __init__(self, max_documents_per_access: int = 20, max_total: int = 200):
+        self.max_documents_per_access = max(1, int(max_documents_per_access))
+        self.max_total = max(1, int(max_total))
+        self._documents: Dict[str, List[UploadedDocument]] = {}
+        self._lock = threading.RLock()
+        self._temp_dir: Optional[Path] = None
+
+    def temp_dir(self) -> Path:
+        with self._lock:
+            if self._temp_dir is None:
+                self._temp_dir = Path(
+                    tempfile.mkdtemp(prefix="nexus-studio-uploads-")
+                )
+            return self._temp_dir
+
+    def add(
+        self,
+        access: RetrievalAccess,
+        document: UploadedDocument,
+    ) -> UploadedDocument:
+        access = ensure_retrieval_access(access)
+        fingerprint = access.fingerprint()
+        if document.access_fingerprint != fingerprint:
+            raise ValueError("upload access fingerprint mismatch")
+        with self._lock:
+            items = self._documents.setdefault(fingerprint, [])
+            items.insert(0, document)
+            del items[self.max_documents_per_access :]
+            total = sum(len(value) for value in self._documents.values())
+            while total > self.max_total:
+                oldest_key = next(
+                    (
+                        key
+                        for key, values in self._documents.items()
+                        if values and key != fingerprint
+                    ),
+                    fingerprint,
+                )
+                victims = self._documents.get(oldest_key) or []
+                if not victims:
+                    break
+                if oldest_key == fingerprint and len(victims) <= 1:
+                    break
+                victims.pop()
+                total -= 1
+        return document
+
+    def list_for_access(self, access_fingerprint: str) -> List[UploadedDocument]:
+        fingerprint = str(access_fingerprint or "").strip()
+        if not fingerprint:
+            return []
+        with self._lock:
+            return list(self._documents.get(fingerprint, []))
+
+    def get_for_access(
+        self, access_fingerprint: str, document_id: str
+    ) -> Optional[UploadedDocument]:
+        for document in self.list_for_access(access_fingerprint):
+            if document.document_id == document_id:
+                return document
+        return None
+
+    def clear(self) -> None:
+        with self._lock:
+            self._documents.clear()
+
+
+class _UploadRetriever:
+    """BM25 lexical retriever over the caller's own uploaded chunks."""
+
+    backend = "uploads-bm25"
+
+    def __init__(self, hits: Sequence[RetrievalHit]):
+        self.hits = list(hits)
+        self.index = BM25Index(self.hits) if self.hits else None
+        self.last_backend = self.backend
+
+    def search(
+        self,
+        query: str,
+        *,
+        access: RetrievalAccess,
+        k: int = 4,
+    ) -> RetrievalResult:
+        hits = (
+            self.index.search(query, access=access, k=k)
+            if self.index is not None
+            else []
+        )
+        self.last_backend = self.backend
+        return RetrievalResult(
+            hits=tuple(hits),
+            backend=self.backend,
+            requested_k=k,
+            candidate_count=len(self.hits),
+            denied_count=0,
+            policy_version=RETRIEVAL_POLICY_VERSION,
+            access_fingerprint=access.fingerprint(),
+        )
+
+
+class _CombinedRetriever:
+    """Fuse configured and upload retrieval results with RRF."""
+
+    backend = "combined"
+
+    def __init__(self, primary: SearchRetriever, uploads: SearchRetriever):
+        self.primary = primary
+        self.uploads = uploads
+        self.last_backend = self.backend
+
+    def search(
+        self,
+        query: str,
+        *,
+        access: RetrievalAccess,
+        k: int = 4,
+    ) -> RetrievalResult:
+        first = self.primary.search(query, access=access, k=k)
+        second = self.uploads.search(query, access=access, k=k)
+        fused = reciprocal_rank_fusion(
+            first.hits, second.hits, access=access, k=k
+        )
+        self.last_backend = self.backend
+        return RetrievalResult(
+            hits=tuple(fused),
+            backend=self.backend,
+            requested_k=k,
+            candidate_count=first.candidate_count + second.candidate_count,
+            denied_count=first.denied_count,
+            policy_version=RETRIEVAL_POLICY_VERSION,
+            access_fingerprint=access.fingerprint(),
+            fallback_used=first.fallback_used,
+            primary_error_category=first.primary_error_category,
+        )
+
+
+def _iter_faiss_vectorstores(retriever: Any) -> List[Any]:
+    """Collect any FAISS vectorstores attached to a retriever chain."""
+
+    found: List[Any] = []
+    seen: set[int] = set()
+    stack = [retriever]
+    while stack:
+        current = stack.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        vectorstore = getattr(current, "vectorstore", None)
+        if vectorstore is not None and not any(
+            vectorstore is item for item in found
+        ):
+            found.append(vectorstore)
+        for attribute in ("primary", "fallback", "base"):
+            child = getattr(current, attribute, None)
+            if child is not None and id(child) not in seen:
+                stack.append(child)
+    return found
+
+
+def _metadata_document_access(metadata: Mapping[str, Any]) -> DocumentAccess:
+    tenant = metadata.get("tenant_id")
+    tags = metadata.get("acl_tags")
+    schema_version = metadata.get("metadata_schema_version")
+    if not isinstance(tenant, str) or not tenant.strip():
+        raise AccessContextError("missing tenant")
+    if (
+        not isinstance(tags, (list, tuple))
+        or isinstance(tags, str)
+        or not tags
+        or any(not isinstance(tag, str) for tag in tags)
+    ):
+        raise AccessContextError("missing acl tags")
+    try:
+        version = int(schema_version)
+    except (TypeError, ValueError) as exc:
+        raise AccessContextError("missing schema marker") from exc
+    if version < 1:
+        raise AccessContextError("invalid schema marker")
+    if not str(metadata.get("document_id") or "").strip():
+        raise AccessContextError("missing document id")
+    if not str(metadata.get("chunk_id") or "").strip():
+        raise AccessContextError("missing chunk id")
+    return DocumentAccess(tenant_id=tenant, acl_tags=tuple(tags))
+
+
+class StudioRagLab:
+    """Real RAG experimentation surface for one Studio service."""
+
+    def __init__(
+        self,
+        *,
+        retriever: Any = None,
+        uploads: Optional[UploadStore] = None,
+        project_root: Path = PROJECT_ROOT,
+        settings: Optional[RagSettings] = None,
+        manifest_path: Optional[Path] = None,
+    ) -> None:
+        self.retriever = retriever
+        self.uploads = uploads or UploadStore()
+        self.project_root = Path(project_root)
+        self._settings = settings
+        self.manifest_path = Path(manifest_path or MANIFEST_PATH)
+
+    # -- settings / manifest helpers --------------------------------------
+    def _settings_or_default(self) -> RagSettings:
+        if self._settings is not None:
+            return self._settings
+        try:
+            return RagSettings.from_env()
+        except (ConfigurationError, ValueError):
+            return RagSettings()
+
+    def _load_manifest(self) -> Tuple[Optional[Manifest], str]:
+        try:
+            return load_manifest(self.manifest_path), ""
+        except (ManifestError, OSError) as exc:
+            return None, f"Corpus manifest is unavailable ({type(exc).__name__})."
+
+    def corpus_documents(self, access: RetrievalAccess) -> List[DocumentSpec]:
+        manifest, _reason = self._load_manifest()
+        if manifest is None:
+            return []
+        accessible: List[DocumentSpec] = []
+        for spec in manifest.documents:
+            try:
+                decision = authorize_document(
+                    DocumentAccess(spec.tenant_id, spec.acl_tags), access
+                )
+            except AccessContextError:
+                continue
+            if decision.allowed:
+                accessible.append(spec)
+        return accessible
+
+    def corpus_counts(self, access: RetrievalAccess) -> Dict[str, Any]:
+        manifest, reason = self._load_manifest()
+        documents = self.corpus_documents(access)
+        return {
+            "available": manifest is not None,
+            "reason": reason,
+            "accessible_documents": len(documents),
+            "uploads": len(self.uploads.list_for_access(access.fingerprint())),
+            "manifest_version": manifest.version if manifest is not None else "",
+        }
+
+    def _resolve_document(
+        self, access: RetrievalAccess, document_id: str
+    ) -> Tuple[LoadedDocument, Dict[str, Any]]:
+        upload = self.uploads.get_for_access(access.fingerprint(), document_id)
+        if upload is not None:
+            return upload.loaded, upload.public()
+        for spec in self.corpus_documents(access):
+            if spec.id != document_id:
+                continue
+            try:
+                loaded = load_document(spec)
+            except LoaderError as exc:
+                raise StudioRequestError(
+                    f"Document could not be loaded: {type(exc).__name__}."
+                ) from exc
+            return loaded, _public_spec(spec)
+        raise StudioNotFoundError("Document not found.")
+
+    # -- uploads -----------------------------------------------------------
+    def upload_document(
+        self,
+        access: RetrievalAccess,
+        *,
+        filename: str,
+        content: Optional[str] = None,
+        content_base64: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        clean_name = _safe_filename(filename)
+        extension = Path(clean_name).suffix.lower()
+        if extension not in ALLOWED_UPLOAD_EXTENSIONS:
+            raise StudioRequestError(
+                "Unsupported file type; upload Markdown, HTML, plain text, or PDF."
+            )
+        source_type = ALLOWED_UPLOAD_EXTENSIONS[extension]
+        if content is not None and content_base64 is not None:
+            raise StudioRequestError(
+                "Provide either content or content_base64, not both."
+            )
+        if content is None and content_base64 is None:
+            raise StudioRequestError("content or content_base64 is required.")
+        if source_type == "pdf" and content_base64 is None:
+            raise StudioRequestError("PDF uploads require content_base64.")
+        if content_base64 is not None:
+            encoded = "".join(str(content_base64).split())
+            try:
+                raw = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise StudioRequestError("content_base64 is not valid base64.") from exc
+        else:
+            raw = str(content or "").encode("utf-8")
+        if not raw:
+            raise StudioRequestError("Uploaded content is empty.")
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise StudioRequestError(
+                "Uploaded document exceeds the 2 MB Studio limit."
+            )
+        if source_type == "pdf" and len(raw) < 5:
+            raise StudioRequestError("Uploaded PDF is not a valid document.")
+        if source_type != "pdf" and len(str(content if content is not None else "")) > MAX_UPLOAD_CHARS * 2:
+            raise StudioRequestError(
+                "Uploaded document exceeds the 2 MB Studio limit."
+            )
+
+        document_id = f"upload-{uuid.uuid4().hex[:12]}"
+        fingerprint = access.fingerprint()
+        checksum = sha256_bytes(raw)
+        spec_path: Optional[Path] = None
+        try:
+            if source_type == "text":
+                try:
+                    text = raw.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise StudioRequestError(
+                        "Text uploads must be valid UTF-8."
+                    ) from exc
+                normalized = normalize_text(text)
+                paragraphs = [
+                    part.strip()
+                    for part in _PARAGRAPH_SPLIT.split(normalized)
+                    if part.strip()
+                ]
+                if not paragraphs:
+                    raise StudioRequestError("Uploaded document has no readable text.")
+                blocks = tuple(
+                    TextBlock(text=part, section="Document")
+                    for part in paragraphs
+                )
+            else:
+                directory = self.uploads.temp_dir()
+                spec_path = directory / f"{document_id}{extension}"
+                spec_path.write_bytes(raw)
+            spec = DocumentSpec(
+                id=document_id,
+                title=clean_name,
+                source=clean_name,
+                source_type=source_type,
+                version="1",
+                owner=access.principal_id,
+                tenant_id=access.tenant_id,
+                acl_tags=tuple(access.acl_tags),
+                tags=("upload",),
+                synthetic=True,
+                language="en",
+                checksum=checksum,
+                path=spec_path,
+            )
+            if source_type == "text":
+                loaded = LoadedDocument(spec=spec, blocks=blocks, checksum=checksum)
+            else:
+                try:
+                    loaded = load_document(spec)
+                except LoaderError as exc:
+                    raise StudioRequestError(
+                        f"Uploaded document could not be parsed ({type(exc).__name__})."
+                    ) from exc
+            try:
+                chunks = chunk_document(loaded, strategy="recursive")
+            except ChunkingError as exc:
+                raise StudioRequestError(str(exc)) from exc
+            if not chunks:
+                raise StudioRequestError("Uploaded document produced no chunks.")
+        except StudioRequestError:
+            if spec_path is not None:
+                try:
+                    spec_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+        except OSError as exc:
+            raise StudioRequestError(
+                f"Uploaded document could not be stored ({type(exc).__name__})."
+            ) from exc
+
+        uploaded = UploadedDocument(
+            document_id=document_id,
+            filename=clean_name,
+            title=clean_name,
+            source_type=source_type,
+            loaded=loaded,
+            chunks=chunks,
+            uploaded_at=_now_iso(),
+            size_bytes=len(raw),
+            access_fingerprint=fingerprint,
+            tenant_id=access.tenant_id,
+            acl_tags=tuple(access.acl_tags),
+        )
+        self.uploads.add(access, uploaded)
+        payload = uploaded.public()
+        payload.update(
+            {
+                "available": True,
+                "uploaded": True,
+                "process_local": True,
+                "note": "Uploaded documents are stored in this process only.",
+            }
+        )
+        return payload
+
+    # -- overview ----------------------------------------------------------
+    def overview(self, access: RetrievalAccess) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        manifest, manifest_error = self._load_manifest()
+        documents = self.corpus_documents(access)
+        uploads = self.uploads.list_for_access(access.fingerprint())
+        settings = self._settings_or_default()
+        live_available, live_reason = self._live_embedding_availability(settings)
+        strategies = [
+            {
+                "strategy": strategy,
+                "available": strategy != "semantic",
+                "reason": (
+                    "semantic chunking is not implemented in this codebase; "
+                    "it fails closed with ChunkingError"
+                    if strategy == "semantic"
+                    else ""
+                ),
+                "default_chunk_size": (
+                    DEFAULT_SIZES.get(strategy, (None, 0))[0]
+                    if strategy != "semantic"
+                    else None
+                ),
+                "default_chunk_overlap": (
+                    DEFAULT_SIZES.get(strategy, (None, 0))[1]
+                    if strategy != "semantic"
+                    else None
+                ),
+            }
+            for strategy in sorted(SUPPORTED_STRATEGIES)
+        ]
+        configured_available = self.retriever is not None and hasattr(
+            self.retriever, "search"
+        )
+        return {
+            "available": True,
+            "corpus": {
+                "available": manifest is not None,
+                "reason": manifest_error,
+                "manifest_version": manifest.version if manifest else "",
+                "document_count": len(documents),
+                "documents": [_public_spec(spec) for spec in documents],
+                "policy_version": RETRIEVAL_POLICY_VERSION,
+                "note": "Documents are filtered with authorize_document per caller.",
+            },
+            "uploads": {
+                "available": True,
+                "count": len(uploads),
+                "documents": [item.public() for item in uploads],
+                "process_local": True,
+                "note": "Uploads are process-local and visible only to their caller.",
+            },
+            "settings": settings.public_summary(),
+            "retrieval": {
+                "configured": configured_available,
+                "backend": settings.retrieval_backend,
+                "reason": (
+                    ""
+                    if configured_available
+                    else "No configured retriever is attached to this runtime."
+                ),
+            },
+            "embeddings": {
+                "offline": {
+                    "available": True,
+                    "model": "fake-hash-v1",
+                    "dimensions": DEFAULT_EMBEDDING_DIMENSIONS,
+                    "note": (
+                        "Deterministic hashing probe for offline plumbing; "
+                        "not a semantic-quality model."
+                    ),
+                },
+                "live": {
+                    "available": live_available,
+                    "provider": "gemini",
+                    "model": settings.embedding_model,
+                    "reason": live_reason,
+                },
+            },
+            "chunking": {
+                "available": True,
+                "strategies": strategies,
+                "fail_closed": ["semantic"],
+            },
+            "vector_store": self.vector_store(access),
+        }
+
+    # -- chunking ----------------------------------------------------------
+    def chunking_run(
+        self,
+        access: RetrievalAccess,
+        *,
+        document_id: str,
+        strategies: Sequence[str],
+        chunk_size: Optional[int] = None,
+        chunk_overlap: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        ordered: List[str] = []
+        for strategy in strategies:
+            cleaned = str(strategy or "").strip().lower()
+            if cleaned not in SUPPORTED_STRATEGIES:
+                raise StudioRequestError(
+                    f"Unknown chunking strategy: {cleaned or '<empty>'}"
+                )
+            if cleaned not in ordered:
+                ordered.append(cleaned)
+        if not ordered:
+            raise StudioRequestError("At least one strategy is required.")
+        if chunk_size is not None and int(chunk_size) <= 0:
+            raise StudioRequestError("chunk_size must be positive.")
+        if chunk_overlap is not None and int(chunk_overlap) < 0:
+            raise StudioRequestError("chunk_overlap must be >= 0.")
+
+        loaded, document = self._resolve_document(access, document_id)
+        started = time.perf_counter()
+        results: List[Dict[str, Any]] = []
+        for strategy in ordered:
+            strategy_started = time.perf_counter()
+            try:
+                chunks = chunk_document(
+                    loaded,
+                    strategy=strategy,
+                    chunk_size=chunk_size,
+                    chunk_overlap=chunk_overlap,
+                )
+            except ChunkingError as exc:
+                results.append(
+                    {
+                        "strategy": strategy,
+                        "available": False,
+                        "reason": str(exc),
+                        "chunk_count": 0,
+                        "total_chars": 0,
+                        "total_tokens": 0,
+                        "latency_ms": round(
+                            (time.perf_counter() - strategy_started) * 1000, 2
+                        ),
+                        "chunks": [],
+                    }
+                )
+                continue
+            latency_ms = round((time.perf_counter() - strategy_started) * 1000, 2)
+            previews: List[Dict[str, Any]] = []
+            for chunk in chunks[:6]:
+                meta = getattr(chunk, "metadata", None) or {}
+                chunk_meta: Dict[str, Any] = {}
+                for key in (
+                    "parent_id",
+                    "parent_ordinal",
+                    "parent_char_count",
+                    "child_ordinal",
+                    "child_count",
+                ):
+                    if key in meta:
+                        chunk_meta[key] = meta[key]
+                previews.append(
+                    {
+                        "chunk_id": chunk.chunk_id,
+                        "ordinal": chunk.ordinal,
+                        "section": chunk.section,
+                        "page": chunk.page,
+                        "char_count": len(chunk.content),
+                        "token_estimate": chunk.token_estimate,
+                        "preview": chunk.content[:240],
+                        "preview_truncated": len(chunk.content) > 240,
+                        "parent_context_available": bool(meta.get("parent_content")),
+                        "metadata": chunk_meta,
+                    }
+                )
+            results.append(
+                {
+                    "strategy": strategy,
+                    "available": True,
+                    "reason": "",
+                    "chunk_count": len(chunks),
+                    "total_chars": sum(len(chunk.content) for chunk in chunks),
+                    "total_tokens": sum(chunk.token_estimate for chunk in chunks),
+                    "avg_chars": (
+                        round(
+                            sum(len(chunk.content) for chunk in chunks)
+                            / max(1, len(chunks)),
+                            2,
+                        )
+                    ),
+                    "latency_ms": latency_ms,
+                    "preview_count": len(chunks),
+                    "chunks": previews,
+                }
+            )
+        return {
+            "available": True,
+            "document": document,
+            "requested": {
+                "strategies": ordered,
+                "chunk_size": chunk_size,
+                "chunk_overlap": chunk_overlap,
+            },
+            "strategies": results,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "measurement": {
+                "source": "real chunk_document execution",
+                "process_local": True,
+            },
+        }
+
+    # -- embeddings --------------------------------------------------------
+    @staticmethod
+    def _live_embedding_availability(settings: RagSettings) -> Tuple[bool, str]:
+        if not settings.allow_live_calls:
+            return (
+                False,
+                "ALLOW_LIVE_PROVIDER_CALLS is not enabled; live Gemini "
+                "embeddings are blocked.",
+            )
+        key_names = (
+            ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+            if settings.embedding_adapter == "google"
+            else ("GEMINI_API_KEY", "OPENAI_API_KEY")
+        )
+        if not any(str(os.getenv(name) or "").strip() for name in key_names):
+            return (
+                False,
+                "Missing provider credentials (" + " or ".join(key_names) + ").",
+            )
+        return True, ""
+
+    def embedding_compare(
+        self,
+        access: RetrievalAccess,
+        *,
+        texts: Optional[Sequence[str]] = None,
+        query: Optional[str] = None,
+        document_id: Optional[str] = None,
+        dimensions: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        requested_dimensions: List[int] = []
+        for raw in dimensions or DEFAULT_EMBEDDING_DIMENSIONS:
+            try:
+                dim = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise StudioRequestError("dimensions must be integers.") from exc
+            if dim < 8 or dim > 2000:
+                raise StudioRequestError(
+                    "dimensions must be between 8 and 2000."
+                )
+            if dim not in requested_dimensions:
+                requested_dimensions.append(dim)
+        if not requested_dimensions or len(requested_dimensions) > 5:
+            raise StudioRequestError("Provide between 1 and 5 dimensions.")
+
+        samples = [str(text) for text in (texts or []) if str(text).strip()]
+        source = "request"
+        document: Optional[Dict[str, Any]] = None
+        if not samples:
+            if not document_id:
+                raise StudioRequestError(
+                    "Provide sample texts or document_id for embedding comparison."
+                )
+            loaded, document = self._resolve_document(access, document_id)
+            source = "document"
+            try:
+                chunks = chunk_document(loaded, strategy="recursive")
+            except ChunkingError as exc:
+                raise StudioRequestError(str(exc)) from exc
+            samples = [chunk.content[:2000] for chunk in chunks[:8]]
+            if not samples:
+                raise StudioRequestError("Document has no chunks to embed.")
+        if len(samples) > 8:
+            raise StudioRequestError("At most 8 sample texts are supported.")
+        if any(len(sample) > 8000 for sample in samples):
+            raise StudioRequestError("Sample texts must be at most 8000 characters.")
+        query_text = str(query).strip() if query is not None else samples[0]
+        if not query_text:
+            query_text = samples[0]
+        if len(query_text) > 8000:
+            raise StudioRequestError("query must be at most 8000 characters.")
+
+        candidates: List[Dict[str, Any]] = []
+        for dim in requested_dimensions:
+            provider = FakeEmbeddingProvider(dimensions=dim)
+            started = time.perf_counter()
+            vectors = provider.embed_documents(samples)
+            document_latency = round((time.perf_counter() - started) * 1000, 3)
+            query_started = time.perf_counter()
+            query_vector = provider.embed_query(query_text)
+            query_latency = round((time.perf_counter() - query_started) * 1000, 3)
+            similarities = [
+                _cosine(query_vector, vector) for vector in vectors
+            ]
+            top_index = max(
+                range(len(similarities)), key=lambda idx: similarities[idx]
+            )
+            candidates.append(
+                {
+                    "provider": "fake",
+                    "model": provider.model,
+                    "dimensions": dim,
+                    "available": True,
+                    "reason": "",
+                    "live": False,
+                    "offline_probe": True,
+                    "sample_count": len(samples),
+                    "query_latency_ms": query_latency,
+                    "document_latency_ms": document_latency,
+                    "latency_ms": round(document_latency + query_latency, 3),
+                    "similarities": similarities,
+                    "avg_similarity": round(
+                        sum(similarities) / max(1, len(similarities)), 6
+                    ),
+                    "top_match": {
+                        "index": top_index,
+                        "similarity": similarities[top_index],
+                    },
+                    "vector_norm": _vector_norm(vectors[0]),
+                    "vector_bytes_estimate": dim * 4,
+                    "storage_bytes_estimate": dim * 4 * len(samples),
+                    "note": (
+                        "Deterministic offline hashing probe; validates "
+                        "plumbing and timing, not semantic quality."
+                    ),
+                }
+            )
+
+        settings = self._settings_or_default()
+        live_available, live_reason = self._live_embedding_availability(settings)
+        live_candidate: Dict[str, Any] = {
+            "provider": "gemini",
+            "model": settings.embedding_model,
+            "dimensions": settings.embedding_dim,
+            "adapter": settings.embedding_adapter,
+            "available": live_available,
+            "reason": live_reason,
+            "live": False,
+        }
+        if live_available:
+            try:
+                live_settings = settings.with_overrides(
+                    embedding_provider="gemini", allow_live_calls=True
+                )
+                provider = build_embedding_provider(live_settings)
+                live_samples = samples[:3]
+                started = time.perf_counter()
+                vectors = provider.embed_documents(live_samples)
+                document_latency = round(
+                    (time.perf_counter() - started) * 1000, 3
+                )
+                query_started = time.perf_counter()
+                query_vector = provider.embed_query(query_text)
+                query_latency = round(
+                    (time.perf_counter() - query_started) * 1000, 3
+                )
+                similarities = [
+                    _cosine(query_vector, vector) for vector in vectors
+                ]
+                top_index = (
+                    max(range(len(similarities)), key=lambda idx: similarities[idx])
+                    if similarities
+                    else 0
+                )
+                live_candidate.update(
+                    {
+                        "available": True,
+                        "reason": "",
+                        "live": True,
+                        "sample_count": len(live_samples),
+                        "query_latency_ms": query_latency,
+                        "document_latency_ms": document_latency,
+                        "latency_ms": round(document_latency + query_latency, 3),
+                        "similarities": similarities,
+                        "avg_similarity": (
+                            round(sum(similarities) / len(similarities), 6)
+                            if similarities
+                            else 0.0
+                        ),
+                        "top_match": (
+                            {
+                                "index": top_index,
+                                "similarity": similarities[top_index],
+                            }
+                            if similarities
+                            else None
+                        ),
+                        "vector_norm": (
+                            _vector_norm(vectors[0]) if vectors else 0.0
+                        ),
+                        "vector_bytes_estimate": settings.embedding_dim * 4,
+                        "storage_bytes_estimate": (
+                            settings.embedding_dim * 4 * len(live_samples)
+                        ),
+                        "note": "Measured live provider call (bounded samples).",
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - report honestly, never leak
+                live_candidate.update(
+                    {
+                        "available": False,
+                        "live": False,
+                        "reason": (
+                            "Live embedding call failed "
+                            f"({type(exc).__name__})."
+                        ),
+                    }
+                )
+        candidates.append(live_candidate)
+        return {
+            "available": True,
+            "source": source,
+            "document": document,
+            "sample_count": len(samples),
+            "query": query_text[:200],
+            "candidates": candidates,
+            "settings": {
+                "embedding_provider": settings.embedding_provider,
+                "embedding_model": settings.embedding_model,
+                "embedding_dim": settings.embedding_dim,
+                "embedding_adapter": settings.embedding_adapter,
+                "allow_live_calls": settings.allow_live_calls,
+            },
+            "process_local": True,
+            "note": (
+                "Offline candidates are deterministic fake-hash probes; live "
+                "providers are only reported when explicitly enabled and "
+                "configured."
+            ),
+        }
+
+    # -- vector store ------------------------------------------------------
+    def _faiss_docstore_records(
+        self, access: RetrievalAccess
+    ) -> Tuple[List[Tuple[DocumentAccess, Dict[str, Any], str]], int, int]:
+        """Return authorized (access, metadata, content), denied, scanned."""
+
+        records: List[Tuple[DocumentAccess, Dict[str, Any], str]] = []
+        denied = 0
+        scanned = 0
+        for vectorstore in _iter_faiss_vectorstores(self.retriever):
+            docstore = getattr(vectorstore, "docstore", None)
+            mapping = getattr(docstore, "_dict", None)
+            if not isinstance(mapping, Mapping):
+                continue
+            for document in list(mapping.values()):
+                scanned += 1
+                metadata = dict(getattr(document, "metadata", None) or {})
+                try:
+                    document_access = _metadata_document_access(metadata)
+                    decision = authorize_document(document_access, access)
+                except (AccessContextError, RetrievalError):
+                    denied += 1
+                    continue
+                if not decision.allowed:
+                    denied += 1
+                    continue
+                records.append(
+                    (
+                        document_access,
+                        metadata,
+                        str(getattr(document, "page_content", "") or ""),
+                    )
+                )
+            break
+        return records, denied, scanned
+
+    def vector_store(self, access: RetrievalAccess) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        faiss_payload: Dict[str, Any]
+        vectorstores = _iter_faiss_vectorstores(self.retriever)
+        if not vectorstores:
+            faiss_payload = {
+                "available": False,
+                "backend": "faiss",
+                "reason": (
+                    "No configured FAISS vector store is attached to the "
+                    "runtime retriever."
+                ),
+            }
+        else:
+            try:
+                vectorstore = vectorstores[0]
+                index = getattr(vectorstore, "index", None)
+                total_vectors = int(getattr(index, "ntotal", 0) or 0)
+                dimension = int(getattr(index, "d", 0) or 0)
+                records, denied, scanned = self._faiss_docstore_records(access)
+                documents: Dict[str, Dict[str, Any]] = {}
+                for document_access, metadata, _content in records:
+                    document_id = str(metadata.get("document_id") or "")
+                    entry = documents.setdefault(
+                        document_id,
+                        {
+                            "document_id": document_id,
+                            "title": str(metadata.get("title") or ""),
+                            "version": str(metadata.get("version") or ""),
+                            "tenant_id": document_access.tenant_id,
+                            "acl_tags": list(document_access.acl_tags),
+                            "chunk_count": 0,
+                        },
+                    )
+                    entry["chunk_count"] += 1
+                faiss_payload = {
+                    "available": True,
+                    "backend": "faiss",
+                    "read_only": True,
+                    "index": {
+                        "total_vectors": total_vectors,
+                        "dimension": dimension,
+                    },
+                    "documents": sorted(
+                        documents.values(), key=lambda item: item["document_id"]
+                    ),
+                    "accessible_document_count": len(documents),
+                    "accessible_chunk_count": len(records),
+                    "denied_chunk_count": denied,
+                    "scanned_chunks": scanned,
+                    "note": (
+                        "Index metadata and authorized document identifiers only; "
+                        "unauthorized and pre-migration records are excluded."
+                    ),
+                }
+            except Exception as exc:  # noqa: BLE001 - inspection is read-only
+                faiss_payload = {
+                    "available": False,
+                    "backend": "faiss",
+                    "reason": f"FAISS inspection failed ({type(exc).__name__}).",
+                }
+
+        settings = self._settings_or_default()
+        pg_configured = (
+            settings.retrieval_backend == "pgvector" or bool(settings.database_url)
+        )
+        if not pg_configured:
+            pgvector_payload: Dict[str, Any] = {
+                "available": False,
+                "backend": "pgvector",
+                "configured": False,
+                "schema": settings.schema,
+                "reason": "PostgreSQL/pgvector is not configured (DATABASE_URL is empty).",
+            }
+        else:
+            try:
+                from ..rag.store import PgVectorStore
+
+                store = PgVectorStore(
+                    settings.database_url or os.getenv("DATABASE_URL") or "",
+                    schema=settings.schema,
+                    dimension=settings.embedding_dim,
+                )
+                status = store.status()
+                initialized = bool(status.get("initialized"))
+                pgvector_payload = {
+                    "available": initialized,
+                    "backend": "pgvector",
+                    "configured": True,
+                    "schema": settings.schema,
+                    "status": status,
+                    "reason": (
+                        ""
+                        if initialized
+                        else "pgvector schema is not initialized or the database is unreachable."
+                    ),
+                }
+            except Exception as exc:  # noqa: BLE001 - report availability honestly
+                pgvector_payload = {
+                    "available": False,
+                    "backend": "pgvector",
+                    "configured": True,
+                    "schema": settings.schema,
+                    "reason": f"pgvector status check failed ({type(exc).__name__}).",
+                }
+
+        uploads = self.uploads.list_for_access(access.fingerprint())
+        upload_payload = {
+            "available": True,
+            "count": len(uploads),
+            "chunk_count": sum(len(item.chunks) for item in uploads),
+            "token_estimate": sum(
+                chunk.token_estimate for item in uploads for chunk in item.chunks
+            ),
+            "documents": [
+                {
+                    "document_id": item.document_id,
+                    "filename": item.filename,
+                    "source_type": item.source_type,
+                    "chunk_count": len(item.chunks),
+                    "uploaded_at": item.uploaded_at,
+                }
+                for item in uploads
+            ],
+            "process_local": True,
+        }
+        return {
+            "available": True,
+            "read_only": True,
+            "faiss": faiss_payload,
+            "pgvector": pgvector_payload,
+            "uploads": upload_payload,
+            "policy_version": RETRIEVAL_POLICY_VERSION,
+        }
+
+    # -- retrieval playground ---------------------------------------------
+    def _upload_hits(self, access: RetrievalAccess) -> List[RetrievalHit]:
+        hits: List[RetrievalHit] = []
+        for upload in self.uploads.list_for_access(access.fingerprint()):
+            document_access = DocumentAccess(
+                tenant_id=upload.tenant_id, acl_tags=upload.acl_tags
+            )
+            spec = upload.loaded.spec
+            for chunk in upload.chunks:
+                hits.append(
+                    RetrievalHit(
+                        chunk_id=chunk.chunk_id,
+                        document_id=spec.id,
+                        title=spec.title,
+                        version=spec.version,
+                        content=chunk.content,
+                        document_access=document_access,
+                        page=chunk.page,
+                        section=chunk.section,
+                        metadata=dict(chunk.metadata or {}),
+                        backend="uploads-bm25",
+                    )
+                )
+        return hits
+
+    def _document_corpus(
+        self, access: RetrievalAccess, first_chunk: Optional[str] = None
+    ) -> List[RetrievalHit]:
+        hits: List[RetrievalHit] = []
+        for spec in self.corpus_documents(access):
+            if spec.source_type not in {"markdown", "html", "pdf"}:
+                continue
+            try:
+                loaded = load_document(spec)
+                chunks = chunk_document(loaded, strategy="recursive")
+            except (LoaderError, ChunkingError, OSError):
+                continue
+            document_access = DocumentAccess(
+                tenant_id=spec.tenant_id, acl_tags=spec.acl_tags
+            )
+            for chunk in chunks:
+                hits.append(
+                    RetrievalHit(
+                        chunk_id=chunk.chunk_id,
+                        document_id=spec.id,
+                        title=spec.title,
+                        version=spec.version,
+                        content=chunk.content,
+                        document_access=document_access,
+                        page=chunk.page,
+                        section=chunk.section,
+                        metadata=dict(chunk.metadata or {}),
+                        backend="corpus",
+                    )
+                )
+        if first_chunk:
+            # Normalize the helper signature for potential future scoping.
+            del first_chunk
+        return hits
+
+    def retrieval_query(
+        self,
+        access: RetrievalAccess,
+        *,
+        query: str,
+        k: int = 4,
+        source: str = "configured",
+        technique: str = "basic",
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        settings = self._settings_or_default()
+        configured = self.retriever if hasattr(self.retriever, "search") else None
+        upload_hits = self._upload_hits(access)
+        upload_retriever: Optional[SearchRetriever] = (
+            _UploadRetriever(upload_hits) if upload_hits else None
+        )
+        notes: List[str] = []
+        sources_used: List[str] = []
+        base: Optional[SearchRetriever] = None
+
+        if source == "configured":
+            if configured is None:
+                return {
+                    "available": False,
+                    "source": source,
+                    "technique": technique,
+                    "query": query,
+                    "reason": (
+                        "Configured retriever is not available on this runtime."
+                    ),
+                    "hits": [],
+                    "policy_version": RETRIEVAL_POLICY_VERSION,
+                }
+            base = configured
+            sources_used = ["configured"]
+        elif source == "uploads":
+            if upload_retriever is None:
+                return {
+                    "available": False,
+                    "source": source,
+                    "technique": technique,
+                    "query": query,
+                    "reason": "No uploaded documents are available for this caller.",
+                    "hits": [],
+                    "policy_version": RETRIEVAL_POLICY_VERSION,
+                }
+            base = upload_retriever
+            sources_used = ["uploads"]
+        elif source == "both":
+            if configured is not None and upload_retriever is not None:
+                base = _CombinedRetriever(configured, upload_retriever)
+                sources_used = ["configured", "uploads"]
+            elif configured is not None:
+                base = configured
+                sources_used = ["configured"]
+                notes.append(
+                    "No uploaded documents; searched the configured retriever only."
+                )
+            elif upload_retriever is not None:
+                base = upload_retriever
+                sources_used = ["uploads"]
+                notes.append(
+                    "Configured retriever unavailable; searched caller uploads only."
+                )
+            else:
+                return {
+                    "available": False,
+                    "source": source,
+                    "technique": technique,
+                    "query": query,
+                    "reason": (
+                        "Neither a configured retriever nor caller uploads are available."
+                    ),
+                    "hits": [],
+                    "policy_version": RETRIEVAL_POLICY_VERSION,
+                }
+        else:
+            raise StudioRequestError(
+                "source must be configured, uploads, or both."
+            )
+
+        if technique not in {
+            "basic",
+            "rewrite",
+            "decompose",
+            "hybrid",
+            "rerank",
+            "advanced",
+        }:
+            raise StudioRequestError(
+                "technique must be basic, rewrite, decompose, hybrid, rerank, or advanced."
+            )
+
+        corpus: Optional[List[RetrievalHit]] = None
+        if technique in {"hybrid", "advanced"}:
+            if source == "uploads":
+                corpus = upload_hits
+            else:
+                records, _denied, _scanned = self._faiss_docstore_records(access)
+                if records:
+                    corpus = [
+                        RetrievalHit(
+                            chunk_id=str(metadata.get("chunk_id") or ""),
+                            document_id=str(metadata.get("document_id") or ""),
+                            title=str(metadata.get("title") or "Document"),
+                            version=str(metadata.get("version") or "unknown"),
+                            content=content,
+                            document_access=document_access,
+                            page=(
+                                int(metadata["page"])
+                                if str(metadata.get("page") or "").isdigit()
+                                else None
+                            ),
+                            section=str(metadata.get("section") or ""),
+                            metadata=metadata,
+                            backend="faiss-docstore",
+                        )
+                        for document_access, metadata, content in records
+                    ]
+                if not corpus:
+                    candidate_result, _latency = timed_search(
+                        base, query, access=access, k=min(20, max(k * 3, 10))
+                    )
+                    corpus = list(candidate_result.hits)
+                    notes.append(
+                        "BM25 corpus built from vector candidates because no "
+                        "authorized docstore/metadata corpus was available."
+                    )
+
+        started = time.perf_counter()
+        rewritten_query: Optional[str] = None
+        subqueries: Optional[List[str]] = None
+        try:
+            if technique == "basic":
+                result, latency_ms = timed_search(
+                    base, query, access=access, k=k
+                )
+                backend = getattr(base, "last_backend", base.backend)
+            elif technique == "rewrite":
+                rewritten_query = rewrite_query(query)
+                result, latency_ms = timed_search(
+                    base, rewritten_query, access=access, k=k
+                )
+                backend = getattr(base, "last_backend", base.backend)
+            elif technique == "decompose":
+                subqueries = decompose_query(query)
+                collected: List[RetrievalHit] = []
+                seen_keys: set[str] = set()
+                candidates = 0
+                denied = 0
+                fallback_used = False
+                primary_error = ""
+                for subquery in subqueries:
+                    sub_result, _sub_latency = timed_search(
+                        base, subquery, access=access, k=k
+                    )
+                    candidates += sub_result.candidate_count
+                    denied += sub_result.denied_count
+                    fallback_used = fallback_used or sub_result.fallback_used
+                    primary_error = (
+                        primary_error or sub_result.primary_error_category
+                    )
+                    for hit in sub_result.hits:
+                        key = hit.chunk_id or (
+                            f"{hit.document_id}|{hit.page}|{hit.section}"
+                        )
+                        if key in seen_keys:
+                            continue
+                        seen_keys.add(key)
+                        collected.append(hit)
+                reranked = rerank_hits(query, collected, access=access, k=k)
+                latency_ms = round(
+                    (time.perf_counter() - started) * 1000, 2
+                )
+                result = RetrievalResult(
+                    hits=tuple(reranked),
+                    backend="decomposed",
+                    requested_k=k,
+                    candidate_count=candidates,
+                    denied_count=denied,
+                    policy_version=RETRIEVAL_POLICY_VERSION,
+                    access_fingerprint=access.fingerprint(),
+                    fallback_used=fallback_used,
+                    primary_error_category=primary_error,
+                )
+                backend = "decomposed"
+            elif technique == "hybrid":
+                index = BM25Index(corpus or [])
+                hybrid = HybridRetriever(base, index, candidate_multiplier=3)
+                result, latency_ms = timed_search(
+                    hybrid, query, access=access, k=k
+                )
+                backend = "hybrid"
+            elif technique == "rerank":
+                raw_result, _raw_latency = timed_search(
+                    base, query, access=access, k=min(20, max(k * 3, k))
+                )
+                reranked = rerank_hits(query, raw_result.hits, access=access, k=k)
+                latency_ms = round(
+                    (time.perf_counter() - started) * 1000, 2
+                )
+                result = RetrievalResult(
+                    hits=tuple(reranked),
+                    backend="reranked",
+                    requested_k=k,
+                    candidate_count=raw_result.candidate_count,
+                    denied_count=raw_result.denied_count,
+                    policy_version=RETRIEVAL_POLICY_VERSION,
+                    access_fingerprint=access.fingerprint(),
+                    fallback_used=raw_result.fallback_used,
+                    primary_error_category=raw_result.primary_error_category,
+                )
+                backend = "reranked"
+            else:  # advanced
+                config = AdvancedRagConfig(
+                    hybrid=bool(corpus),
+                    rerank=True,
+                    rewrite=True,
+                    decompose=True,
+                    compress=True,
+                    sentence_window=False,
+                    auto_merge=False,
+                    graph=False,
+                    cache=False,
+                    max_context_chars=1200,
+                    candidate_multiplier=3,
+                )
+                pipeline = build_advanced_pipeline(
+                    base, corpus=corpus or [], config=config
+                )
+                result, latency_ms = timed_search(
+                    pipeline, query, access=access, k=k
+                )
+                backend = "advanced"
+        except RetrievalError as exc:
+            raise StudioBackendError(
+                f"Retrieval failed: {str(exc) or exc.code}"
+            ) from exc
+
+        hits = [
+            {
+                **hit.citation(snippet_chars=240),
+                "rank": hit.rank,
+                "backend": hit.backend or result.backend or backend,
+            }
+            for hit in result.hits
+        ]
+        return {
+            "available": True,
+            "source": source,
+            "sources_used": sources_used,
+            "technique": technique,
+            "query": query,
+            "rewritten_query": rewritten_query,
+            "subqueries": subqueries,
+            "k": k,
+            "latency_ms": latency_ms,
+            "backend": result.backend or backend,
+            "hits": hits,
+            "hit_count": len(hits),
+            "zero_hit": not hits,
+            "top_score": (
+                round(float(result.hits[0].score), 4)
+                if result.hits and result.hits[0].score is not None
+                else None
+            ),
+            "candidate_count": result.candidate_count,
+            "denied_count": result.denied_count,
+            "fallback_used": result.fallback_used,
+            "primary_error_category": result.primary_error_category,
+            "policy_version": result.policy_version,
+            "corpus": {
+                "size": len(corpus or []),
+                "configured_backend": settings.retrieval_backend,
+            },
+            "notes": notes,
+            "process_local": True,
+        }

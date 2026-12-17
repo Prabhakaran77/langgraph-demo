@@ -20,6 +20,8 @@ interface SidebarProps {
   connection: ConnectionState
   busy: boolean
   onOpenPlatform: () => void
+  studioActive: boolean
+  onOpenStudio: () => void
 }
 
 const CONNECTION_META: Record<
@@ -46,6 +48,8 @@ export default function Sidebar({
   connection,
   busy,
   onOpenPlatform,
+  studioActive,
+  onOpenStudio,
 }: SidebarProps) {
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
   const meta = CONNECTION_META[connection]
@@ -191,6 +195,27 @@ export default function Sidebar({
       </nav>
 
       <div className="sidebar__footer">
+        <button
+          type="button"
+          className={classNames(
+            'sidebar__platform sidebar__studio',
+            studioActive && 'sidebar__studio--active',
+          )}
+          onClick={onOpenStudio}
+          aria-current={studioActive ? 'page' : undefined}
+        >
+          <span className="sidebar__platform-icon" aria-hidden="true">
+            <Icon name="spark" size={15} />
+          </span>
+          <span className="sidebar__platform-body">
+            <span className="sidebar__platform-title">AI Agent Studio</span>
+            <span className="sidebar__platform-subtitle">
+              RAG, workflow, traces, evaluation
+            </span>
+          </span>
+          <Icon name={studioActive ? 'check' : 'arrow-up-right'} size={13} />
+        </button>
+
         <button
           type="button"
           className="sidebar__platform"

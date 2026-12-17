@@ -105,6 +105,69 @@ class MemoryStore:
         records = self._rows(session_id, access)
         return records[-max(1, min(200, int(limit))) :]
 
+    def list_for_access(
+        self,
+        access: RetrievalAccess,
+        *,
+        session_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[MemoryRecord]:
+        """List caller-scoped records across sessions (tenant + principal)."""
+
+        access = ensure_retrieval_access(access)
+        limit = max(1, min(200, int(limit)))
+        params: List[Any] = [access.tenant_id, access.principal_id]
+        sql = (
+            "SELECT * FROM agent_memory "
+            "WHERE tenant_id = ? AND principal_id = ? "
+        )
+        if session_id:
+            sql += "AND session_id = ? "
+            params.append(str(session_id)[:128])
+        sql += "ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        with db_connection(self.db_path) as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [
+            MemoryRecord(
+                id=row["id"],
+                session_id=row["session_id"],
+                tenant_id=row["tenant_id"],
+                principal_id=row["principal_id"],
+                role=row["role"],
+                content=row["content"],
+                created_at=row["created_at"],
+                metadata=json.loads(row["metadata"] or "{}"),
+            )
+            for row in rows
+        ]
+
+    def search_for_access(
+        self,
+        query: str,
+        access: RetrievalAccess,
+        *,
+        session_id: Optional[str] = None,
+        k: int = 5,
+    ) -> List[MemoryRecord]:
+        """Lexical memory search strictly scoped to the caller."""
+
+        access = ensure_retrieval_access(access)
+        query_tokens = set(tokenize(query))
+        if not query_tokens:
+            return []
+        records = self.list_for_access(
+            access, session_id=session_id, limit=200
+        )
+        scored = []
+        for record in records:
+            tokens = set(tokenize(record.content))
+            overlap = len(query_tokens & tokens) / len(query_tokens)
+            if overlap > 0:
+                scored.append((overlap, record.created_at, record))
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [record for _score, _created, record in scored[: max(1, int(k))]]
+
     def search(
         self,
         query: str,

@@ -19,6 +19,10 @@ SUPPORTED_STRATEGIES = {
     "recursive",
     "heading",
     "sentence",
+    "structure",
+    "sliding_window",
+    "semantic_embedding",
+    "parent_child",
     "semantic",
 }
 MAX_VECTOR_DIM = 2000

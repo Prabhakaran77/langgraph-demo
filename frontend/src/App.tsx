@@ -7,13 +7,17 @@ import ErrorBanner from './components/ErrorBanner'
 import MessageList from './components/MessageList'
 import PlatformConsole from './components/PlatformConsole'
 import Sidebar from './components/Sidebar'
+import StudioShell from './components/studio/StudioShell'
 import { useChat } from './hooks/useChat'
 import { classNames, titleFromMessage } from './lib/format'
+import type { StudioModuleId } from './lib/studio'
 
 export default function App() {
   const chat = useChat()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [platformOpen, setPlatformOpen] = useState(false)
+  const [view, setView] = useState<'chat' | 'studio'>('chat')
+  const [studioModule, setStudioModule] = useState<StudioModuleId>('rag')
   const chatRef = useRef(chat)
 
   useEffect(() => {
@@ -29,8 +33,9 @@ export default function App() {
       : 'New conversation')
 
   useEffect(() => {
-    document.title = `${activeTitle} · NEXUS`
-  }, [activeTitle])
+    document.title =
+      view === 'studio' ? 'AI Agent Studio · NEXUS' : `${activeTitle} · NEXUS`
+  }, [activeTitle, view])
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
@@ -41,6 +46,7 @@ export default function App() {
         event.preventDefault()
         if (!chatRef.current.streaming) {
           chatRef.current.newConversation()
+          setView('chat')
           setSidebarOpen(false)
         }
       }
@@ -63,11 +69,18 @@ export default function App() {
 
   function handleNewConversation(): void {
     chat.newConversation()
+    setView('chat')
     setSidebarOpen(false)
   }
 
   function handleSelectConversation(id: string): void {
     chat.selectConversation(id)
+    setView('chat')
+    setSidebarOpen(false)
+  }
+
+  function handleOpenStudio(): void {
+    setView('studio')
     setSidebarOpen(false)
   }
 
@@ -93,6 +106,8 @@ export default function App() {
         connection={chat.connection}
         busy={chat.streaming || chat.switching}
         onOpenPlatform={() => setPlatformOpen(true)}
+        studioActive={view === 'studio'}
+        onOpenStudio={handleOpenStudio}
       />
 
       <button
@@ -103,7 +118,10 @@ export default function App() {
         tabIndex={sidebarOpen ? 0 : -1}
       />
 
-      <main className="workspace">
+      <main
+        className={classNames('workspace', view === 'studio' && 'workspace--hidden')}
+        aria-hidden={view === 'studio'}
+      >
         <ChatHeader
           title={activeTitle}
           model={chat.model}
@@ -148,6 +166,15 @@ export default function App() {
           {chat.streaming ? chat.currentStatus : ''}
         </div>
       </main>
+
+      {view === 'studio' ? (
+        <StudioShell
+          activeModule={studioModule}
+          onSelectModule={setStudioModule}
+          onBackToChat={() => setView('chat')}
+          onOpenSidebar={() => setSidebarOpen(true)}
+        />
+      ) : null}
 
       <PlatformConsole
         open={platformOpen}

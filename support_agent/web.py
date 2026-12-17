@@ -94,6 +94,7 @@ from .rag.access import (
     with_access,
 )
 from .state import carry_state
+from .studio.service import StudioService, register_studio_routes
 from .tracing import run_config
 
 LOGGER = logging.getLogger(__name__)
@@ -275,6 +276,23 @@ class SessionStore:
             if session is not None:
                 session.updated_at = time.time()
             return session
+
+    def list_sessions(
+        self, access_fingerprint: str, limit: int = 50
+    ) -> List[ChatSession]:
+        fingerprint = str(access_fingerprint or "").strip()
+        if not fingerprint:
+            return []
+        limit = max(1, min(200, int(limit)))
+        with self._lock:
+            self._prune_locked()
+            sessions = [
+                session
+                for session in self._sessions.values()
+                if session.access_fingerprint == fingerprint
+            ]
+        sessions.sort(key=lambda session: session.updated_at, reverse=True)
+        return sessions[:limit]
 
     def save(self, session: ChatSession) -> None:
         """Compatibility hook; in-memory sessions are already mutated in place."""
@@ -831,12 +849,18 @@ def _stream_turn(
     turn_id: Optional[str] = None,
     store: Any = None,
     resume: Optional[Dict[str, Any]] = None,
+    trace: Any = None,
 ):
     request_id = request_id or new_request_id()
     turn_id = turn_id or new_turn_id()
     timer = TurnTimer()
     if not session.lock.acquire(blocking=False):
         error_message = "The agent is still processing the previous message."
+        if trace is not None:
+            try:
+                trace.finish(status="busy", error_type="session_busy")
+            except Exception:
+                pass
         log_turn_event(
             request_id=request_id,
             turn_id=turn_id,
@@ -857,6 +881,26 @@ def _stream_turn(
         return
 
     usage = UsageMetadataCallbackHandler()
+
+    def finish_trace(status: str, **kwargs: Any) -> None:
+        if trace is None:
+            return
+        try:
+            if getattr(trace, "finished", False):
+                return
+            trace.finish(status, **kwargs)
+        except Exception:
+            pass
+
+    trace_callbacks: List[Any] = [usage]
+    if trace is not None:
+        try:
+            handler = getattr(trace, "callback_handler", None)
+            if handler is not None:
+                trace_callbacks.append(handler)
+        except Exception:
+            pass
+
     recorder = TurnRecorder(
         demo_mode=demo_mode,
         max_correction_attempts=runtime.max_correction_attempts,
@@ -902,7 +946,7 @@ def _stream_turn(
                 request_id=request_id,
                 turn_id=turn_id,
                 demo_mode=demo_mode,
-                callbacks=[usage],
+                callbacks=trace_callbacks,
             ),
             access,
         )
@@ -954,6 +998,11 @@ def _stream_turn(
                     continue
                 if not isinstance(update, dict):
                     continue
+                if trace is not None:
+                    try:
+                        trace.record_node_update(node, update)
+                    except Exception:
+                        pass
                 if node == "tools":
                     turn_records.extend(update.get("tool_results") or [])
                 for event_type, payload in recorder.handle(node, update):
@@ -1011,6 +1060,12 @@ def _stream_turn(
                 tokens=usage_totals(usage.usage_metadata),
                 error=None,
             )
+            finish_trace(
+                "awaiting_approval",
+                assistant=public_assistant,
+                usage=usage_totals(usage.usage_metadata),
+                approval_required=True,
+            )
             yield _sse(
                 "approval_required",
                 {
@@ -1065,6 +1120,15 @@ def _stream_turn(
                 else None
             ),
             metadata={"tool_stats": tool_stats},
+        )
+        finish_trace(
+            (
+                "success"
+                if assistant.get("verification") == "verified"
+                else "completed"
+            ),
+            assistant=assistant,
+            usage=usage_totals(usage.usage_metadata),
         )
         yield _sse(
             "final",
@@ -1125,6 +1189,12 @@ def _stream_turn(
         public_assistant = project_assistant(
             recorder.assistant, recorder.public_context
         )
+        finish_trace(
+            "error",
+            assistant=public_assistant,
+            usage=usage_totals(usage.usage_metadata),
+            error_type=type(exc).__name__,
+        )
         yield _sse(
             "error",
             {
@@ -1142,6 +1212,7 @@ def _stream_turn(
             },
         )
     finally:
+        finish_trace("cancelled")
         session.updated_at = time.time()
         if store is not None and not graph_done:
             try:
@@ -1215,6 +1286,13 @@ def create_app(
     )
     app.state.store = store
     app.state.runtime = runtime
+    studio = StudioService(
+        runtime=runtime,
+        store=store,
+        checkpointer=checkpointer,
+    )
+    app.state.studio = studio
+    app.state.traces = studio.traces
 
     @app.middleware("http")
     async def observe_http(request: Request, call_next: Any) -> Any:
@@ -1293,6 +1371,33 @@ def create_app(
                 detail="Too many requests. Please retry shortly.",
                 headers={"Retry-After": str(retry_after)},
             )
+
+    def begin_studio_trace(
+        access: RetrievalAccess,
+        *,
+        session_id: str,
+        request_id: str,
+        turn_id: str,
+        surface: str = "chat",
+    ) -> Any:
+        try:
+            return studio.begin_chat_trace(
+                access,
+                session_id=session_id,
+                request_id=request_id,
+                turn_id=turn_id,
+                surface=surface,
+            )
+        except Exception:  # pragma: no cover - observability must not block chat
+            LOGGER.warning("Could not start Studio trace recorder")
+            return None
+
+    register_studio_routes(
+        app,
+        studio,
+        resolve_access=resolve_access,
+        enforce_rate_limit=enforce_rate_limit,
+    )
 
     def session_for(
         *,
@@ -1643,6 +1748,12 @@ def create_app(
         session.demo_mode = demo_mode
         request_id = new_request_id()
         turn_id = new_turn_id()
+        trace = begin_studio_trace(
+            access,
+            session_id=session.id,
+            request_id=request_id,
+            turn_id=turn_id,
+        )
         return StreamingResponse(
             _stream_turn(
                 runtime,
@@ -1653,6 +1764,7 @@ def create_app(
                 request_id=request_id,
                 turn_id=turn_id,
                 store=store,
+                trace=trace,
             ),
             media_type="text/event-stream",
             headers={
@@ -1764,6 +1876,12 @@ def create_app(
             )
         request_id = new_request_id()
         turn_id = new_turn_id()
+        trace = begin_studio_trace(
+            access,
+            session_id=session.id,
+            request_id=request_id,
+            turn_id=turn_id,
+        )
         return StreamingResponse(
             _stream_turn(
                 runtime,
@@ -1775,6 +1893,7 @@ def create_app(
                 turn_id=turn_id,
                 store=store,
                 resume={"decisions": decisions},
+                trace=trace,
             ),
             media_type="text/event-stream",
             headers={

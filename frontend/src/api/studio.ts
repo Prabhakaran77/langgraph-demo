@@ -1,0 +1,1057 @@
+/**
+ * Typed client for the additive `/api/studio` endpoints.
+ *
+ * Every function calls the same-origin FastAPI app and relies on its existing
+ * authentication boundary. The client never reads or stores credentials; it
+ * only renders the response payloads returned by the backend.
+ */
+
+const JSON_HEADERS = { 'Content-Type': 'application/json' }
+
+async function readError(response: Response): Promise<string> {
+  try {
+    const payload = (await response.json()) as { detail?: unknown }
+    if (typeof payload.detail === 'string') return payload.detail
+    if (Array.isArray(payload.detail)) {
+      return payload.detail
+        .map((item) =>
+          typeof item === 'object' && item && 'msg' in item
+            ? String((item as { msg?: unknown }).msg ?? '')
+            : String(item),
+        )
+        .filter(Boolean)
+        .join('; ')
+    }
+  } catch {
+    // Fall through to the status-based message.
+  }
+  if (response.status === 401) return 'Sign in to use AI Agent Studio.'
+  if (response.status === 403) return 'You do not have access to this Studio resource.'
+  if (response.status === 404) return 'Studio resource not found.'
+  return response.statusText || `Request failed with status ${response.status}`
+}
+
+async function readJson<T>(response: Response): Promise<T> {
+  if (!response.ok) throw new Error(await readError(response))
+  return (await response.json()) as T
+}
+
+// ---------------------------------------------------------------------------
+// Shared response shapes
+// ---------------------------------------------------------------------------
+
+export interface StudioAdminBox {
+  available: boolean
+  admin_only?: boolean
+  reason?: string
+  [key: string]: unknown
+}
+
+export interface StudioOverviewCapability {
+  available: boolean
+  reason?: string
+  [key: string]: unknown
+}
+
+export interface StudioOverview {
+  available: boolean
+  model: string
+  environment: string
+  is_admin: boolean
+  capabilities: Record<string, StudioOverviewCapability>
+  process_local: boolean
+  note: string
+}
+
+export interface StudioCorpusDocument {
+  id: string
+  document_id: string
+  title: string
+  source: string
+  source_type: string
+  version: string
+  owner: string
+  tenant_id: string
+  acl_tags: string[]
+  tags: string[]
+  synthetic: boolean
+  language: string
+  checksum: string
+  size_bytes: number | null
+}
+
+export interface StudioUploadDocument {
+  id: string
+  document_id: string
+  filename: string
+  title: string
+  source_type: string
+  version: string
+  tenant_id: string
+  acl_tags: string[]
+  tags: string[]
+  synthetic: boolean
+  language: string
+  checksum: string
+  size_bytes: number | null
+  uploaded_at: string
+  block_count: number
+  chunk_count: number
+  token_estimate: number
+  process_local?: boolean
+}
+
+export interface StudioChunkingStrategy {
+  strategy: string
+  available: boolean
+  reason: string
+  default_chunk_size: number | null
+  default_chunk_overlap: number | null
+}
+
+export interface StudioFaissStatus {
+  available: boolean
+  backend: string
+  reason?: string
+  read_only?: boolean
+  index?: { total_vectors: number; dimension: number }
+  documents?: Array<{
+    document_id: string
+    title: string
+    version: string
+    tenant_id: string
+    acl_tags: string[]
+    chunk_count: number
+  }>
+  accessible_document_count?: number
+  accessible_chunk_count?: number
+  denied_chunk_count?: number
+  scanned_chunks?: number
+  note?: string
+}
+
+export interface StudioVectorStore {
+  available: boolean
+  read_only: boolean
+  faiss: StudioFaissStatus
+  pgvector: {
+    available: boolean
+    backend: string
+    configured?: boolean
+    schema: string
+    reason: string
+    status?: unknown
+  }
+  uploads: {
+    available: boolean
+    count: number
+    chunk_count: number
+    token_estimate: number
+    documents: Array<{
+      document_id: string
+      filename: string
+      source_type: string
+      chunk_count: number
+      uploaded_at: string
+    }>
+    process_local?: boolean
+  }
+  policy_version: string
+}
+
+export interface StudioRagOverview {
+  available: boolean
+  corpus: {
+    available: boolean
+    reason: string
+    manifest_version: string
+    document_count: number
+    documents: StudioCorpusDocument[]
+    policy_version: string
+    note?: string
+  }
+  uploads: {
+    available: boolean
+    count: number
+    documents: StudioUploadDocument[]
+    process_local: boolean
+    note?: string
+  }
+  settings: Record<string, unknown>
+  retrieval: {
+    configured: boolean
+    backend: string
+    reason: string
+  }
+  embeddings: {
+    offline: {
+      available: boolean
+      model: string
+      dimensions: number[]
+      note?: string
+    }
+    live: {
+      available: boolean
+      provider: string
+      model: string
+      reason: string
+    }
+  }
+  chunking: {
+    available: boolean
+    strategies: StudioChunkingStrategy[]
+    fail_closed: string[]
+  }
+  vector_store: StudioVectorStore
+}
+
+export interface StudioUploadResponse extends StudioUploadDocument {
+  available: boolean
+  uploaded: boolean
+  note?: string
+}
+
+export interface StudioChunkPreview {
+  chunk_id: string
+  ordinal: number
+  section: string
+  page: number | null
+  char_count: number
+  token_estimate: number
+  preview: string
+  preview_truncated: boolean
+  parent_context_available: boolean
+  metadata: Record<string, unknown>
+}
+
+export interface StudioChunkingStrategyResult {
+  strategy: string
+  available: boolean
+  reason: string
+  chunk_count: number
+  total_chars: number
+  total_tokens: number
+  avg_chars?: number
+  latency_ms: number
+  chunks: StudioChunkPreview[]
+}
+
+export interface StudioChunkingRun {
+  available: boolean
+  document: Record<string, unknown>
+  requested: {
+    strategies: string[]
+    chunk_size: number | null
+    chunk_overlap: number | null
+  }
+  strategies: StudioChunkingStrategyResult[]
+  latency_ms: number
+  measurement: { source: string; process_local: boolean }
+}
+
+export interface StudioEmbeddingCandidate {
+  provider: string
+  model: string
+  dimensions: number
+  available: boolean
+  reason: string
+  live: boolean
+  adapter?: string
+  sample_count?: number
+  query_latency_ms?: number
+  document_latency_ms?: number
+  latency_ms?: number
+  similarities?: number[]
+  avg_similarity?: number
+  top_match?: { index: number; similarity: number } | null
+  vector_norm?: number
+  vector_bytes_estimate?: number
+  storage_bytes_estimate?: number
+  offline_probe?: boolean
+  note?: string
+}
+
+export interface StudioEmbeddingCompare {
+  available: boolean
+  source: string
+  document: Record<string, unknown> | null
+  sample_count: number
+  query: string
+  candidates: StudioEmbeddingCandidate[]
+  settings: Record<string, unknown>
+  process_local: boolean
+  note: string
+}
+
+export interface StudioRetrievalHit {
+  document_id: string
+  title: string
+  version: string
+  chunk_id: string
+  snippet: string
+  page?: number
+  section?: string
+  score?: number
+  rank?: number
+  backend?: string
+}
+
+export interface StudioRetrievalResponse {
+  available: boolean
+  source: string
+  sources_used?: string[]
+  technique: string
+  query: string
+  reason?: string
+  rewritten_query?: string | null
+  subqueries?: string[] | null
+  k?: number
+  latency_ms?: number
+  backend?: string
+  hits: StudioRetrievalHit[]
+  hit_count?: number
+  zero_hit?: boolean
+  top_score?: number | null
+  candidate_count?: number
+  denied_count?: number
+  fallback_used?: boolean
+  primary_error_category?: string
+  policy_version: string
+  corpus?: { size: number; configured_backend: string }
+  notes?: string[]
+  process_local?: boolean
+}
+
+export interface StudioWorkflowNode {
+  id: string
+  name: string
+  type: string
+  is_entry: boolean
+  is_exit: boolean
+}
+
+export interface StudioWorkflowEdge {
+  source: string
+  target: string
+  conditional: boolean
+  label?: string
+}
+
+export interface StudioStateField {
+  name: string
+  title?: string
+  type?: string
+}
+
+export interface StudioWorkflowResponse {
+  available: boolean
+  reason: string
+  runtime: {
+    model: string
+    demo_available: boolean
+    checkpointed: boolean
+    checkpoint: Record<string, unknown>
+  }
+  nodes: StudioWorkflowNode[]
+  edges: StudioWorkflowEdge[]
+  node_count?: number
+  edge_count?: number
+  conditional_routes: Array<{
+    source: string
+    routes: Array<{ target: string; label: string }>
+  }>
+  state: {
+    available: boolean
+    fields: StudioStateField[]
+    field_count?: number
+    channels: string[]
+    channel_count?: number
+    internal_channel_count?: number
+    note?: string
+  }
+  process_local?: boolean
+  note?: string
+}
+
+export interface StudioToolUsageEntry {
+  calls: number
+  success: number
+  failed: number
+  blocked: number
+  total_duration_ms: number
+  avg_duration_ms: number
+  success_rate: number
+  last_seen: string
+}
+
+export interface StudioToolItem {
+  name: string
+  description: string
+  risk: string
+  required_tags: string[]
+  requires_approval: boolean
+  input_schema?: Record<string, unknown>
+  caller_allowed: boolean
+  usage: StudioToolUsageEntry
+}
+
+export interface StudioToolsResponse {
+  available: boolean
+  reason: string
+  tools: StudioToolItem[]
+  tool_count: number
+  approval_required_count?: number
+  caller: {
+    principal_id: string
+    tenant_id: string
+    allowed_count: number
+  }
+  usage: {
+    available: boolean
+    by_tool: Record<string, StudioToolUsageEntry>
+    total_calls: number
+    trace_count: number
+    process_local?: boolean
+    note?: string
+  }
+  note?: string
+}
+
+export interface StudioProviderModel {
+  name: string
+  provider: string
+  context_window: number
+  capabilities: string[]
+  local: boolean
+  available: boolean
+  input_cost_per_1k: number
+  output_cost_per_1k: number
+}
+
+export interface StudioRoutingDecision {
+  task: string
+  candidates: string[]
+  available: boolean
+  model: string
+  reason: string
+  estimated_max_cost: number | null
+}
+
+export interface StudioLlmResponse {
+  available: boolean
+  reason: string
+  active_model: string
+  is_admin: boolean
+  providers: StudioProviderModel[]
+  router: {
+    policy: Record<string, string[]>
+    max_cost_usd: number | null
+    decisions: StudioRoutingDecision[]
+    note?: string
+  }
+  vllm: Record<string, unknown> & {
+    configured?: boolean
+    model?: string
+    api_key_configured?: boolean
+    allow_live?: boolean
+    live?: boolean
+    note?: string
+  }
+  live_execution: { available: boolean; reason: string; note?: string }
+  usage: StudioAdminBox
+  costs: StudioAdminBox
+  llm: StudioAdminBox
+  jobs: StudioAdminBox
+  process_local?: boolean
+  note?: string
+}
+
+export interface StudioSessionSummary {
+  session_id: string
+  demo_mode: boolean
+  updated_at: string
+  created_at: string
+  turn_count: number
+  has_history: boolean
+  has_pending_approval: boolean
+}
+
+export interface StudioSessionsResponse {
+  available: boolean
+  reason: string
+  sessions: StudioSessionSummary[]
+  count: number
+  durable?: boolean
+  store_backend?: string
+  note?: string
+}
+
+export interface StudioSessionDetailResponse {
+  available: boolean
+  reason: string
+  session: StudioSessionSummary & { history: Array<Record<string, unknown>> }
+  state_summary: {
+    available: boolean
+    keys: string[]
+    field_count: number
+    message_count: number
+    has_pending_approval: boolean
+    pending_approval_tools?: string[]
+    note?: string
+  }
+  projection?: string
+  note?: string
+}
+
+export interface StudioCheckpointItem {
+  checkpoint_id: string
+  parent_checkpoint_id: string
+  checkpoint_ns: string
+  source: string
+  step: number | null
+  created_at: string
+  channel_count: number
+  channels: string[]
+  channel_version_count: number
+  pending_write_count: number
+  pending_write_channels: Record<string, number>
+}
+
+export interface StudioCheckpointsResponse {
+  available: boolean
+  reason: string
+  session_id: string
+  checkpoints: StudioCheckpointItem[]
+  count: number
+  note?: string
+}
+
+export interface StudioMemoryRecord {
+  id: string
+  session_id: string
+  tenant_id: string
+  principal_id: string
+  role: string
+  content: string
+  created_at: string
+  metadata?: Record<string, unknown>
+  [key: string]: unknown
+}
+
+export interface StudioMemoryRecordsResponse {
+  available: boolean
+  reason: string
+  records: StudioMemoryRecord[]
+  count: number
+  query: string
+  mode: string
+  session_id?: string | null
+  tenant_scoped?: boolean
+  note?: string
+}
+
+export interface StudioSecurityResponse {
+  available: boolean
+  reason: string
+  is_admin: boolean
+  guardrails: {
+    prompt_injection_patterns: string[]
+    unsafe_patterns: string[]
+    pii_types: string[]
+    pii_redaction: boolean
+  }
+  permission_matrix: Array<{
+    name: string
+    risk: string
+    required_tags: string[]
+    requires_approval: boolean
+    caller_allowed: boolean
+  }>
+  approvals: StudioAdminBox & {
+    items: Array<Record<string, unknown>>
+    summary: Record<string, unknown> | null
+    count: number
+  }
+  audit: StudioAdminBox & {
+    items: Array<Record<string, unknown>>
+    summary: Record<string, unknown> | null
+    count: number
+  }
+  jobs: StudioAdminBox & {
+    items: Array<Record<string, unknown>>
+    summary: Record<string, unknown> | null
+    count: number
+    kinds?: string[]
+  }
+  note?: string
+}
+
+export interface StudioSecurityInspectResponse {
+  available: boolean
+  allowed: boolean
+  risk: string
+  reasons: string[]
+  redacted: boolean
+  length: number
+  process_local: boolean
+  note: string
+}
+
+export interface StudioDatasetCase {
+  id?: string
+  question: string
+  answer_preview?: string
+  context_preview?: string
+  expected?: Array<{ document_id: string; section: string; page?: number }>
+  expected_terms?: string[]
+  tags?: string[]
+  forbidden_document_ids?: string[]
+}
+
+export interface StudioDatasetSummary {
+  available: boolean
+  reason: string
+  path: string
+  version?: string
+  dataset_id?: string
+  status?: string
+  labels_reviewed?: boolean
+  created?: string
+  manifest?: string
+  notes?: string
+  coverage?: Record<string, unknown>
+  case_count: number
+  cases: StudioDatasetCase[]
+}
+
+export interface StudioDatasetsResponse {
+  available: boolean
+  reason: string
+  gold_set: StudioDatasetSummary
+  answer_cases: StudioDatasetSummary
+  note: string
+}
+
+export interface StudioEvaluationReport {
+  available: boolean
+  reason?: string
+  gold_version?: string
+  retrieval?: {
+    cases: number
+    k: number
+    metrics: Record<string, number>
+    measured?: boolean
+    per_case?: Array<Record<string, unknown>>
+  }
+  answers?: {
+    cases: number
+    metrics: Record<string, number>
+    hallucination_risk?: { low: number; medium: number; high: number }
+    per_case?: Array<Record<string, unknown>>
+  }
+  release_gate?: { passed: boolean; checks: Record<string, boolean> }
+  contamination?: {
+    dataset_items?: number
+    corpus_items?: number
+    overlap: string[]
+    contaminated: boolean
+    overlap_ratio: number
+  }
+  k?: number
+  evidence?: string
+  live?: boolean
+  measured?: { duration_ms: number; timestamp: string; source: string; k: number }
+  note?: string
+}
+
+export interface StudioTraceSummary {
+  trace_id: string
+  session_id: string
+  request_id: string
+  turn_id: string
+  surface: string
+  model: string
+  status: string
+  started_at: string
+  finished_at: string | null
+  duration_ms: number | null
+  node_count: number
+  llm_calls: number
+  tool_calls: number
+  span_count: number
+  token_totals: {
+    input_tokens: number
+    output_tokens: number
+    total_tokens: number
+  }
+  verification: string | null
+  score: number | null
+  best_score: number | null
+  threshold: number | null
+  execution_status: string | null
+  correction_attempts: number
+  citations: number
+  approval_required: boolean
+  error_type: string | null
+  process_local?: boolean
+}
+
+export interface StudioTraceSpan {
+  id: string
+  kind: string
+  name: string
+  source: string
+  status: string
+  started_at: string
+  ended_at: string | null
+  duration_ms: number
+  error_type: string | null
+  attributes: Record<string, unknown>
+}
+
+export interface StudioTraceDetail extends StudioTraceSummary {
+  spans: StudioTraceSpan[]
+}
+
+export interface StudioTraceListResponse {
+  available: boolean
+  traces: StudioTraceSummary[]
+  count: number
+  limit: number
+  store: Record<string, unknown>
+  process_local: boolean
+  scope: string
+  note: string
+}
+
+export interface StudioTraceDetailResponse {
+  available: boolean
+  trace: StudioTraceDetail
+  process_local: boolean
+  scope: string
+}
+
+export interface StudioInfrastructureResponse {
+  available: boolean
+  reason: string
+  runtime: {
+    model: string
+    environment: string
+    tracing_enabled: boolean
+    platform_available: boolean
+    demo_available: boolean
+    max_correction_attempts: number
+  }
+  topology: Record<string, unknown>
+  checkpoint: Record<string, unknown>
+  telemetry: Record<string, unknown>
+  langsmith: Record<string, unknown>
+  jobs: StudioAdminBox & {
+    kinds?: string[]
+    worker?: Record<string, unknown>
+    summary?: Record<string, unknown>
+  }
+  mcp: StudioAdminBox & { status?: Record<string, unknown> }
+  traces: Record<string, unknown>
+  artifacts: {
+    available: boolean
+    items: Array<{
+      path: string
+      exists: boolean
+      kind: string | null
+      size_bytes: number | null
+      modified_at: string | null
+    }>
+    existing_count: number
+    total_count: number
+    note?: string
+  }
+  is_admin: boolean
+  note?: string
+}
+
+export interface StudioAnalyticsResponse {
+  available: boolean
+  reason: string
+  scope: string
+  is_admin: boolean
+  caller: {
+    trace_count: number
+    statuses: Record<string, number>
+    error_count: number
+    error_rate: number
+    duration: {
+      samples: number
+      avg_ms: number | null
+      p50_ms: number | null
+      p95_ms: number | null
+      min_ms: number | null
+      max_ms: number | null
+    }
+    latency_by_node: Record<string, Record<string, unknown>>
+    latency_by_model: Record<string, Record<string, unknown>>
+    token_totals: {
+      input_tokens: number
+      output_tokens: number
+      total_tokens: number
+    }
+    node_count: number
+    llm_calls: number
+    tool_calls: number
+    tool_usage: Record<
+      string,
+      { calls: number; success: number; failed: number; blocked: number; avg_duration_ms: number }
+    >
+    errors_by_type: Record<string, number>
+    evaluations: { verified: number; failed: number; awaiting_approval: number }
+    corrections: number
+  }
+  trace_store: Record<string, unknown>
+  platform_usage: StudioAdminBox
+  platform_costs: StudioAdminBox
+  platform_llm: StudioAdminBox
+  platform_metrics: StudioAdminBox
+  telemetry: Record<string, unknown>
+  process_local: boolean
+  note: string
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+export interface StudioUploadRequest {
+  filename: string
+  content?: string
+  content_base64?: string
+}
+
+export interface StudioChunkingRequest {
+  document_id: string
+  strategies: string[]
+  chunk_size?: number
+  chunk_overlap?: number
+}
+
+export interface StudioEmbeddingRequest {
+  texts?: string[]
+  query?: string
+  document_id?: string
+  dimensions?: number[]
+}
+
+export interface StudioRetrievalRequest {
+  query: string
+  k?: number
+  source?: 'configured' | 'uploads' | 'both'
+  technique?: string
+}
+
+function withQuery(
+  path: string,
+  params: Record<string, string | number | undefined | null>,
+): string {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    query.set(key, String(value))
+  }
+  const encoded = query.toString()
+  return encoded ? `${path}?${encoded}` : path
+}
+
+// ---------------------------------------------------------------------------
+// Endpoints
+// ---------------------------------------------------------------------------
+
+export async function getStudioOverview(): Promise<StudioOverview> {
+  return readJson<StudioOverview>(await fetch('/api/studio/overview'))
+}
+
+export async function getStudioRag(): Promise<StudioRagOverview> {
+  return readJson<StudioRagOverview>(await fetch('/api/studio/rag'))
+}
+
+export async function uploadStudioDocument(
+  payload: StudioUploadRequest,
+): Promise<StudioUploadResponse> {
+  return readJson<StudioUploadResponse>(
+    await fetch('/api/studio/rag/documents', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function runStudioChunking(
+  payload: StudioChunkingRequest,
+): Promise<StudioChunkingRun> {
+  return readJson<StudioChunkingRun>(
+    await fetch('/api/studio/rag/chunking/run', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function compareStudioEmbeddings(
+  payload: StudioEmbeddingRequest,
+): Promise<StudioEmbeddingCompare> {
+  return readJson<StudioEmbeddingCompare>(
+    await fetch('/api/studio/rag/embedding/compare', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function getStudioVectorStore(): Promise<StudioVectorStore> {
+  return readJson<StudioVectorStore>(await fetch('/api/studio/rag/vector-store'))
+}
+
+export async function queryStudioRetrieval(
+  payload: StudioRetrievalRequest,
+): Promise<StudioRetrievalResponse> {
+  return readJson<StudioRetrievalResponse>(
+    await fetch('/api/studio/rag/retrieval/query', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function getStudioWorkflow(): Promise<StudioWorkflowResponse> {
+  return readJson<StudioWorkflowResponse>(await fetch('/api/studio/workflow'))
+}
+
+export async function getStudioTools(): Promise<StudioToolsResponse> {
+  return readJson<StudioToolsResponse>(await fetch('/api/studio/tools'))
+}
+
+export async function getStudioLlm(): Promise<StudioLlmResponse> {
+  return readJson<StudioLlmResponse>(await fetch('/api/studio/llm'))
+}
+
+export async function listStudioSessions(
+  limit = 50,
+): Promise<StudioSessionsResponse> {
+  return readJson<StudioSessionsResponse>(
+    await fetch(withQuery('/api/studio/memory/sessions', { limit })),
+  )
+}
+
+export async function getStudioSession(
+  sessionId: string,
+): Promise<StudioSessionDetailResponse> {
+  return readJson<StudioSessionDetailResponse>(
+    await fetch(
+      `/api/studio/memory/sessions/${encodeURIComponent(sessionId)}`,
+    ),
+  )
+}
+
+export async function getStudioSessionCheckpoints(
+  sessionId: string,
+  limit = 20,
+): Promise<StudioCheckpointsResponse> {
+  return readJson<StudioCheckpointsResponse>(
+    await fetch(
+      withQuery(
+        `/api/studio/memory/sessions/${encodeURIComponent(sessionId)}/checkpoints`,
+        { limit },
+      ),
+    ),
+  )
+}
+
+export async function getStudioMemoryRecords(params: {
+  query?: string
+  sessionId?: string
+  limit?: number
+  k?: number
+} = {}): Promise<StudioMemoryRecordsResponse> {
+  return readJson<StudioMemoryRecordsResponse>(
+    await fetch(
+      withQuery('/api/studio/memory/records', {
+        query: params.query,
+        session_id: params.sessionId,
+        limit: params.limit ?? 50,
+        k: params.k ?? 5,
+      }),
+    ),
+  )
+}
+
+export async function getStudioSecurity(): Promise<StudioSecurityResponse> {
+  return readJson<StudioSecurityResponse>(await fetch('/api/studio/security'))
+}
+
+export async function inspectStudioText(
+  text: string,
+): Promise<StudioSecurityInspectResponse> {
+  return readJson<StudioSecurityInspectResponse>(
+    await fetch('/api/studio/security/inspect', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ text }),
+    }),
+  )
+}
+
+export async function getStudioDatasets(): Promise<StudioDatasetsResponse> {
+  return readJson<StudioDatasetsResponse>(
+    await fetch('/api/studio/evaluation/datasets'),
+  )
+}
+
+export async function getStudioEvaluationReport(
+  k = 4,
+): Promise<StudioEvaluationReport> {
+  return readJson<StudioEvaluationReport>(
+    await fetch(withQuery('/api/studio/evaluation/report', { k })),
+  )
+}
+
+export async function runStudioEvaluation(
+  k = 4,
+): Promise<StudioEvaluationReport> {
+  return readJson<StudioEvaluationReport>(
+    await fetch('/api/studio/evaluation/run', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ k }),
+    }),
+  )
+}
+
+export async function listStudioTraces(
+  limit = 50,
+): Promise<StudioTraceListResponse> {
+  return readJson<StudioTraceListResponse>(
+    await fetch(withQuery('/api/studio/traces', { limit })),
+  )
+}
+
+export async function getStudioTrace(
+  traceId: string,
+): Promise<StudioTraceDetailResponse> {
+  return readJson<StudioTraceDetailResponse>(
+    await fetch(`/api/studio/traces/${encodeURIComponent(traceId)}`),
+  )
+}
+
+export async function getStudioInfrastructure(): Promise<StudioInfrastructureResponse> {
+  return readJson<StudioInfrastructureResponse>(
+    await fetch('/api/studio/infrastructure'),
+  )
+}
+
+export async function getStudioAnalytics(): Promise<StudioAnalyticsResponse> {
+  return readJson<StudioAnalyticsResponse>(
+    await fetch('/api/studio/analytics'),
+  )
+}

@@ -21,7 +21,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
@@ -223,6 +223,22 @@ class DurableSessionStore:
                 session.updated_at,
             ),
         )
+
+    def list_sessions(
+        self, access_fingerprint: str, limit: int = 50
+    ) -> List[DurableChatSession]:
+        fingerprint = str(access_fingerprint or "").strip()
+        if not fingerprint:
+            return []
+        limit = max(1, min(200, int(limit)))
+        with self._lock, self._connect() as conn:
+            self._prune_locked(conn)
+            rows = conn.execute(
+                "SELECT * FROM web_sessions WHERE access_fingerprint = ? "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (fingerprint, limit),
+            ).fetchall()
+        return [self._row_to_session(row) for row in rows]
 
     def get(self, session_id: str) -> Optional[DurableChatSession]:
         with self._lock, self._connect() as conn:

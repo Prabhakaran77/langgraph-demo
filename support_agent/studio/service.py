@@ -1,0 +1,485 @@
+"""AI Agent Studio service composition and FastAPI route registration."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import FastAPI, Query, Request
+from pydantic import BaseModel, Field
+
+from ..db import PROJECT_ROOT
+from ..rag.access import RetrievalAccess
+from .analytics import inspect_analytics
+from .errors import StudioNotFoundError, StudioRequestError
+from .evaluation import (
+    GOLD_SET_REL,
+    evaluation_report,
+    inspect_datasets,
+    run_evaluation,
+)
+from .infrastructure import inspect_infrastructure
+from .llm import inspect_llm
+from .memory import (
+    inspect_checkpoints,
+    inspect_memory_records,
+    inspect_session,
+    inspect_sessions,
+)
+from .rag_lab import StudioRagLab
+from .security import inspect_security, inspect_text
+from .tools import inspect_tools
+from .traces import TraceRecorder, TraceStore
+from .workflow import inspect_workflow
+
+
+class UploadRequest(BaseModel):
+    filename: str
+    content: Optional[str] = None
+    content_base64: Optional[str] = None
+
+
+class ChunkingRunRequest(BaseModel):
+    document_id: str
+    strategies: List[str] = Field(min_length=1, max_length=12)
+    chunk_size: Optional[int] = Field(default=None, ge=1, le=20_000)
+    chunk_overlap: Optional[int] = Field(default=None, ge=0, le=20_000)
+
+
+class EmbeddingCompareRequest(BaseModel):
+    texts: Optional[List[str]] = None
+    query: Optional[str] = None
+    document_id: Optional[str] = None
+    dimensions: Optional[List[int]] = None
+
+
+class RetrievalQueryRequest(BaseModel):
+    query: str = Field(max_length=2000)
+    k: int = Field(default=4, ge=1, le=20)
+    source: str = "configured"
+    technique: str = "basic"
+
+
+class SecurityInspectRequest(BaseModel):
+    text: str = Field(max_length=8000)
+
+
+class EvaluationRunRequest(BaseModel):
+    k: int = Field(default=4, ge=1, le=20)
+
+
+class StudioService:
+    """Composes the read-only Studio modules around one runtime."""
+
+    def __init__(
+        self,
+        *,
+        runtime: Any,
+        store: Any = None,
+        platform: Any = None,
+        checkpointer: Any = None,
+        traces: Optional[TraceStore] = None,
+        rag: Optional[StudioRagLab] = None,
+        project_root: Path = PROJECT_ROOT,
+        settings: Any = None,
+        manifest_path: Optional[Path] = None,
+        upload_store: Any = None,
+    ) -> None:
+        self.runtime = runtime
+        self.store = store
+        self.platform = platform if platform is not None else getattr(
+            runtime, "platform", None
+        )
+        self.project_root = Path(project_root)
+        agent = getattr(runtime, "production_agent", None)
+        self.checkpointer = (
+            checkpointer
+            if checkpointer is not None
+            else (
+                getattr(runtime, "checkpointer", None)
+                or getattr(agent, "checkpointer", None)
+            )
+        )
+        self.traces = traces or TraceStore()
+        if rag is not None:
+            self.rag = rag
+        else:
+            retriever = (
+                getattr(self.platform, "retriever", None)
+                if self.platform is not None
+                else None
+            )
+            self.rag = StudioRagLab(
+                retriever=retriever,
+                uploads=upload_store,
+                project_root=self.project_root,
+                settings=settings,
+                manifest_path=manifest_path,
+            )
+
+    # -- chat tracing ------------------------------------------------------
+    def begin_chat_trace(
+        self,
+        access: RetrievalAccess,
+        *,
+        session_id: str = "",
+        request_id: str = "",
+        turn_id: str = "",
+        surface: str = "chat",
+    ) -> TraceRecorder:
+        return TraceRecorder(
+            self.traces,
+            access_fingerprint=access.fingerprint(),
+            session_id=session_id,
+            request_id=request_id,
+            turn_id=turn_id,
+            model=str(getattr(self.runtime, "model_name", "")),
+            surface=surface,
+        )
+
+    # -- overview ----------------------------------------------------------
+    def overview(self, access: RetrievalAccess) -> Dict[str, Any]:
+        platform = self.platform
+        runtime = self.runtime
+        is_admin = "admin" in set(access.acl_tags)
+        rag_counts = self.rag.corpus_counts(access)
+        uploads = len(self.rag.uploads.list_for_access(access.fingerprint()))
+        workflow = inspect_workflow(runtime)
+        if self.store is not None and hasattr(self.store, "list_sessions"):
+            try:
+                sessions = self.store.list_sessions(access.fingerprint(), limit=200)
+            except Exception:  # noqa: BLE001 - overview is best-effort summary
+                sessions = []
+        else:
+            sessions = []
+        registry = (
+            getattr(platform, "registry", None) if platform is not None else None
+        )
+        tool_count = 0
+        if registry is not None:
+            try:
+                tool_count = len(registry.public())
+            except Exception:  # noqa: BLE001
+                tool_count = 0
+        providers = (
+            getattr(platform, "providers", None) if platform is not None else None
+        )
+        provider_count = 0
+        if providers is not None:
+            try:
+                provider_count = len(providers.public())
+            except Exception:  # noqa: BLE001
+                provider_count = 0
+        datasets_available = any(
+            (self.project_root / rel).exists()
+            for rel in (GOLD_SET_REL, "experiments/eval/answer_cases_v1.json")
+        )
+        return {
+            "available": True,
+            "model": str(getattr(runtime, "model_name", "")),
+            "environment": str(getattr(runtime, "environment", "")),
+            "is_admin": is_admin,
+            "capabilities": {
+                "rag": {
+                    "available": True,
+                    "manifest_available": bool(rag_counts.get("available")),
+                    "corpus_document_count": int(
+                        rag_counts.get("accessible_documents") or 0
+                    ),
+                    "upload_count": uploads,
+                    "retriever_configured": bool(
+                        self.rag.retriever is not None
+                        and hasattr(self.rag.retriever, "search")
+                    ),
+                },
+                "workflow": {
+                    "available": bool(workflow.get("available")),
+                    "node_count": int(workflow.get("node_count") or 0),
+                    "edge_count": int(workflow.get("edge_count") or 0),
+                    "reason": str(workflow.get("reason") or ""),
+                },
+                "tools": {
+                    "available": registry is not None,
+                    "tool_count": tool_count,
+                },
+                "llm": {
+                    "available": platform is not None and providers is not None,
+                    "provider_count": provider_count,
+                },
+                "memory": {
+                    "available": self.store is not None,
+                    "session_count": len(sessions),
+                    "memory_store_available": bool(
+                        platform is not None
+                        and getattr(platform, "memory", None) is not None
+                    ),
+                },
+                "security": {
+                    "available": True,
+                    "is_admin": is_admin,
+                },
+                "evaluation": {
+                    "available": platform is not None,
+                    "datasets_available": bool(datasets_available),
+                },
+                "traces": {
+                    "available": True,
+                    "trace_count": self.traces.count_for_access(
+                        access.fingerprint()
+                    ),
+                    **self.traces.stats(),
+                },
+                "infrastructure": {"available": True},
+                "analytics": {"available": True},
+            },
+            "process_local": True,
+            "note": (
+                "Counts are computed from this process and local repository "
+                "data for the resolved access context."
+            ),
+        }
+
+
+def register_studio_routes(
+    app: FastAPI,
+    service: StudioService,
+    *,
+    resolve_access: Callable[[Request], RetrievalAccess],
+    enforce_rate_limit: Callable[[RetrievalAccess], None],
+) -> None:
+    """Register every Studio endpoint on the existing FastAPI app."""
+
+    def context(http_request: Request) -> RetrievalAccess:
+        access = resolve_access(http_request)
+        enforce_rate_limit(access)
+        return access
+
+    @app.get("/api/studio/overview")
+    def studio_overview(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.overview(access)
+
+    # -- RAG Studio --------------------------------------------------------
+    @app.get("/api/studio/rag")
+    def studio_rag(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.overview(access)
+
+    @app.post("/api/studio/rag/documents")
+    def studio_rag_upload(
+        payload: UploadRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.upload_document(
+            access,
+            filename=payload.filename,
+            content=payload.content,
+            content_base64=payload.content_base64,
+        )
+
+    @app.post("/api/studio/rag/chunking/run")
+    def studio_rag_chunking(
+        payload: ChunkingRunRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        document_id = str(payload.document_id or "").strip()
+        if not document_id:
+            raise StudioRequestError("document_id is required.")
+        return service.rag.chunking_run(
+            access,
+            document_id=document_id,
+            strategies=list(payload.strategies),
+            chunk_size=payload.chunk_size,
+            chunk_overlap=payload.chunk_overlap,
+        )
+
+    @app.post("/api/studio/rag/embedding/compare")
+    def studio_rag_embeddings(
+        payload: EmbeddingCompareRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.embedding_compare(
+            access,
+            texts=payload.texts,
+            query=payload.query,
+            document_id=payload.document_id,
+            dimensions=payload.dimensions,
+        )
+
+    @app.get("/api/studio/rag/vector-store")
+    def studio_rag_vector_store(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_store(access)
+
+    @app.post("/api/studio/rag/retrieval/query")
+    def studio_rag_retrieval(
+        payload: RetrievalQueryRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        query = str(payload.query or "").strip()
+        if not query:
+            raise StudioRequestError("query is required.")
+        return service.rag.retrieval_query(
+            access,
+            query=query,
+            k=payload.k,
+            source=payload.source,
+            technique=payload.technique,
+        )
+
+    # -- Workflow / Tools / LLM -------------------------------------------
+    @app.get("/api/studio/workflow")
+    def studio_workflow(http_request: Request) -> Dict[str, Any]:
+        context(http_request)
+        return inspect_workflow(service.runtime)
+
+    @app.get("/api/studio/tools")
+    def studio_tools(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspect_tools(service.runtime, service.traces, access)
+
+    @app.get("/api/studio/llm")
+    def studio_llm(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspect_llm(service.runtime, access)
+
+    # -- Memory & State ----------------------------------------------------
+    @app.get("/api/studio/memory/sessions")
+    def studio_memory_sessions(
+        http_request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspect_sessions(service.store, access, limit=limit)
+
+    @app.get("/api/studio/memory/sessions/{session_id}")
+    def studio_memory_session(
+        session_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspect_session(service.store, access, session_id)
+
+    @app.get("/api/studio/memory/sessions/{session_id}/checkpoints")
+    def studio_memory_checkpoints(
+        session_id: str,
+        http_request: Request,
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspect_checkpoints(
+            service.store,
+            access,
+            session_id,
+            service.checkpointer,
+            limit=limit,
+        )
+
+    @app.get("/api/studio/memory/records")
+    def studio_memory_records(
+        http_request: Request,
+        query: str = "",
+        session_id: Optional[str] = None,
+        limit: int = Query(default=50, ge=1, le=200),
+        k: int = Query(default=5, ge=1, le=50),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspect_memory_records(
+            service.platform,
+            access,
+            query=query,
+            session_id=session_id,
+            limit=limit,
+            k=k,
+        )
+
+    # -- Security & Guardrails --------------------------------------------
+    @app.get("/api/studio/security")
+    def studio_security(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspect_security(service.runtime, access)
+
+    @app.post("/api/studio/security/inspect")
+    def studio_security_inspect(
+        payload: SecurityInspectRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        context(http_request)
+        text = str(payload.text or "")
+        if not text.strip():
+            raise StudioRequestError("text is required.")
+        return inspect_text(service.runtime, text)
+
+    # -- Evaluation Lab ----------------------------------------------------
+    @app.get("/api/studio/evaluation/datasets")
+    def studio_evaluation_datasets(http_request: Request) -> Dict[str, Any]:
+        context(http_request)
+        return inspect_datasets(service.project_root)
+
+    @app.get("/api/studio/evaluation/report")
+    def studio_evaluation_report_route(
+        http_request: Request,
+        k: int = Query(default=4, ge=1, le=20),
+    ) -> Dict[str, Any]:
+        context(http_request)
+        return evaluation_report(service.runtime, k=k)
+
+    @app.post("/api/studio/evaluation/run")
+    def studio_evaluation_run(
+        payload: EvaluationRunRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        context(http_request)
+        return run_evaluation(service.runtime, k=payload.k)
+
+    # -- Execution Tracing -------------------------------------------------
+    @app.get("/api/studio/traces")
+    def studio_traces(
+        http_request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        items = service.traces.list_for_access(access.fingerprint(), limit=limit)
+        return {
+            "available": True,
+            "traces": items,
+            "count": len(items),
+            "limit": limit,
+            "store": service.traces.stats(),
+            "process_local": True,
+            "scope": "access_fingerprint",
+            "note": (
+                "Trace summaries for the caller's access fingerprint only; "
+                "prompts, messages, and arguments are never stored."
+            ),
+        }
+
+    @app.get("/api/studio/traces/{trace_id}")
+    def studio_trace_detail(
+        trace_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        detail = service.traces.get_for_access(trace_id, access.fingerprint())
+        if detail is None:
+            raise StudioNotFoundError("Trace not found.")
+        return {
+            "available": True,
+            "trace": detail,
+            "process_local": True,
+            "scope": "access_fingerprint",
+        }
+
+    # -- Infrastructure / Analytics ---------------------------------------
+    @app.get("/api/studio/infrastructure")
+    def studio_infrastructure(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspect_infrastructure(
+            service.runtime,
+            service.store,
+            access,
+            checkpointer=service.checkpointer,
+            project_root=service.project_root,
+            traces=service.traces,
+        )
+
+    @app.get("/api/studio/analytics")
+    def studio_analytics(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspect_analytics(service.runtime, service.traces, access)
