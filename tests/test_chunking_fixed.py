@@ -315,3 +315,97 @@ def test_fixed_vpn_pdf_overlap_is_actually_shared() -> None:
         assert overlap <= 200
         if overlap:
             assert previous.content[-overlap:] == current.content[:overlap]
+
+
+def test_fixed_page_aware_policy_preserves_block_boundaries() -> None:
+    blocks = [
+        TextBlock(text="a" * 58, page=1, section="Page one"),
+        TextBlock(text="b" * 1343, page=2, section="Page two"),
+    ]
+    continuous = chunk_document(
+        _loaded(blocks), strategy="fixed", chunk_size=400, chunk_overlap=0
+    )
+    page_aware = chunk_document(
+        _loaded(blocks),
+        strategy="fixed",
+        chunk_size=400,
+        chunk_overlap=0,
+        boundary_policy="page_aware",
+    )
+
+    # Continuous mode fills the first window across the page boundary.
+    assert _sizes(continuous)[0] == 400
+    # Page-aware mode keeps the short first page short, by design.
+    assert _sizes(page_aware)[0] == 58
+    assert all(
+        chunk.metadata["boundary_policy"] == "page_aware"
+        for chunk in page_aware
+    )
+    assert {chunk.metadata["block_index"] for chunk in page_aware} == {1, 2}
+    assert page_aware[0].page == 1
+    assert page_aware[-1].page == 2
+    assert max(_sizes(page_aware)) == 400
+    assert [chunk.page for chunk in page_aware] == sorted(
+        chunk.page for chunk in page_aware
+    )
+    # Non-fixed strategies ignore the policy and stay block-scoped.
+    recursive = chunk_document(
+        _loaded(blocks), strategy="recursive", chunk_size=400, chunk_overlap=0
+    )
+    recursive_aware = chunk_document(
+        _loaded(blocks),
+        strategy="recursive",
+        chunk_size=400,
+        chunk_overlap=0,
+        boundary_policy="page_aware",
+    )
+    assert [chunk.chunk_id for chunk in recursive] == [
+        chunk.chunk_id for chunk in recursive_aware
+    ]
+
+
+def test_fixed_page_aware_overlap_stays_within_a_block() -> None:
+    text = "0123456789" * 25  # 250 characters, no whitespace
+    chunks = chunk_document(
+        _loaded([TextBlock(text=text, page=1)]),
+        strategy="fixed",
+        chunk_size=100,
+        chunk_overlap=20,
+        boundary_policy="page_aware",
+    )
+
+    assert _sizes(chunks) == [100, 100, 90]
+    assert [chunk.metadata["overlap_with_previous"] for chunk in chunks] == [
+        0,
+        20,
+        20,
+    ]
+    for previous, current in zip(chunks, chunks[1:]):
+        overlap = current.metadata["overlap_with_previous"]
+        assert previous.content[-overlap:] == current.content[:overlap]
+
+
+def test_fixed_rejects_unknown_boundary_policy() -> None:
+    with pytest.raises(ChunkingError, match="boundary_policy"):
+        chunk_document(
+            _loaded([TextBlock(text="content")]),
+            strategy="fixed",
+            boundary_policy="magic",
+        )
+
+
+def test_fixed_handles_a_large_document() -> None:
+    text = "large document content " * 7000  # ~154k characters
+    chunks = chunk_document(
+        _loaded([TextBlock(text=text)]),
+        strategy="fixed",
+        chunk_size=400,
+        chunk_overlap=40,
+    )
+
+    assert len(chunks) > 300
+    assert all(len(chunk.content) <= 400 for chunk in chunks)
+    assert max(
+        chunk.metadata["overlap_with_previous"] for chunk in chunks
+    ) <= 40
+    assert chunks[-1].metadata["char_end"] <= len(text)

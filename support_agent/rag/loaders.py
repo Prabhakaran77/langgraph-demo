@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections import Counter
 from pathlib import Path
-from typing import List, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 from bs4 import BeautifulSoup
 
@@ -34,10 +34,14 @@ def normalize_text(text: str) -> str:
     return _MANY_NEWLINES.sub("\n\n", normalized).strip()
 
 
-def _clean_pdf_lines(
+def _clean_pdf_pages(
     pages: Sequence[Sequence[str]],
-) -> List[List[str]]:
-    """Remove repeated running headers/footers and page numbers."""
+) -> Tuple[List[List[str]], List[List[str]]]:
+    """Remove repeated running headers/footers and page numbers.
+
+    Returns the cleaned pages and the removed lines per page so Studio can
+    explain normalization instead of hiding it.
+    """
 
     page_count = max(1, len(pages))
     counts: Counter[str] = Counter()
@@ -50,16 +54,26 @@ def _clean_pdf_lines(
         if count >= threshold and len(line) < 140
     }
     cleaned: List[List[str]] = []
+    removed: List[List[str]] = []
     for lines in pages:
-        kept = [
-            line
-            for line in lines
-            if line
-            and not _PAGE_NUMBER.match(line)
-            and line.casefold() not in repeated
-        ]
+        kept: List[str] = []
+        dropped: List[str] = []
+        for line in lines:
+            if not line:
+                continue
+            if _PAGE_NUMBER.match(line) or line.casefold() in repeated:
+                dropped.append(line)
+            else:
+                kept.append(line)
         cleaned.append(kept)
-    return cleaned
+        removed.append(dropped)
+    return cleaned, removed
+
+
+def _clean_pdf_lines(
+    pages: Sequence[Sequence[str]],
+) -> List[List[str]]:
+    return _clean_pdf_pages(pages)[0]
 
 
 def _pdf_section_map(reader) -> List[Tuple[int, str]]:
@@ -131,6 +145,56 @@ def load_pdf(spec: DocumentSpec, path: Path) -> List[TextBlock]:
     if not blocks:
         raise LoaderError(f"PDF {spec.source} produced no extractable text")
     return blocks
+
+
+def pdf_page_diagnostics(
+    spec: DocumentSpec, path: Path, *, max_text_chars: int = 2000
+) -> List[Dict[str, Any]]:
+    """Per-page extraction/cleaning report for the Studio inspector.
+
+    It runs the same pypdf extraction, Unicode normalization, and header/footer
+    cleaning as :func:`load_pdf`, and additionally reports which lines were
+    removed so normalization is inspectable rather than silent.
+    """
+
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(str(path))
+    except Exception as exc:
+        raise LoaderError(f"could not read PDF {spec.source}: {exc}") from exc
+    raw_pages: List[List[str]] = []
+    for page in reader.pages:
+        try:
+            text = page.extract_text() or ""
+        except Exception:
+            text = ""
+        raw_pages.append(
+            [line.strip() for line in normalize_text(text).split("\n")]
+        )
+    cleaned_pages, removed_pages = _clean_pdf_pages(raw_pages)
+    sections = _pdf_section_map(reader)
+    report: List[Dict[str, Any]] = []
+    for page_number, (raw, kept, removed) in enumerate(
+        zip(raw_pages, cleaned_pages, removed_pages), start=1
+    ):
+        text = normalize_text("\n".join(kept))
+        raw_text = normalize_text("\n".join(line for line in raw if line))
+        report.append(
+            {
+                "page": page_number,
+                "section": _section_for_page(page_number, sections),
+                "raw_line_count": len([line for line in raw if line]),
+                "kept_line_count": len(kept),
+                "removed_line_count": len(removed),
+                "removed_lines": [line[:200] for line in removed[:20]],
+                "raw_chars": len(raw_text),
+                "cleaned_chars": len(text),
+                "text": text[:max_text_chars],
+                "text_truncated": len(text) > max_text_chars,
+            }
+        )
+    return report
 
 
 def _join_section(path: Sequence[str]) -> str:

@@ -177,6 +177,8 @@ def _fixed_document_chunks(
                     "synthetic": document.spec.synthetic,
                     "tags": list(document.spec.tags),
                     "strategy": "fixed",
+                    "boundary_policy": "continuous",
+                    "offset_scope": "document",
                     "char_start": char_start,
                     "char_end": char_end,
                     "overlap_with_previous": max(0, previous_end - char_start),
@@ -189,6 +191,82 @@ def _fixed_document_chunks(
             )
         )
         previous_end = char_end
+    if len(chunks) > 10_000:
+        raise ChunkingError("document exceeds the 10,000-chunk limit")
+    return chunks
+
+
+def _fixed_page_aware_chunks(
+    document: LoadedDocument, *, size: int, overlap: int
+) -> List[Chunk]:
+    """Fixed windows that restart at every page/section block.
+
+    This is the explicit page-aware policy: chunks never cross a block
+    boundary, so a short page yields a short chunk. Offsets are relative to the
+    block and the block index is recorded.
+    """
+
+    step = max(1, size - overlap)
+    chunks: List[Chunk] = []
+    ordinal = 0
+    for block_index, block in enumerate(document.blocks, start=1):
+        text = str(block.text or "")
+        if not text:
+            continue
+        previous_end = 0
+        for start in range(0, len(text), step):
+            window = text[start : start + size]
+            if not window:
+                break
+            left = len(window) - len(window.lstrip())
+            right = len(window.rstrip())
+            if right <= left:
+                continue
+            content = window[left:right]
+            char_start = start + left
+            char_end = start + right
+            if char_end <= previous_end:
+                continue
+            ordinal += 1
+            chunks.append(
+                Chunk(
+                    chunk_id=_chunk_id(
+                        document.spec.id,
+                        document.spec.version,
+                        "fixed",
+                        ordinal,
+                        content,
+                    ),
+                    document_id=document.spec.id,
+                    version=document.spec.version,
+                    title=document.spec.title,
+                    ordinal=ordinal,
+                    content=content,
+                    page=block.page,
+                    section=block.section,
+                    token_estimate=max(1, len(content) // 4),
+                    strategy="fixed",
+                    metadata={
+                        "source": document.spec.source,
+                        "source_type": document.spec.source_type,
+                        "synthetic": document.spec.synthetic,
+                        "tags": list(document.spec.tags),
+                        "strategy": "fixed",
+                        "boundary_policy": "page_aware",
+                        "offset_scope": "block",
+                        "block_index": block_index,
+                        "char_start": char_start,
+                        "char_end": char_end,
+                        "overlap_with_previous": max(0, previous_end - char_start),
+                        "page_start": block.page,
+                        "page_end": block.page,
+                        "pages": [block.page] if block.page is not None else [],
+                        "section_start": block.section,
+                        "section_end": block.section,
+                    },
+                )
+            )
+            previous_end = char_end
     if len(chunks) > 10_000:
         raise ChunkingError("document exceeds the 10,000-chunk limit")
     return chunks
@@ -397,6 +475,7 @@ def chunk_document(
     strategy: str = "recursive",
     chunk_size: int | None = None,
     chunk_overlap: int | None = None,
+    boundary_policy: str = "continuous",
 ) -> List[Chunk]:
     if strategy not in DEFAULT_SIZES:
         if strategy == "semantic":
@@ -415,10 +494,19 @@ def chunk_document(
         raise ChunkingError("chunk_size must be positive")
     if overlap < 0 or overlap >= size:
         raise ChunkingError("chunk_overlap must be >= 0 and smaller than chunk_size")
+    if boundary_policy not in {"continuous", "page_aware"}:
+        raise ChunkingError(
+            "boundary_policy must be continuous or page_aware"
+        )
 
     if strategy == "fixed":
-        # Fixed windows span the whole document so page/section boundaries do
-        # not cap the configured size.
+        # Fixed windows are document-level by default so page/section
+        # boundaries do not cap the configured size. Page-aware mode is an
+        # explicit opt-in that preserves block boundaries.
+        if boundary_policy == "page_aware":
+            return _fixed_page_aware_chunks(
+                document, size=size, overlap=overlap
+            )
         return _fixed_document_chunks(document, size=size, overlap=overlap)
 
     blocks = list(document.blocks)

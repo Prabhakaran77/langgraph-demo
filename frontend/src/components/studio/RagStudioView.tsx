@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ChangeEvent, FormEvent } from 'react'
+import type { ChangeEvent, FormEvent, ReactNode } from 'react'
 
 import {
   compareStudioEmbeddings,
@@ -14,7 +14,7 @@ import type {
   StudioRetrievalResponse,
   StudioUploadResponse,
 } from '../../api/studio'
-import { truncate } from '../../lib/format'
+import { classNames, truncate } from '../../lib/format'
 import {
   asRecord,
   formatBytes,
@@ -36,6 +36,75 @@ import {
 } from './StudioUi'
 import { useStudioResource } from './useStudioResource'
 import ChunkingPlayground from './ChunkingPlayground'
+import RagDocumentInspector from './RagDocumentInspector'
+import RagExperimentsStage from './RagExperimentsStage'
+import SaveExperimentForm from './SaveExperimentForm'
+
+type RagStageId =
+  | 'document'
+  | 'chunking'
+  | 'embedding'
+  | 'vector'
+  | 'retrieval'
+  | 'experiments'
+
+const RAG_STAGES: Array<{
+  id: RagStageId
+  label: string
+  description: string
+  hint: string
+}> = [
+  {
+    id: 'document',
+    label: 'Document',
+    description: 'Upload, parse, inspect pages and blocks',
+    hint: 'Parsing turns the source into normalized, structured text blocks.',
+  },
+  {
+    id: 'chunking',
+    label: 'Chunking',
+    description: 'Split text and compare strategies',
+    hint: 'Chunking splits blocks into retrievable units; compare sizes and overlap.',
+  },
+  {
+    id: 'embedding',
+    label: 'Embedding',
+    description: 'Turn text into vectors',
+    hint: 'Embeddings map text to vectors; dimensions change cost and similarity.',
+  },
+  {
+    id: 'vector',
+    label: 'Vector store',
+    description: 'Inspect the actual index',
+    hint: 'The vector store holds chunk vectors plus their document metadata.',
+  },
+  {
+    id: 'retrieval',
+    label: 'Retrieval',
+    description: 'Query and inspect ranked context',
+    hint: 'Retrieval embeds or scores the query, then ranks authorized chunks.',
+  },
+  {
+    id: 'experiments',
+    label: 'Experiments',
+    description: 'Save, compare, spot stale stages',
+    hint: 'Saved runs keep configuration and metrics; compare them to see what is stale.',
+  },
+]
+
+function StagePanel({
+  active,
+  children,
+}: {
+  active: boolean
+  children: ReactNode
+}) {
+  return (
+    <div className="studio__stage-panel" hidden={!active}>
+      {children}
+    </div>
+  )
+}
 
 const RETRIEVAL_TECHNIQUES = [
   { value: 'basic', label: 'Basic search' },
@@ -65,6 +134,7 @@ export default function RagStudioView() {
   const rag = useStudioResource(() => getStudioRag())
   const vector = useStudioResource(() => getStudioVectorStore())
   const overview = rag.data
+  const [activeStage, setActiveStage] = useState<RagStageId>('document')
 
   const [uploadFilename, setUploadFilename] = useState('')
   const [uploadContent, setUploadContent] = useState('')
@@ -111,6 +181,14 @@ export default function RagStudioView() {
       ? overview.embeddings.offline.dimensions
       : DEFAULT_DIMENSIONS
   const uploadsMeta = overview?.uploads
+  const maxHitScore = Math.max(
+    0,
+    ...(retrievalResult?.hits ?? []).map((hit) =>
+      typeof hit.score === 'number' ? hit.score : 0,
+    ),
+  )
+  const stageIndex = RAG_STAGES.findIndex((stage) => stage.id === activeStage)
+  const activeStageDefinition = RAG_STAGES[stageIndex]
 
   function refreshOverview(): void {
     rag.reload()
@@ -312,6 +390,52 @@ export default function RagStudioView() {
             />
           </div>
 
+          <div className="studio__context">
+            <label className="studio__field">
+              <span>Current document (shared by every stage)</span>
+              <select
+                value={chunkDocumentId}
+                onChange={(event) => {
+                  setChunkDocumentId(event.target.value)
+                  setEmbedDocumentId(event.target.value)
+                }}
+              >
+                <option value="">Select a document…</option>
+                {documentOptions.map((item) => (
+                  <option value={item.id} key={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="studio__muted">
+              Open any stage directly, or follow “Next stage” at the bottom for a
+              guided walk through the pipeline.
+            </p>
+          </div>
+
+          <nav className="studio__pipeline" aria-label="RAG pipeline stages">
+            {RAG_STAGES.map((stage, index) => (
+              <button
+                type="button"
+                key={stage.id}
+                className={classNames(
+                  'studio__pipeline-step',
+                  activeStage === stage.id && 'studio__pipeline-step--active',
+                )}
+                aria-current={activeStage === stage.id ? 'step' : undefined}
+                onClick={() => setActiveStage(stage.id)}
+              >
+                <span className="studio__pipeline-index">{index + 1}</span>
+                <span className="studio__pipeline-label">{stage.label}</span>
+                <span className="studio__pipeline-description">
+                  {stage.description}
+                </span>
+              </button>
+            ))}
+          </nav>
+
+          <StagePanel active={activeStage === 'document'}>
           <div className="studio__grid studio__grid--two">
             <StudioCard
               title="Corpus documents"
@@ -484,6 +608,22 @@ export default function RagStudioView() {
             </StudioCard>
           </div>
 
+            {chunkDocumentId ? (
+              <RagDocumentInspector
+                key={chunkDocumentId}
+                documentId={chunkDocumentId}
+              />
+            ) : (
+              <StudioCard title="Document inspector" wide>
+                <EmptyState title="No document selected.">
+                  Select a corpus document or upload one to inspect parsing,
+                  normalization, structured blocks, and PDF pages.
+                </EmptyState>
+              </StudioCard>
+            )}
+          </StagePanel>
+
+          <StagePanel active={activeStage === 'chunking'}>
           <StudioCard
             title="Chunking playground"
             subtitle="Run the real chunkers on one document and inspect sizes, overlap, page provenance, and full chunk text."
@@ -495,9 +635,16 @@ export default function RagStudioView() {
               failClosed={overview.chunking.fail_closed}
               documentId={chunkDocumentId}
               onDocumentIdChange={setChunkDocumentId}
+              documentTitle={
+                documentOptions.find((item) => item.id === chunkDocumentId)
+                  ?.label ?? ''
+              }
             />
           </StudioCard>
 
+          </StagePanel>
+
+          <StagePanel active={activeStage === 'embedding'}>
           <StudioCard
             title="Embedding comparison"
             subtitle="Offline fake-hash probes are measured locally; live Gemini stays blocked unless enabled and credentialed."
@@ -680,10 +827,66 @@ export default function RagStudioView() {
                   ))}
                 </div>
                 <p className="studio__muted">{embedResult.note}</p>
+                <div className="studio__vector-previews">
+                  <p className="studio__muted">
+                    {embedResult.vector_preview_note} Tokenization:{' '}
+                    {embedResult.tokenization.available
+                      ? 'available'
+                      : embedResult.tokenization.reason}
+                  </p>
+                  {embedResult.candidates
+                    .filter(
+                      (candidate) =>
+                        candidate.available && candidate.vector_preview?.length,
+                    )
+                    .map((candidate) => (
+                      <div
+                        className="studio__vector-preview"
+                        key={`${candidate.provider}-${candidate.model}-${candidate.dimensions}`}
+                      >
+                        <div className="studio__row-between">
+                          <strong>
+                            {candidate.provider} · {candidate.model} ·{' '}
+                            {candidate.dimensions} dims
+                          </strong>
+                          <span className="studio__muted">
+                            first {candidate.vector_preview?.length} of{' '}
+                            {candidate.dimensions} values
+                          </span>
+                        </div>
+                        <div className="studio__vector-bars">
+                          {(candidate.vector_preview ?? []).map((value, index) => (
+                            <div
+                              className="studio__vector-bar"
+                              key={index}
+                              title={`dimension ${index}: ${value}`}
+                            >
+                              <div className="studio__vector-track">
+                                <span
+                                  className={
+                                    value >= 0
+                                      ? 'studio__vector-fill'
+                                      : 'studio__vector-fill studio__vector-fill--negative'
+                                  }
+                                  style={{
+                                    width: `${Math.min(100, Math.abs(value) * 100)}%`,
+                                  }}
+                                />
+                              </div>
+                              <code>{value}</code>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                </div>
               </>
             ) : null}
           </StudioCard>
 
+          </StagePanel>
+
+          <StagePanel active={activeStage === 'vector'}>
           <StudioCard
             title="Vector store inspection"
             subtitle="Read-only index metadata and ACL-filtered documents, never raw embeddings."
@@ -758,6 +961,56 @@ export default function RagStudioView() {
                         ) : (
                           <p className="studio__muted">No authorized documents in this index.</p>
                         )}
+                        {vector.data.faiss.chunks?.length ? (
+                          <>
+                            <div className="studio__table">
+                              <div className="studio__row studio__row--head studio__row--vector-chunks">
+                                <span>Chunk</span>
+                                <span>Document / page</span>
+                                <span>Section</span>
+                                <span>Content preview</span>
+                              </div>
+                              {vector.data.faiss.chunks.map((chunk) => (
+                                <div
+                                  className="studio__row studio__row--vector-chunks"
+                                  key={chunk.chunk_id}
+                                >
+                                  <code>{chunk.chunk_id}</code>
+                                  <div className="studio__cell-stack">
+                                    <strong>{chunk.title || chunk.document_id}</strong>
+                                    <span className="studio__muted">
+                                      {chunk.document_id}
+                                      {chunk.page !== null
+                                        ? ` · page ${chunk.page}`
+                                        : ''}
+                                    </span>
+                                  </div>
+                                  <span>{chunk.section || '—'}</span>
+                                  <span className="studio__mono">
+                                    {chunk.content_preview}
+                                    {chunk.content_truncated ? '…' : ''}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                            {vector.data.faiss.chunks_truncated ? (
+                              <p className="studio__muted">
+                                Showing {vector.data.faiss.chunks.length} of{' '}
+                                {vector.data.faiss.chunk_count ?? 0} authorized
+                                chunks.
+                              </p>
+                            ) : null}
+                            <p className="studio__muted">
+                              Embedding:{' '}
+                              {vector.data.faiss.embedding?.model ||
+                                'model not exposed'}{' '}
+                              · {vector.data.faiss.embedding?.dimension ?? 0}{' '}
+                              dims.{' '}
+                              {vector.data.faiss.vectors?.reason ||
+                                'Raw vector values are not exposed.'}
+                            </p>
+                          </>
+                        ) : null}
                         {vector.data.faiss.note ? (
                           <p className="studio__muted">{vector.data.faiss.note}</p>
                         ) : null}
@@ -818,6 +1071,9 @@ export default function RagStudioView() {
             ) : null}
           </StudioCard>
 
+          </StagePanel>
+
+          <StagePanel active={activeStage === 'retrieval'}>
           <StudioCard
             title="Retrieval playground"
             subtitle="Execute real retrieval against the configured retriever, your uploads, or both."
@@ -915,6 +1171,73 @@ export default function RagStudioView() {
                         value={retrievalResult.technique}
                       />
                     </div>
+                    <div className="studio__lifecycle">
+                      <span className="studio__tag">
+                        query →{' '}
+                        {retrievalResult.query_processing?.technique ||
+                          retrievalResult.technique}
+                      </span>
+                      <span className="studio__tag">
+                        backend{' '}
+                        {retrievalResult.query_processing?.backend ||
+                          retrievalResult.backend ||
+                          '—'}
+                      </span>
+                      {retrievalResult.authorization ? (
+                        <>
+                          <span className="studio__tag">
+                            {retrievalResult.authorization.authorized_hits}{' '}
+                            authorized
+                          </span>
+                          <span className="studio__tag">
+                            {retrievalResult.authorization.denied_count} denied
+                          </span>
+                          <span className="studio__tag">
+                            {retrievalResult.authorization.candidate_count}{' '}
+                            candidates
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
+                    <div className="studio__notice">
+                      <div>
+                        <strong>Query embedding</strong>
+                        {retrievalResult.embedding?.available ? (
+                          <>
+                            <p>
+                              {retrievalResult.embedding.model || 'embedding'} ·{' '}
+                              {retrievalResult.embedding.dimensions ?? '?'} dims ·{' '}
+                              {formatMs(retrievalResult.embedding.latency_ms)}
+                            </p>
+                            <div className="studio__vector-bars">
+                              {(
+                                retrievalResult.embedding.vector_preview ?? []
+                              ).map((value, index) => (
+                                <div className="studio__vector-bar" key={index}>
+                                  <div className="studio__vector-track">
+                                    <span
+                                      className="studio__vector-fill"
+                                      style={{
+                                        width: `${Math.min(100, Math.abs(value) * 100)}%`,
+                                      }}
+                                    />
+                                  </div>
+                                  <code>{value}</code>
+                                </div>
+                              ))}
+                            </div>
+                            {retrievalResult.embedding.note ? (
+                              <p>{retrievalResult.embedding.note}</p>
+                            ) : null}
+                          </>
+                        ) : (
+                          <p>
+                            {retrievalResult.embedding?.reason ||
+                              'The query embedding is not inspected for this backend.'}
+                          </p>
+                        )}
+                      </div>
+                    </div>
                     <div className="studio__checks">
                       <TagList values={retrievalResult.sources_used ?? []} emptyLabel="No sources" />
                       {retrievalResult.rewritten_query ? (
@@ -954,6 +1277,26 @@ export default function RagStudioView() {
                               {hit.page !== undefined ? ` · page ${hit.page}` : ''}
                             </span>
                             <span>{truncate(hit.snippet || '', 400)}</span>
+                            {typeof hit.score === 'number' && maxHitScore > 0 ? (
+                              <div className="studio__score">
+                                <div className="studio__score-track">
+                                  <span
+                                    style={{
+                                      width: `${Math.max(
+                                        2,
+                                        Math.min(
+                                          100,
+                                          (hit.score / maxHitScore) * 100,
+                                        ),
+                                      )}%`,
+                                    }}
+                                  />
+                                </div>
+                                <span className="studio__muted">
+                                  relative to the top hit
+                                </span>
+                              </div>
+                            ) : null}
                           </div>
                         ))}
                       </div>
@@ -975,11 +1318,68 @@ export default function RagStudioView() {
                       {retrievalResult.corpus?.configured_backend || '—'}
                       {retrievalResult.process_local ? ' · process-local execution' : ''}
                     </p>
+                    {chunkDocumentId ? (
+                      <SaveExperimentForm
+                        kind="retrieval"
+                        documentId={chunkDocumentId}
+                        documentTitle={
+                          documentOptions.find(
+                            (item) => item.id === chunkDocumentId,
+                          )?.label ?? ''
+                        }
+                        defaultName={`Retrieval · ${retrievalTechnique}`}
+                        config={{
+                          retrieval: {
+                            k:
+                              retrievalResult.k ??
+                              (Number(retrievalK) || 4),
+                            source: retrievalResult.source,
+                            technique: retrievalResult.technique,
+                          },
+                        }}
+                        metrics={{
+                          hits:
+                            retrievalResult.hit_count ??
+                            retrievalResult.hits.length,
+                          latency_ms: retrievalResult.latency_ms ?? 0,
+                          top_score: retrievalResult.top_score ?? null,
+                          denied: retrievalResult.denied_count ?? 0,
+                        }}
+                      />
+                    ) : null}
                   </>
                 )}
               </>
             ) : null}
           </StudioCard>
+          </StagePanel>
+
+          <StagePanel active={activeStage === 'experiments'}>
+            <RagExperimentsStage />
+          </StagePanel>
+
+          <div className="studio__stage-footer">
+            <button
+              type="button"
+              className="studio__button studio__button--ghost studio__button--small"
+              disabled={stageIndex === 0}
+              onClick={() => setActiveStage(RAG_STAGES[stageIndex - 1].id)}
+            >
+              ← Previous stage
+            </button>
+            <span className="studio__muted">
+              {stageIndex + 1} of {RAG_STAGES.length} ·{' '}
+              {activeStageDefinition.hint}
+            </span>
+            <button
+              type="button"
+              className="studio__button studio__button--small"
+              disabled={stageIndex === RAG_STAGES.length - 1}
+              onClick={() => setActiveStage(RAG_STAGES[stageIndex + 1].id)}
+            >
+              Next stage →
+            </button>
+          </div>
         </>
       ) : null}
     </div>

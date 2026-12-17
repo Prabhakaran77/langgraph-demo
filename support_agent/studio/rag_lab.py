@@ -44,7 +44,12 @@ from ..rag.advanced import (
 )
 from ..rag.chunking import DEFAULT_SIZES, ChunkingError, chunk_document
 from ..rag.embeddings import FakeEmbeddingProvider, build_embedding_provider
-from ..rag.loaders import LoaderError, load_document, normalize_text
+from ..rag.loaders import (
+    LoaderError,
+    load_document,
+    normalize_text,
+    pdf_page_diagnostics,
+)
 from ..rag.manifest import Manifest, ManifestError, load_manifest, sha256_bytes
 from ..rag.models import (
     Chunk,
@@ -436,6 +441,106 @@ class StudioRagLab:
             return loaded, _public_spec(spec)
         raise StudioNotFoundError("Document not found.")
 
+    # -- document inspection ----------------------------------------------
+    def document_detail(
+        self, access: RetrievalAccess, document_id: str
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        loaded, document = self._resolve_document(access, document_id)
+        path = loaded.spec.path
+        path_available = bool(path is not None and Path(path).exists())
+        original_bytes = 0
+        if path_available:
+            try:
+                original_bytes = int(Path(path).stat().st_size)
+            except OSError:
+                original_bytes = 0
+        total_chars = sum(len(block.text) for block in loaded.blocks)
+        blocks = [
+            {
+                "index": index,
+                "page": block.page,
+                "section": block.section,
+                "char_count": len(block.text),
+                "token_estimate": max(1, len(block.text) // 4),
+                "text": block.text[:1200],
+                "text_truncated": len(block.text) > 1200,
+            }
+            for index, block in enumerate(loaded.blocks[:120], start=1)
+        ]
+        pdf_pages: List[Dict[str, Any]] = []
+        pdf_error = ""
+        if loaded.spec.source_type == "pdf" and path_available:
+            try:
+                pdf_pages = pdf_page_diagnostics(loaded.spec, Path(path))
+            except (LoaderError, OSError) as exc:
+                pdf_error = (
+                    f"Page diagnostics unavailable ({type(exc).__name__})."
+                )
+        sections = sorted({block.section for block in loaded.blocks if block.section})
+        pages = sorted(
+            {block.page for block in loaded.blocks if block.page is not None}
+        )
+        return {
+            "available": True,
+            "document": document,
+            "original": {
+                "filename": str(
+                    document.get("filename") or document.get("source") or ""
+                ),
+                "source_type": str(document.get("source_type") or ""),
+                "size_bytes": document.get("size_bytes") or original_bytes or None,
+                "version": str(document.get("version") or ""),
+                "checksum": str(document.get("checksum") or loaded.checksum),
+                "tenant_id": str(document.get("tenant_id") or ""),
+                "acl_tags": list(document.get("acl_tags") or []),
+                "path_available": path_available,
+            },
+            "extracted": {
+                "source_type": loaded.spec.source_type,
+                "block_count": len(loaded.blocks),
+                "total_chars": total_chars,
+                "token_estimate": sum(
+                    max(1, len(block.text) // 4) for block in loaded.blocks
+                ),
+            },
+            "normalization": {
+                "applied": True,
+                "original_bytes": original_bytes or None,
+                "structured_chars": total_chars,
+                "removed_pdf_lines": (
+                    sum(item["removed_line_count"] for item in pdf_pages)
+                    if pdf_pages
+                    else None
+                ),
+                "page_diagnostics": bool(pdf_pages),
+                "note": (
+                    "The shared loaders normalize Unicode (NFKC), collapse "
+                    "whitespace, and strip navigation/scripts from HTML. PDF "
+                    "running headers, footers, and page numbers are removed "
+                    "before blocks are built; per-page details are reported "
+                    "below when available."
+                ),
+            },
+            "structure": {
+                "section_count": len(sections),
+                "sections": sections[:100],
+                "page_count": len(pages),
+                "pages": pages[:200],
+            },
+            "blocks": blocks,
+            "block_count": len(loaded.blocks),
+            "blocks_truncated": len(loaded.blocks) > len(blocks),
+            "pdf_pages": pdf_pages[:60],
+            "pdf_pages_truncated": len(pdf_pages) > 60,
+            "pdf_error": pdf_error,
+            "process_local": True,
+            "note": (
+                "Block text is capped for transport; counts cover every block. "
+                "Values come from the real loader, not a stored preview."
+            ),
+        }
+
     # -- uploads -----------------------------------------------------------
     def upload_document(
         self,
@@ -683,6 +788,7 @@ class StudioRagLab:
         strategies: Sequence[str],
         chunk_size: Optional[int] = None,
         chunk_overlap: Optional[int] = None,
+        boundary_policy: Optional[str] = None,
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         ordered: List[str] = []
@@ -700,6 +806,11 @@ class StudioRagLab:
             raise StudioRequestError("chunk_size must be positive.")
         if chunk_overlap is not None and int(chunk_overlap) < 0:
             raise StudioRequestError("chunk_overlap must be >= 0.")
+        policy = str(boundary_policy or "continuous").strip().lower()
+        if policy not in {"continuous", "page_aware"}:
+            raise StudioRequestError(
+                "boundary_policy must be continuous or page_aware."
+            )
 
         loaded, document = self._resolve_document(access, document_id)
         started = time.perf_counter()
@@ -712,6 +823,7 @@ class StudioRagLab:
                     strategy=strategy,
                     chunk_size=chunk_size,
                     chunk_overlap=chunk_overlap,
+                    boundary_policy=policy,
                 )
             except ChunkingError as exc:
                 results.append(
@@ -735,6 +847,9 @@ class StudioRagLab:
                 meta = getattr(chunk, "metadata", None) or {}
                 chunk_meta: Dict[str, Any] = {}
                 for key in (
+                    "boundary_policy",
+                    "offset_scope",
+                    "block_index",
                     "char_start",
                     "char_end",
                     "overlap_with_previous",
@@ -820,6 +935,7 @@ class StudioRagLab:
                 "strategies": ordered,
                 "chunk_size": chunk_size,
                 "chunk_overlap": chunk_overlap,
+                "boundary_policy": policy,
             },
             "strategies": results,
             "latency_ms": round((time.perf_counter() - started) * 1000, 2),
@@ -939,6 +1055,12 @@ class StudioRagLab:
                         "similarity": similarities[top_index],
                     },
                     "vector_norm": _vector_norm(vectors[0]),
+                    "vector_preview": [
+                        round(value, 6) for value in vectors[0][:8]
+                    ],
+                    "query_vector_preview": [
+                        round(value, 6) for value in query_vector[:8]
+                    ],
                     "vector_bytes_estimate": dim * 4,
                     "storage_bytes_estimate": dim * 4 * len(samples),
                     "note": (
@@ -1010,6 +1132,14 @@ class StudioRagLab:
                         "vector_norm": (
                             _vector_norm(vectors[0]) if vectors else 0.0
                         ),
+                        "vector_preview": (
+                            [round(value, 6) for value in vectors[0][:8]]
+                            if vectors
+                            else []
+                        ),
+                        "query_vector_preview": [
+                            round(value, 6) for value in query_vector[:8]
+                        ],
                         "vector_bytes_estimate": settings.embedding_dim * 4,
                         "storage_bytes_estimate": (
                             settings.embedding_dim * 4 * len(live_samples)
@@ -1044,6 +1174,17 @@ class StudioRagLab:
                 "allow_live_calls": settings.allow_live_calls,
             },
             "process_local": True,
+            "tokenization": {
+                "available": False,
+                "reason": (
+                    "The embedding providers do not expose token IDs; token "
+                    "counts are estimates (about four characters per token)."
+                ),
+            },
+            "vector_preview_note": (
+                "Vector previews show the first 8 dimensions of the actual "
+                "returned vector; the full vector is not transported."
+            ),
             "note": (
                 "Offline candidates are deterministic fake-hash probes; live "
                 "providers are only reported when explicitly enabled and "
@@ -1137,6 +1278,47 @@ class StudioRagLab:
                     "accessible_chunk_count": len(records),
                     "denied_chunk_count": denied,
                     "scanned_chunks": scanned,
+                    "embedding": {
+                        "dimension": dimension,
+                        "model": str(
+                            getattr(
+                                getattr(vectorstore, "embedding_function", None),
+                                "model",
+                                "",
+                            )
+                            or ""
+                        )[:80],
+                        "available": dimension > 0,
+                    },
+                    "chunks": [
+                        {
+                            "chunk_id": str(metadata.get("chunk_id") or ""),
+                            "document_id": str(metadata.get("document_id") or ""),
+                            "title": str(metadata.get("title") or ""),
+                            "version": str(metadata.get("version") or ""),
+                            "page": (
+                                metadata.get("page")
+                                if isinstance(metadata.get("page"), int)
+                                else None
+                            ),
+                            "section": str(metadata.get("section") or "")[:120],
+                            "tenant_id": document_access.tenant_id,
+                            "acl_tags": list(document_access.acl_tags),
+                            "strategy": str(metadata.get("strategy") or "")[:40],
+                            "content_preview": content[:240],
+                            "content_truncated": len(content) > 240,
+                        }
+                        for document_access, metadata, content in records[:50]
+                    ],
+                    "chunk_count": len(records),
+                    "chunks_truncated": len(records) > 50,
+                    "vectors": {
+                        "available": False,
+                        "reason": (
+                            "Raw vectors are held by the FAISS index and are "
+                            "not reconstructed by this read-only inspection."
+                        ),
+                    },
                     "note": (
                         "Index metadata and authorized document identifiers only; "
                         "unauthorized and pre-migration records are excluded."
@@ -1223,6 +1405,73 @@ class StudioRagLab:
         }
 
     # -- retrieval playground ---------------------------------------------
+    @staticmethod
+    def _query_embedding_info(retriever: Any, query: str) -> Dict[str, Any]:
+        """Describe the query embedding without triggering live provider calls."""
+
+        target = retriever
+        if isinstance(target, _CombinedRetriever):
+            target = target.primary
+        if isinstance(target, _UploadRetriever):
+            return {
+                "available": False,
+                "backend": "bm25",
+                "reason": (
+                    "BM25 lexical retrieval scores terms directly and does not "
+                    "embed the query."
+                ),
+            }
+        vectorstores = _iter_faiss_vectorstores(target)
+        if not vectorstores:
+            return {
+                "available": False,
+                "reason": (
+                    "No vector store is attached to the active retriever, so "
+                    "the query embedding cannot be inspected."
+                ),
+            }
+        embedder = getattr(vectorstores[0], "embedding_function", None)
+        if embedder is None:
+            return {
+                "available": False,
+                "reason": (
+                    "The vector store does not expose its embedding function."
+                ),
+            }
+        model = str(
+            getattr(embedder, "model", "")
+            or getattr(embedder, "model_name", "")
+            or type(embedder).__name__
+        )[:80]
+        dimensions = getattr(embedder, "dimensions", None)
+        if isinstance(embedder, FakeEmbeddingProvider):
+            started = time.perf_counter()
+            vector = embedder.embed_query(query)
+            return {
+                "available": True,
+                "backend": "fake-hash",
+                "model": model,
+                "dimensions": len(vector),
+                "vector_preview": [round(value, 6) for value in vector[:8]],
+                "latency_ms": round(
+                    (time.perf_counter() - started) * 1000, 3
+                ),
+                "note": (
+                    "Deterministic offline query vector; the full vector is "
+                    "not transported."
+                ),
+            }
+        return {
+            "available": False,
+            "model": model,
+            "dimensions": dimensions if isinstance(dimensions, int) else None,
+            "reason": (
+                "Previewing this query embedding would invoke the configured "
+                "live provider; the Studio does not make live calls during "
+                "inspection."
+            ),
+        }
+
     def _upload_hits(self, access: RetrievalAccess) -> List[RetrievalHit]:
         hits: List[RetrievalHit] = []
         for upload in self.uploads.list_for_access(access.fingerprint()):
@@ -1529,6 +1778,9 @@ class StudioRagLab:
             }
             for hit in result.hits
         ]
+        scores = [
+            float(hit.score) for hit in result.hits if hit.score is not None
+        ]
         return {
             "available": True,
             "source": source,
@@ -1553,6 +1805,29 @@ class StudioRagLab:
             "fallback_used": result.fallback_used,
             "primary_error_category": result.primary_error_category,
             "policy_version": result.policy_version,
+            "query_processing": {
+                "original": query,
+                "rewritten": rewritten_query,
+                "subqueries": subqueries,
+                "technique": technique,
+                "backend": result.backend or backend,
+            },
+            "embedding": self._query_embedding_info(base, query),
+            "authorization": {
+                "policy_version": result.policy_version,
+                "authorized_hits": len(hits),
+                "candidate_count": result.candidate_count,
+                "denied_count": result.denied_count,
+            },
+            "score_summary": {
+                "top": max(scores) if scores else None,
+                "min": min(scores) if scores else None,
+                "max": max(scores) if scores else None,
+                "interpretation": (
+                    "Scores come from the active backend and are only "
+                    "comparable within one run."
+                ),
+            },
             "corpus": {
                 "size": len(corpus or []),
                 "configured_backend": settings.retrieval_backend,

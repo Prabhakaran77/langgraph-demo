@@ -87,9 +87,15 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 | GET | `/api/studio/rag` | Accessible corpus + uploaded documents, backend/embedding availability |
 | POST | `/api/studio/rag/documents` | Upload document JSON (`filename`, `content` or `content_base64`) |
 | POST | `/api/studio/rag/chunking/run` | Run real chunking strategy comparison on a document |
+| GET | `/api/studio/rag/documents/{document_id}` | Parsed blocks, sections, normalization report, PDF page diagnostics |
 | POST | `/api/studio/rag/embedding/compare` | Measured embedding candidate comparison |
 | GET | `/api/studio/rag/vector-store` | Inspect configured FAISS/pgvector/upload state with ACL checks |
 | POST | `/api/studio/rag/retrieval/query` | Real retrieval query + advanced technique execution |
+| GET | `/api/studio/experiments` | Caller-scoped saved experiments |
+| POST | `/api/studio/experiments` | Save an experiment configuration + measured metrics |
+| GET | `/api/studio/experiments/compare` | Compare two caller-owned experiments and flag stale stages |
+| GET | `/api/studio/experiments/{experiment_id}` | Caller-owned experiment detail (404 otherwise) |
+| DELETE | `/api/studio/experiments/{experiment_id}` | Delete a caller-owned experiment |
 | GET | `/api/studio/workflow` | Actual compiled graph nodes/edges/routes and state schema |
 | GET | `/api/studio/tools` | Tool registry + trace-derived usage |
 | GET | `/api/studio/llm` | Active model, providers, router, cache, budgets, usage |
@@ -115,12 +121,23 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   parsed with the existing loader logic, stored process-locally under the caller's
   access fingerprint, and given caller tenant/ACL metadata. Other callers cannot list
   or retrieve them.
+- **RAG Studio layout** is stage-based: Document → Chunking → Embedding → Vector
+  store → Retrieval → Experiments. A shared document selector keeps context across
+  stages; users can jump directly or follow the guided next-stage footer.
+- **Document inspection** re-runs the real loader and returns structured blocks with
+  page/section/char/token counts, the section inventory, and a normalization report.
+  For PDFs it also returns per-page diagnostics (raw vs cleaned characters, kept vs
+  removed lines, and the removed running headers/footers/page numbers) so nothing is
+  silently dropped.
 - **Chunking strategies** preserve existing `recursive`, `heading`, and
   `sentence` behavior. `fixed` is now document-level: windows of the configured size
   run across page/section boundaries (they no longer restart per block), the
   configured overlap is honored, and every chunk records its character span,
   overlap with the previous chunk, and page/section provenance. The final chunk is
-  the remainder and may be shorter than the configured size. Additive strategies are:
+  the remainder and may be shorter than the configured size. `boundary_policy` can
+  explicitly select `page_aware` mode instead, which restarts windows at each block
+  (short pages intentionally yield short chunks) and records block-relative offsets.
+  Additive strategies are:
   - `structure`: one chunk per structural section/block, recursive split only when a
     block exceeds the size limit;
   - `sliding_window`: deterministic overlapping character windows with word-boundary
@@ -141,8 +158,14 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 - **Retrieval Playground** can query the configured retriever, caller uploads, or both.
   Techniques use existing modules: basic search, query rewrite, decomposition, BM25
   hybrid fusion, lexical reranking, and the advanced RAG pipeline. Responses include
-  hits/citations, latency, backend, candidate/denied counts, fallback flags, and policy
-  version.
+  hits/citations, latency, backend, candidate/denied counts, fallback flags, stage
+  metadata, and policy version. Query-embedding previews are only produced when it is
+  safe (a deterministic fake embedder); otherwise the response explains why the
+  embedding is not observable instead of triggering a live provider call.
+- **Experiments** are stored in the existing SQLite database and scoped by access
+  fingerprint. Comparing two runs flags changed stages and marks downstream
+  artifacts stale: chunking → embedding/index/retrieval; embedding → index/retrieval;
+  vector store → index/retrieval; retrieval-only changes → retrieval.
 
 ## Honest limitations
 
@@ -173,6 +196,8 @@ Dedicated tests:
   and the real VPN PDF.
 - `tests/test_studio_rag.py` — chunk extensions, upload parsing, embedding
   comparison, authorization filtering, retrieval scoping.
+- `tests/test_studio_experiments.py` — experiment persistence, caller isolation,
+  validation, and downstream-staleness comparison.
 - `tests/test_studio.py` — Studio API, auth/admin boundaries, workflow/tools/LLM,
   memory/checkpoint scoping, security, evaluation, infrastructure, analytics.
 - `tests/test_studio_traces.py` — real chat turn trace capture, privacy, scoping,

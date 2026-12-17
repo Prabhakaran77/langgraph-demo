@@ -18,6 +18,7 @@ from .evaluation import (
     inspect_datasets,
     run_evaluation,
 )
+from .experiments import ExperimentStore, compare_experiments
 from .infrastructure import inspect_infrastructure
 from .llm import inspect_llm
 from .memory import (
@@ -44,6 +45,7 @@ class ChunkingRunRequest(BaseModel):
     strategies: List[str] = Field(min_length=1, max_length=12)
     chunk_size: Optional[int] = Field(default=None, ge=1, le=20_000)
     chunk_overlap: Optional[int] = Field(default=None, ge=0, le=20_000)
+    boundary_policy: Optional[str] = None
 
 
 class EmbeddingCompareRequest(BaseModel):
@@ -68,6 +70,17 @@ class EvaluationRunRequest(BaseModel):
     k: int = Field(default=4, ge=1, le=20)
 
 
+class ExperimentCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: str = "chunking"
+    document_id: str = ""
+    document_title: str = ""
+    config: Dict[str, Any] = Field(default_factory=dict)
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    status: str = "completed"
+    error: str = ""
+
+
 class StudioService:
     """Composes the read-only Studio modules around one runtime."""
 
@@ -80,6 +93,7 @@ class StudioService:
         checkpointer: Any = None,
         traces: Optional[TraceStore] = None,
         rag: Optional[StudioRagLab] = None,
+        experiments: Optional[ExperimentStore] = None,
         project_root: Path = PROJECT_ROOT,
         settings: Any = None,
         manifest_path: Optional[Path] = None,
@@ -101,6 +115,7 @@ class StudioService:
             )
         )
         self.traces = traces or TraceStore()
+        self.experiments = experiments or ExperimentStore()
         if rag is not None:
             self.rag = rag
         else:
@@ -291,6 +306,7 @@ def register_studio_routes(
             strategies=list(payload.strategies),
             chunk_size=payload.chunk_size,
             chunk_overlap=payload.chunk_overlap,
+            boundary_policy=payload.boundary_policy,
         )
 
     @app.post("/api/studio/rag/embedding/compare")
@@ -310,6 +326,13 @@ def register_studio_routes(
     def studio_rag_vector_store(http_request: Request) -> Dict[str, Any]:
         access = context(http_request)
         return service.rag.vector_store(access)
+
+    @app.get("/api/studio/rag/documents/{document_id}")
+    def studio_rag_document(
+        document_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.document_detail(access, document_id)
 
     @app.post("/api/studio/rag/retrieval/query")
     def studio_rag_retrieval(
@@ -465,6 +488,89 @@ def register_studio_routes(
             "process_local": True,
             "scope": "access_fingerprint",
         }
+
+    # -- Experiments -------------------------------------------------------
+    @app.get("/api/studio/experiments")
+    def studio_experiments(
+        http_request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        kind: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        items = service.experiments.list_for_access(
+            access.fingerprint(), limit=limit, kind=kind
+        )
+        return {
+            "available": True,
+            "experiments": items,
+            "count": len(items),
+            "scope": "access_fingerprint",
+            "durable": True,
+            "backend": "sqlite",
+            "note": (
+                "Experiments are stored in the existing SQLite database and "
+                "scoped to the caller's access fingerprint."
+            ),
+        }
+
+    @app.post("/api/studio/experiments")
+    def studio_experiment_create(
+        payload: ExperimentCreateRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        try:
+            return service.experiments.save(
+                access,
+                name=payload.name,
+                kind=payload.kind,
+                document_id=payload.document_id,
+                document_title=payload.document_title,
+                config=payload.config,
+                metrics=payload.metrics,
+                status=payload.status,
+                error=payload.error,
+            )
+        except ValueError as exc:
+            raise StudioRequestError(str(exc)) from exc
+
+    @app.get("/api/studio/experiments/compare")
+    def studio_experiment_compare(
+        http_request: Request, left: str, right: str
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        left_item = service.experiments.get_for_access(
+            left, access.fingerprint()
+        )
+        right_item = service.experiments.get_for_access(
+            right, access.fingerprint()
+        )
+        if left_item is None or right_item is None:
+            raise StudioNotFoundError("Experiment not found.")
+        return {"available": True, **compare_experiments(left_item, right_item)}
+
+    @app.get("/api/studio/experiments/{experiment_id}")
+    def studio_experiment_detail(
+        experiment_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        item = service.experiments.get_for_access(
+            experiment_id, access.fingerprint()
+        )
+        if item is None:
+            raise StudioNotFoundError("Experiment not found.")
+        return {"available": True, "experiment": item}
+
+    @app.delete("/api/studio/experiments/{experiment_id}")
+    def studio_experiment_delete(
+        experiment_id: str, http_request: Request
+    ) -> Dict[str, bool]:
+        access = context(http_request)
+        deleted = service.experiments.delete_for_access(
+            experiment_id, access.fingerprint()
+        )
+        if not deleted:
+            raise StudioNotFoundError("Experiment not found.")
+        return {"deleted": True}
 
     # -- Infrastructure / Analytics ---------------------------------------
     @app.get("/api/studio/infrastructure")

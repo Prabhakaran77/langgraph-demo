@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   compareStudioEmbeddings,
+  compareStudioExperiments,
+  deleteStudioExperiment,
   getStudioAnalytics,
   getStudioDatasets,
+  getStudioDocument,
   getStudioEvaluationReport,
   getStudioInfrastructure,
   getStudioLlm,
@@ -18,11 +21,13 @@ import {
   getStudioVectorStore,
   getStudioWorkflow,
   inspectStudioText,
+  listStudioExperiments,
   listStudioSessions,
   listStudioTraces,
   queryStudioRetrieval,
   runStudioChunking,
   runStudioEvaluation,
+  saveStudioExperiment,
   uploadStudioDocument,
 } from './studio'
 
@@ -285,5 +290,69 @@ describe('studio client: errors', () => {
       }),
     )
     await expect(getStudioOverview()).rejects.toThrow('Bad Gateway')
+  })
+})
+
+describe('studio client: document and experiment endpoints', () => {
+  it('fetches document detail with an encoded id', async () => {
+    mockFetch({ available: true })
+    await getStudioDocument('doc/vpn guide')
+    expect(lastCall().url).toBe('/api/studio/rag/documents/doc%2Fvpn%20guide')
+    expect(methodOf(lastCall())).toBe('GET')
+  })
+
+  it('lists, saves, compares, and deletes experiments', async () => {
+    mockFetch({ available: true })
+    await listStudioExperiments()
+    expect(lastCall().url).toBe('/api/studio/experiments?limit=50')
+
+    mockFetch({ available: true })
+    await listStudioExperiments('chunking')
+    expect(lastCall().url).toBe('/api/studio/experiments?limit=50&kind=chunking')
+
+    const payload = {
+      name: 'baseline',
+      kind: 'chunking',
+      document_id: 'doc-1',
+      config: { chunking: { chunk_size: 400 } },
+      metrics: { chunks: 12 },
+    }
+    mockFetch({ id: 'exp_1' })
+    await saveStudioExperiment(payload)
+    const save = lastCall()
+    expect(save.url).toBe('/api/studio/experiments')
+    expect(methodOf(save)).toBe('POST')
+    expect(save.init?.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(bodyOf(save)).toEqual(payload)
+
+    mockFetch({ available: true })
+    await compareStudioExperiments('exp_1', 'exp_2')
+    expect(lastCall().url).toBe(
+      '/api/studio/experiments/compare?left=exp_1&right=exp_2',
+    )
+
+    mockFetch({ deleted: true })
+    await deleteStudioExperiment('exp_1')
+    const remove = lastCall()
+    expect(remove.url).toBe('/api/studio/experiments/exp_1')
+    expect(methodOf(remove)).toBe('DELETE')
+  })
+
+  it('posts the boundary policy with chunking requests', async () => {
+    mockFetch({ available: true })
+    await runStudioChunking({
+      document_id: 'doc-1',
+      strategies: ['fixed'],
+      chunk_size: 400,
+      chunk_overlap: 40,
+      boundary_policy: 'page_aware',
+    })
+    expect(bodyOf(lastCall())).toEqual({
+      document_id: 'doc-1',
+      strategies: ['fixed'],
+      chunk_size: 400,
+      chunk_overlap: 40,
+      boundary_policy: 'page_aware',
+    })
   })
 })

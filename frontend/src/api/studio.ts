@@ -129,6 +129,23 @@ export interface StudioFaissStatus {
   accessible_chunk_count?: number
   denied_chunk_count?: number
   scanned_chunks?: number
+  embedding?: { dimension: number; model: string; available: boolean }
+  chunks?: Array<{
+    chunk_id: string
+    document_id: string
+    title: string
+    version: string
+    page: number | null
+    section: string
+    tenant_id: string
+    acl_tags: string[]
+    strategy: string
+    content_preview: string
+    content_truncated: boolean
+  }>
+  chunk_count?: number
+  chunks_truncated?: boolean
+  vectors?: { available: boolean; reason: string }
   note?: string
 }
 
@@ -213,6 +230,118 @@ export interface StudioUploadResponse extends StudioUploadDocument {
   note?: string
 }
 
+export interface StudioDocumentBlock {
+  index: number
+  page: number | null
+  section: string
+  char_count: number
+  token_estimate: number
+  text: string
+  text_truncated: boolean
+}
+
+export interface StudioPdfPageDiagnostic {
+  page: number
+  section: string
+  raw_line_count: number
+  kept_line_count: number
+  removed_line_count: number
+  removed_lines: string[]
+  raw_chars: number
+  cleaned_chars: number
+  text: string
+  text_truncated: boolean
+}
+
+export interface StudioDocumentDetail {
+  available: boolean
+  document: Record<string, unknown>
+  original: {
+    filename: string
+    source_type: string
+    size_bytes: number | null
+    version: string
+    checksum: string
+    tenant_id: string
+    acl_tags: string[]
+    path_available: boolean
+  }
+  extracted: {
+    source_type: string
+    block_count: number
+    total_chars: number
+    token_estimate: number
+  }
+  normalization: {
+    applied: boolean
+    original_bytes: number | null
+    structured_chars: number
+    removed_pdf_lines: number | null
+    page_diagnostics: boolean
+    note: string
+  }
+  structure: {
+    section_count: number
+    sections: string[]
+    page_count: number
+    pages: number[]
+  }
+  blocks: StudioDocumentBlock[]
+  block_count: number
+  blocks_truncated: boolean
+  pdf_pages: StudioPdfPageDiagnostic[]
+  pdf_pages_truncated: boolean
+  pdf_error: string
+  process_local: boolean
+  note: string
+}
+
+export interface StudioExperiment {
+  id: string
+  name: string
+  kind: string
+  document_id: string
+  document_title: string
+  config: Record<string, unknown>
+  metrics: Record<string, unknown>
+  status: string
+  error: string
+  created_at: string
+  durable: boolean
+}
+
+export interface StudioExperimentList {
+  available: boolean
+  experiments: StudioExperiment[]
+  count: number
+  scope: string
+  durable: boolean
+  backend: string
+  note: string
+}
+
+export interface StudioExperimentRequest {
+  name: string
+  kind: string
+  document_id?: string
+  document_title?: string
+  config?: Record<string, unknown>
+  metrics?: Record<string, unknown>
+  status?: string
+  error?: string
+}
+
+export interface StudioExperimentCompare {
+  available: boolean
+  left: StudioExperiment
+  right: StudioExperiment
+  same_document: boolean
+  changed: Record<string, boolean>
+  stale_downstream: string[]
+  requires_reprocessing: boolean
+  summary: string
+}
+
 export interface StudioChunkPreview {
   chunk_id: string
   ordinal: number
@@ -262,6 +391,7 @@ export interface StudioChunkingRun {
     strategies: string[]
     chunk_size: number | null
     chunk_overlap: number | null
+    boundary_policy?: string
   }
   strategies: StudioChunkingStrategyResult[]
   latency_ms: number
@@ -286,6 +416,8 @@ export interface StudioEmbeddingCandidate {
   vector_norm?: number
   vector_bytes_estimate?: number
   storage_bytes_estimate?: number
+  vector_preview?: number[]
+  query_vector_preview?: number[]
   offline_probe?: boolean
   note?: string
 }
@@ -299,6 +431,8 @@ export interface StudioEmbeddingCompare {
   candidates: StudioEmbeddingCandidate[]
   settings: Record<string, unknown>
   process_local: boolean
+  tokenization: { available: boolean; reason: string }
+  vector_preview_note: string
   note: string
 }
 
@@ -339,6 +473,35 @@ export interface StudioRetrievalResponse {
   corpus?: { size: number; configured_backend: string }
   notes?: string[]
   process_local?: boolean
+  query_processing?: {
+    original: string
+    rewritten: string | null
+    subqueries: string[] | null
+    technique: string
+    backend: string
+  }
+  embedding?: {
+    available: boolean
+    backend?: string
+    model?: string
+    dimensions?: number | null
+    vector_preview?: number[]
+    latency_ms?: number
+    reason?: string
+    note?: string
+  }
+  authorization?: {
+    policy_version: string
+    authorized_hits: number
+    candidate_count: number
+    denied_count: number
+  }
+  score_summary?: {
+    top: number | null
+    min: number | null
+    max: number | null
+    interpretation: string
+  }
 }
 
 export interface StudioWorkflowNode {
@@ -850,6 +1013,7 @@ export interface StudioChunkingRequest {
   strategies: string[]
   chunk_size?: number
   chunk_overlap?: number
+  boundary_policy?: 'continuous' | 'page_aware'
 }
 
 export interface StudioEmbeddingRequest {
@@ -889,6 +1053,14 @@ export async function getStudioOverview(): Promise<StudioOverview> {
 
 export async function getStudioRag(): Promise<StudioRagOverview> {
   return readJson<StudioRagOverview>(await fetch('/api/studio/rag'))
+}
+
+export async function getStudioDocument(
+  documentId: string,
+): Promise<StudioDocumentDetail> {
+  return readJson<StudioDocumentDetail>(
+    await fetch(`/api/studio/rag/documents/${encodeURIComponent(documentId)}`),
+  )
 }
 
 export async function uploadStudioDocument(
@@ -1072,5 +1244,58 @@ export async function getStudioInfrastructure(): Promise<StudioInfrastructureRes
 export async function getStudioAnalytics(): Promise<StudioAnalyticsResponse> {
   return readJson<StudioAnalyticsResponse>(
     await fetch('/api/studio/analytics'),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Experiments
+// ---------------------------------------------------------------------------
+
+export async function listStudioExperiments(
+  kind?: string,
+): Promise<StudioExperimentList> {
+  return readJson<StudioExperimentList>(
+    await fetch(withQuery('/api/studio/experiments', { limit: 50, kind })),
+  )
+}
+
+export async function saveStudioExperiment(
+  payload: StudioExperimentRequest,
+): Promise<StudioExperiment> {
+  return readJson<StudioExperiment>(
+    await fetch('/api/studio/experiments', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function getStudioExperiment(
+  experimentId: string,
+): Promise<{ available: boolean; experiment: StudioExperiment }> {
+  return readJson<{ available: boolean; experiment: StudioExperiment }>(
+    await fetch(`/api/studio/experiments/${encodeURIComponent(experimentId)}`),
+  )
+}
+
+export async function deleteStudioExperiment(
+  experimentId: string,
+): Promise<{ deleted: boolean }> {
+  return readJson<{ deleted: boolean }>(
+    await fetch(`/api/studio/experiments/${encodeURIComponent(experimentId)}`, {
+      method: 'DELETE',
+    }),
+  )
+}
+
+export async function compareStudioExperiments(
+  left: string,
+  right: string,
+): Promise<StudioExperimentCompare> {
+  return readJson<StudioExperimentCompare>(
+    await fetch(
+      withQuery('/api/studio/experiments/compare', { left, right }),
+    ),
   )
 }

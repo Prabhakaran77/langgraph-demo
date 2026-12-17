@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from support_agent.platform.services import build_platform_services
@@ -506,11 +507,22 @@ def test_vector_store_filters_index_records_by_authorization(
     assert faiss["denied_chunk_count"] == 2
     assert faiss["scanned_chunks"] == 3
     assert [item["document_id"] for item in faiss["documents"]] == ["doc-employee"]
+    assert faiss["chunk_count"] == 1
+    assert faiss["chunks"][0]["chunk_id"] == "chk-1"
+    assert faiss["chunks"][0]["document_id"] == "doc-employee"
+    assert faiss["chunks"][0]["tenant_id"] == "demo"
+    assert faiss["chunks"][0]["acl_tags"] == ["employee"]
+    assert faiss["chunks"][0]["content_preview"] == "employee chunk"
+    assert faiss["chunks_truncated"] is False
+    assert faiss["embedding"]["dimension"] == 8
+    assert faiss["vectors"]["available"] is False
+    assert "FAISS index" in faiss["vectors"]["reason"]
     assert employee["pgvector"]["available"] is False
     assert "DATABASE_URL" in employee["pgvector"]["reason"]
 
     admin = lab.vector_store(ADMIN)
     assert admin["faiss"]["accessible_document_count"] == 2
+    assert admin["faiss"]["chunk_count"] == 2
     assert {
         item["document_id"] for item in admin["faiss"]["documents"]
     } == {"doc-admin", "doc-employee"}
@@ -679,3 +691,260 @@ def test_access_error_is_401_not_a_studio_payload(temp_db) -> None:
     response = client.get("/api/studio/rag")
     assert response.status_code == 401
     assert response.json()["detail"] == "Authentication required."
+
+
+# ---------------------------------------------------------------------------
+# Document processing explorer
+# ---------------------------------------------------------------------------
+
+
+def test_document_detail_for_an_upload_reports_real_blocks(temp_db) -> None:
+    client = _client()
+    document = _upload(client)
+
+    response = client.get(f"/api/studio/rag/documents/{document['document_id']}")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["available"] is True
+    assert body["document"]["document_id"] == document["document_id"]
+    assert body["original"]["filename"] == "vpn-notes.md"
+    assert body["original"]["source_type"] == "markdown"
+    assert body["original"]["path_available"] is True
+    assert body["extracted"]["block_count"] >= 1
+    assert body["extracted"]["total_chars"] > 0
+    assert body["extracted"]["token_estimate"] > 0
+    assert body["normalization"]["applied"] is True
+    assert body["normalization"]["structured_chars"] == body["extracted"]["total_chars"]
+    assert body["normalization"]["page_diagnostics"] is False
+    assert body["structure"]["section_count"] >= 1
+    assert body["blocks"]
+    first = body["blocks"][0]
+    assert first["index"] == 1
+    assert first["char_count"] > 0
+    assert first["text"]
+    assert body["pdf_pages"] == []
+    assert body["blocks_truncated"] is False
+    assert body["process_local"] is True
+
+
+def test_document_detail_for_the_pdf_reports_pages_and_removed_lines(temp_db) -> None:
+    client = _client()
+
+    page = client.get("/api/studio/rag/documents/doc-vpn-user-guide")
+    assert page.status_code == 200, page.text
+    body = page.json()
+    assert body["original"]["source_type"] == "pdf"
+    assert body["pdf_error"] == ""
+    assert len(body["pdf_pages"]) == 28
+    assert body["pdf_pages"][0]["page"] == 1
+    assert [item["page"] for item in body["pdf_pages"]] == list(range(1, 29))
+    assert any(item["removed_line_count"] > 0 for item in body["pdf_pages"])
+    for item in body["pdf_pages"]:
+        assert item["section"]
+        assert item["raw_line_count"] >= item["kept_line_count"]
+        assert item["removed_line_count"] == (
+            item["raw_line_count"] - item["kept_line_count"]
+        )
+        assert item["cleaned_chars"] >= 0
+        assert isinstance(item["removed_lines"], list)
+    assert body["normalization"]["page_diagnostics"] is True
+    assert isinstance(body["normalization"]["removed_pdf_lines"], int)
+    assert body["structure"]["page_count"] == 28
+
+
+def test_document_detail_enforces_access(temp_db) -> None:
+    current = {"access": EMPLOYEE}
+    runtime = AgentRuntime(production_agent=_Graph(), model_name="Offline")
+    client = TestClient(
+        create_app(runtime, access_resolver=lambda request: current["access"])
+    )
+    document = _upload(client)
+
+    # The admin-only corpus runbook is hidden from an employee.
+    assert (
+        client.get("/api/studio/rag/documents/doc-vpn-admin-runbook").status_code
+        == 404
+    )
+    assert (
+        client.get("/api/studio/rag/documents/not-a-document").status_code == 404
+    )
+
+    current["access"] = OTHER
+    assert (
+        client.get(f"/api/studio/rag/documents/{document['document_id']}").status_code
+        == 404
+    )
+
+
+# ---------------------------------------------------------------------------
+# Boundary policy, embedding previews, retrieval stages
+# ---------------------------------------------------------------------------
+
+
+MULTI_BLOCK = (
+    "# First section\n\n"
+    + "alpha " * 80
+    + "\n\n# Second section\n\n"
+    + "beta " * 80
+)
+
+
+def test_chunking_boundary_policy_is_explicit(temp_db) -> None:
+    client = _client()
+    document = _upload(client, filename="sections.md", content=MULTI_BLOCK)
+
+    continuous = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document["document_id"],
+            "strategies": ["fixed"],
+            "chunk_size": 120,
+            "chunk_overlap": 20,
+            "boundary_policy": "continuous",
+        },
+    )
+    page_aware = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document["document_id"],
+            "strategies": ["fixed"],
+            "chunk_size": 120,
+            "chunk_overlap": 20,
+            "boundary_policy": "page_aware",
+        },
+    )
+    assert continuous.status_code == 200, continuous.text
+    assert page_aware.status_code == 200, page_aware.text
+    continuous_chunks = continuous.json()["strategies"][0]["chunks"]
+    page_aware_chunks = page_aware.json()["strategies"][0]["chunks"]
+    assert continuous.json()["requested"]["boundary_policy"] == "continuous"
+    assert page_aware.json()["requested"]["boundary_policy"] == "page_aware"
+    assert continuous_chunks[0]["metadata"]["offset_scope"] == "document"
+    assert page_aware_chunks[0]["metadata"]["offset_scope"] == "block"
+    assert page_aware_chunks[0]["metadata"]["block_index"] == 1
+    assert {item["metadata"]["block_index"] for item in page_aware_chunks} == {1, 2}
+    # Continuous mode can fill the first window across the section boundary.
+    assert continuous_chunks[0]["char_count"] >= page_aware_chunks[0]["char_count"]
+
+    invalid = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document["document_id"],
+            "strategies": ["fixed"],
+            "boundary_policy": "magic",
+        },
+    )
+    assert invalid.status_code == 422
+
+
+def test_embedding_compare_returns_actual_vector_previews(temp_db, monkeypatch) -> None:
+    monkeypatch.delenv("ALLOW_LIVE_PROVIDER_CALLS", raising=False)
+    client = _client()
+
+    body = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"texts": ["restart the vpn client", "vpn tunnel down"], "dimensions": [32]},
+    ).json()
+
+    assert body["tokenization"]["available"] is False
+    assert "token" in body["tokenization"]["reason"].casefold()
+    assert "first 8 dimensions" in body["vector_preview_note"]
+    fake = next(item for item in body["candidates"] if item["provider"] == "fake")
+    assert len(fake["vector_preview"]) == 8
+    assert len(fake["query_vector_preview"]) == 8
+    assert all(-1.0 <= value <= 1.0 for value in fake["vector_preview"])
+    assert fake["dimensions"] == 32
+
+
+def test_retrieval_reports_lifecycle_stages_for_uploads(temp_db) -> None:
+    client = _client()
+    _upload(client)
+
+    body = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={"query": "restart VPN client", "source": "uploads"},
+    ).json()
+
+    assert body["available"] is True
+    assert body["query_processing"]["original"] == "restart VPN client"
+    assert body["query_processing"]["technique"] == "basic"
+    assert body["query_processing"]["backend"] == "uploads-bm25"
+    assert body["embedding"]["available"] is False
+    assert body["embedding"]["backend"] == "bm25"
+    assert "does not embed" in body["embedding"]["reason"]
+    assert body["authorization"]["authorized_hits"] == body["hit_count"]
+    assert body["authorization"]["policy_version"] == body["policy_version"]
+    assert body["score_summary"]["interpretation"]
+    assert body["score_summary"]["max"] == body["score_summary"]["top"]
+
+
+def test_retrieval_reports_embedding_limitation_for_configured_retriever(temp_db) -> None:
+    platform = build_platform_services(
+        retriever=InMemoryRetriever([_hit()]),
+        db_path=Path(temp_db),
+        discover_mcp=False,
+    )
+    runtime = AgentRuntime(
+        production_agent=_Graph(), model_name="Offline", platform=platform
+    )
+    client = TestClient(
+        create_app(runtime, access_resolver=lambda request: EMPLOYEE)
+    )
+
+    body = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={"query": "install vpn", "source": "configured"},
+    ).json()
+
+    assert body["available"] is True
+    assert body["embedding"]["available"] is False
+    assert "vector store" in body["embedding"]["reason"].casefold()
+
+
+def test_pdf_page_diagnostics_reports_empty_pages(tmp_path) -> None:
+    from pypdf import PdfWriter
+
+    from support_agent.rag.loaders import LoaderError, load_pdf, pdf_page_diagnostics
+    from support_agent.rag.models import DocumentSpec
+
+    path = tmp_path / "blank.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    with path.open("wb") as handle:
+        writer.write(handle)
+    spec = DocumentSpec(
+        id="doc-blank",
+        title="Blank PDF",
+        source="blank.pdf",
+        source_type="pdf",
+        version="1.0",
+        path=path,
+    )
+
+    report = pdf_page_diagnostics(spec, path)
+    assert len(report) == 1
+    assert report[0]["page"] == 1
+    assert report[0]["text"] == ""
+    assert report[0]["cleaned_chars"] == 0
+    assert report[0]["removed_line_count"] == 0
+
+    with pytest.raises(LoaderError, match="no extractable text"):
+        load_pdf(spec, path)
+
+
+def test_uploaded_unicode_text_survives_the_loader(temp_db) -> None:
+    client = _client()
+    document = _upload(
+        client,
+        filename="unicode.md",
+        content="# Ünïcode guide\n\n✅ Café setup with e\u0301 and 日本語 text.",
+    )
+
+    body = client.get(
+        f"/api/studio/rag/documents/{document['document_id']}"
+    ).json()
+    joined = "\n".join(block["text"] for block in body["blocks"])
+    assert "Ünïcode guide" in "\n".join(body["structure"]["sections"])
+    assert "Café" in joined
+    assert "日本語" in joined
+    assert body["structure"]["section_count"] >= 1

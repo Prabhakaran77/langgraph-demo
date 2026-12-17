@@ -25,6 +25,7 @@ import {
   StudioStat,
   UnavailableNotice,
 } from './StudioUi'
+import SaveExperimentForm from './SaveExperimentForm'
 
 interface DocumentOption {
   id: string
@@ -37,6 +38,7 @@ interface ChunkingPlaygroundProps {
   failClosed: string[]
   documentId: string
   onDocumentIdChange: (value: string) => void
+  documentTitle?: string
 }
 
 function numberMeta(metadata: Record<string, unknown>, key: string): number | null {
@@ -89,6 +91,16 @@ function ChunkBoundaryMap({ result }: { result: StudioChunkingStrategyResult }) 
       <p className="studio__muted">
         Boundary tracking is available for strategies that report character
         offsets (fixed-size runs). This strategy does not expose offsets.
+      </p>
+    )
+  }
+  const scope = located[0].metadata.offset_scope
+  if (scope === 'block') {
+    return (
+      <p className="studio__muted">
+        Page-aware mode reports block-relative offsets, so a single document-wide
+        boundary map would be misleading. Switch the boundary policy to
+        continuous to visualize overlap across the document.
       </p>
     )
   }
@@ -195,6 +207,18 @@ function ChunkRow({
               {formatNumber(chunk.char_count)} characters long.
             </p>
           ) : null}
+          {overlap ? (
+            <div className="studio__overlap">
+              <strong>Overlap with the previous chunk ({overlap} chars)</strong>
+              <pre className="studio__chunk-text studio__chunk-text--overlap">
+                {(chunk.content ?? chunk.preview).slice(0, overlap)}
+              </pre>
+              <p className="studio__muted">
+                These leading characters are shared with the end of the previous
+                chunk.
+              </p>
+            </div>
+          ) : null}
           <div className="studio__chunk-meta">
             <span className="studio__tag">{chunk.section || 'no section'}</span>
             {pages.length ? (
@@ -225,11 +249,25 @@ function StrategyResult({
   result,
   expanded,
   onToggle,
+  query,
+  page,
 }: {
   result: StudioChunkingStrategyResult
   expanded: string
   onToggle: (key: string) => void
+  query: string
+  page: string
 }) {
+  const normalizedQuery = query.trim().toLowerCase()
+  const pageNumber = page.trim() ? Number(page) : null
+  const filtered = result.chunks.filter((chunk) => {
+    if (pageNumber !== null && Number.isFinite(pageNumber) && chunk.page !== pageNumber) {
+      return false
+    }
+    if (!normalizedQuery) return true
+    const haystack = `${chunk.chunk_id} ${chunk.preview} ${chunk.content ?? ''}`.toLowerCase()
+    return haystack.includes(normalizedQuery)
+  })
   return (
     <section className="studio__chunk-result">
       <header className="studio__chunk-result-head">
@@ -269,19 +307,30 @@ function StrategyResult({
             ) : null}
           </div>
           <ChunkBoundaryMap result={result} />
-          <div className="studio__chunk-list">
-            {result.chunks.map((chunk) => {
-              const key = `${result.strategy}:${chunk.chunk_id}`
-              return (
-                <ChunkRow
-                  chunk={chunk}
-                  expanded={expanded === key}
-                  onToggle={() => onToggle(key)}
-                  key={key}
-                />
-              )
-            })}
-          </div>
+          {filtered.length ? (
+            <div className="studio__chunk-list">
+              {filtered.map((chunk) => {
+                const key = `${result.strategy}:${chunk.chunk_id}`
+                return (
+                  <ChunkRow
+                    chunk={chunk}
+                    expanded={expanded === key}
+                    onToggle={() => onToggle(key)}
+                    key={key}
+                  />
+                )
+              })}
+            </div>
+          ) : (
+            <EmptyState title="No loaded chunks match the filter.">
+              Filtering applies to the chunks loaded in this preview.
+            </EmptyState>
+          )}
+          {normalizedQuery || pageNumber !== null ? (
+            <p className="studio__muted">
+              Matching {filtered.length} of {result.chunks.length} loaded chunks.
+            </p>
+          ) : null}
           {result.chunks_truncated ? (
             <p className="studio__muted">
               Showing first {result.preview_count ?? result.chunks.length} of{' '}
@@ -301,10 +350,16 @@ export default function ChunkingPlayground({
   failClosed,
   documentId,
   onDocumentIdChange,
+  documentTitle = '',
 }: ChunkingPlaygroundProps) {
   const [selected, setSelected] = useState<string[]>(['recursive'])
   const [chunkSize, setChunkSize] = useState('')
   const [chunkOverlap, setChunkOverlap] = useState('')
+  const [boundaryPolicy, setBoundaryPolicy] = useState<'continuous' | 'page_aware'>(
+    'continuous',
+  )
+  const [chunkQuery, setChunkQuery] = useState('')
+  const [pageFilter, setPageFilter] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [run, setRun] = useState<StudioChunkingRun | null>(null)
@@ -359,6 +414,7 @@ export default function ChunkingPlayground({
         strategies: selected,
         chunk_size: size.value ?? undefined,
         chunk_overlap: usesOverlap ? overlap.value ?? undefined : undefined,
+        boundary_policy: includesFixed ? boundaryPolicy : undefined,
       })
       setRun(result)
     } catch (caught) {
@@ -508,15 +564,41 @@ export default function ChunkingPlayground({
           chunking is not supported.
         </p>
         {includesFixed ? (
+          <label className="studio__field studio__field--narrow">
+            <span title="Whether fixed-size windows may continue across page and section boundaries.">
+              Page boundary policy
+            </span>
+            <select
+              value={boundaryPolicy}
+              onChange={(event) =>
+                setBoundaryPolicy(event.target.value as 'continuous' | 'page_aware')
+              }
+            >
+              <option value="continuous">Continuous across pages</option>
+              <option value="page_aware">Page-aware (restart per page)</option>
+            </select>
+          </label>
+        ) : null}
+        {includesFixed ? (
           <div className="studio__notice">
             <div>
               <strong>How fixed-size chunking behaves</strong>
-              <p>
-                The whole document is sliced into windows of the configured
-                size. Page and section boundaries do not reset the window. The
-                final chunk contains the remainder, so it is expected to be
-                shorter than the configured size.
-              </p>
+              {boundaryPolicy === 'continuous' ? (
+                <p>
+                  The whole document is sliced into windows of the configured
+                  size. Page and section boundaries do not reset the window, and
+                  each chunk records its start/end page. The final chunk contains
+                  the remainder, so it is expected to be shorter than the
+                  configured size.
+                </p>
+              ) : (
+                <p>
+                  Windows restart at every page/section block, so a short page
+                  yields a short chunk by design. This preserves page
+                  provenance exactly; the final chunk of each page may also be
+                  shorter than the configured size.
+                </p>
+              )}
             </div>
           </div>
         ) : null}
@@ -534,6 +616,11 @@ export default function ChunkingPlayground({
           </span>
           <span>{size.value ?? 'default'} chars</span>
           {usesOverlap ? <span>{overlap.value ?? 0} overlap</span> : null}
+          {includesFixed ? (
+            <span>
+              {boundaryPolicy === 'continuous' ? 'continuous' : 'page-aware'}
+            </span>
+          ) : null}
         </div>
         <form onSubmit={(event) => void handleRun(event)}>
           <div className="studio__form-actions">
@@ -557,16 +644,72 @@ export default function ChunkingPlayground({
               {formatMs(run.latency_ms)} total
               {run.measurement.process_local ? ' · process-local' : ''}.
             </p>
+            <div className="studio__chunk-filters">
+              <label className="studio__field">
+                <span>Search loaded chunks</span>
+                <input
+                  type="search"
+                  value={chunkQuery}
+                  onChange={(event) => setChunkQuery(event.target.value)}
+                  placeholder="Text, chunk ID…"
+                />
+              </label>
+              <label className="studio__field studio__field--narrow">
+                <span>Page</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={pageFilter}
+                  onChange={(event) => setPageFilter(event.target.value)}
+                  placeholder="Any"
+                />
+              </label>
+            </div>
             <div className="studio__chunk-results">
               {run.strategies.map((result) => (
                 <StrategyResult
                   result={result}
                   expanded={expanded}
                   onToggle={toggleExpanded}
+                  query={chunkQuery}
+                  page={pageFilter}
                   key={result.strategy}
                 />
               ))}
             </div>
+            {documentId ? (
+              <SaveExperimentForm
+                kind="chunking"
+                documentId={documentId}
+                documentTitle={documentTitle}
+                defaultName={`Chunking · ${run.requested.strategies.join(', ')}`}
+                config={{
+                  chunking: {
+                    strategies: run.requested.strategies,
+                    chunk_size: run.requested.chunk_size,
+                    chunk_overlap: run.requested.chunk_overlap,
+                    boundary_policy:
+                      run.requested.boundary_policy ?? 'continuous',
+                  },
+                }}
+                metrics={{
+                  strategies: run.strategies.length,
+                  chunks: run.strategies.reduce(
+                    (total, item) => total + item.chunk_count,
+                    0,
+                  ),
+                  total_chars: run.strategies.reduce(
+                    (total, item) => total + item.total_chars,
+                    0,
+                  ),
+                  total_tokens: run.strategies.reduce(
+                    (total, item) => total + item.total_tokens,
+                    0,
+                  ),
+                  latency_ms: run.latency_ms,
+                }}
+              />
+            ) : null}
           </>
         ) : (
           <EmptyState title="No chunks yet.">
