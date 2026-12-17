@@ -14,7 +14,6 @@ from support_agent.rag.access import DocumentAccess, RetrievalAccess
 from support_agent.rag.models import RetrievalHit
 from support_agent.rag.retrieval import InMemoryRetriever
 from support_agent.web import AgentRuntime, create_app
-
 from tests.conftest import ScriptedChatLLM, ScriptedStructuredLLM
 
 EMPLOYEE = RetrievalAccess(
@@ -48,7 +47,7 @@ class _CheckpointTuple:
     }
     metadata = {"step": 2, "source": "loop"}
     parent_config = {"configurable": {"thread_id": "s", "checkpoint_id": "cp-0"}}
-    pending_writes = [("task-1", "messages", {"value": "never returned"})]
+    pending_writes = [("task-1", "messages", {"value": "PENDING-WRITE-SENTINEL"})]
 
 
 class _Checkpointer:
@@ -329,7 +328,7 @@ def test_memory_sessions_checkpoints_and_cross_owner_isolation(temp_db) -> None:
     assert checkpoint["channels"] == ["messages"]
     assert checkpoint["pending_write_count"] == 1
     assert checkpoint["pending_write_channels"] == {"messages": 1}
-    assert "never returned" not in json.dumps(checkpoints)
+    assert "PENDING-WRITE-SENTINEL" not in json.dumps(checkpoints)
 
     current["access"] = OTHER
     assert client.get("/api/studio/memory/sessions").json()["count"] == 0
@@ -375,7 +374,9 @@ def test_memory_records_are_principal_scoped(temp_db) -> None:
     assert listed["mode"] == "list"
     assert listed["tenant_scoped"] is True
     assert listed["records"][0]["content"] == "VPN certificate expired yesterday"
-    assert listed["records"][0]["principal_id"] == EMPLOYEE.principal_id
+    # Owner identifiers stay internal; only the record projection is returned.
+    assert "principal_id" not in listed["records"][0]
+    assert "tenant_id" not in listed["records"][0]
 
     searched = client.get(
         "/api/studio/memory/records", params={"query": "certificate"}

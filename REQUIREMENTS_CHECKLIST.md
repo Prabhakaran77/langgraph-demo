@@ -805,26 +805,26 @@ This section tracks the separate AI Agent Studio requested on 2026-12-17. The ex
 
 | ✔ | ID | Requirement | Baseline | Target | Acceptance evidence |
 | --- | --- | --- | --- | --- | --- |
-| [~] | STUDIO-01 | Preserve the existing Chat screen, endpoints, SSE payloads, and tests. | Existing | Studio | Existing regression suite + `App.tsx` view switch |
-| [~] | STUDIO-02 | Add an `AI Agent Studio` navigation item accessible separately from Chat. | Missing | Studio | `Sidebar.tsx`, `StudioWorkspace.tsx` |
-| [~] | STUDIO-03 | Reuse the existing stack, runtime, services, retriever, session store, and checkpointer without new dependencies. | Existing | Studio | Diff + dependency manifests unchanged |
-| [~] | STUDIO-04 | Resolve every Studio API call through the real authentication boundary and rate limiter; fail closed with 401/403. | Existing | Studio | Studio HTTP access tests |
-| [~] | STUDIO-05 | Scope uploads, traces, sessions, memory, uploads, and trace/analytics views to the caller's access fingerprint; never expose other callers' conversations or state. | Missing | Studio | Cross-access isolation tests |
-| [~] | STUDIO-06 | Keep admin-only approvals, audit, jobs, and process-wide cost/provider views admin-gated. | Existing | Studio | Non-admin 403 / redacted UI tests |
-| [~] | STUDIO-07 | RAG Studio: upload a document (Markdown, HTML, plain text, or PDF via base64 JSON) and list accessible corpus/uploaded documents. | Missing | Studio | Upload + listing tests |
-| [~] | STUDIO-08 | RAG Studio: run actual chunking experiments with existing strategies plus additive structural, sliding-window, semantic-embedding, and parent-child strategies; keep existing `semantic` fail-closed. | Existing / Missing | Studio | Chunking tests + `test_semantic_chunking_fails_closed` |
-| [~] | STUDIO-09 | RAG Studio: compare embedding models/candidates using measured local results and explicitly report live providers as unavailable when blocked. | Partial | Studio | Embedding comparison tests |
-| [~] | STUDIO-10 | RAG Studio: inspect the actual configured FAISS vector store/index and pgvector/upload state with authorization filtering. | Missing | Studio | Vector inspection tests |
-| [~] | STUDIO-11 | RAG Studio: execute real retrieval queries, including advanced techniques, and display citations, scores, timings, denials, and policy metadata. | Existing / Missing | Studio | Retrieval lab tests |
-| [~] | STUDIO-12 | Agent Workflow Explorer: visualize the compiled LangGraph graph (nodes, edges, conditional routes) from the actual runtime. | Missing | Studio | Workflow API + SVG graph tests |
-| [~] | STUDIO-13 | Tools Explorer: inspect the real tool registry (schemas, risk, ACL tags, approval flags) and trace-derived usage statistics. | Existing / Missing | Studio | Tool explorer tests |
-| [~] | STUDIO-14 | LLM Explorer: inspect active model, provider/model catalog, routing policy, cache/budget status, and live availability. | Existing / Missing | Studio | LLM explorer tests |
-| [~] | STUDIO-15 | Memory & State Explorer: inspect caller-owned sessions, state summaries, checkpoint metadata, and scoped memory records. | Existing / Missing | Studio | Memory/checkpoint scoping tests |
-| [~] | STUDIO-16 | Security & Guardrails: show real guardrail/tool policies, run a real guardrail inspection, and expose approvals/audit only to admins. | Existing / Missing | Studio | Security tests |
-| [~] | STUDIO-17 | Evaluation Lab: inspect real datasets, run/report retrieval and answer evaluation, and show release-gate/contamination results. | Existing / Missing | Studio | Evaluation tests |
-| [~] | STUDIO-18 | Execution Tracing & Debugging: capture real chat turn traces (node updates, callback spans, tools, LLM calls, timings, tokens, evaluations, corrections, errors) without prompts/secrets. | Partial / Missing | Studio | Real chat trace + privacy tests |
-| [~] | STUDIO-19 | Infrastructure & Deployment: show runtime-derived topology, health/checkpoint/session/job/MCP/telemetry status, and actual repository deployment artifacts. | Missing | Studio | Infrastructure tests |
-| [~] | STUDIO-20 | Cost & Performance Analytics: show caller-scoped trace metrics (latency p50/p95, tokens, tools, models, error rate) and admin-gated platform cost/metrics backed only by real data. | Missing | Studio | Analytics tests |
-| [~] | STUDIO-21 | Every Studio view has loading, empty, error, refresh, and explicit unavailable/blocked states; never fabricate mock metrics. | Missing | Studio | Frontend tests + UI states |
-| [~] | STUDIO-22 | Document Studio architecture, APIs, security/scoping, data sources, limitations, and commands. | Missing | Studio | `docs/AI_AGENT_STUDIO.md` |
-| [~] | STUDIO-23 | Add backend and frontend tests and keep the full regression suite, lint, and build green. | Existing | Studio | `pytest`, `ruff`, `npm test`, `npm run lint`, `npm run build` |
+| [x] | STUDIO-01 | Preserve the existing Chat screen, endpoints, SSE payloads, and tests. | Existing | Studio | Existing regression suite + `App.tsx` view switch |
+| [x] | STUDIO-02 | Add an `AI Agent Studio` navigation item accessible separately from Chat. | Missing | Studio | `Sidebar.tsx`, `StudioWorkspace.tsx` |
+| [x] | STUDIO-03 | Reuse the existing stack, runtime, services, retriever, session store, and checkpointer without new dependencies. | Existing | Studio | Diff + dependency manifests unchanged |
+| [x] | STUDIO-04 | Resolve every Studio API call through the real authentication boundary and rate limiter; fail closed with 401/403. | Existing | Studio | Studio HTTP access tests |
+| [x] | STUDIO-05 | Scope uploads, traces, sessions, memory, uploads, and trace/analytics views to the caller's access fingerprint; never expose other callers' conversations or state. | Missing | Studio | Cross-access isolation tests |
+| [x] | STUDIO-06 | Keep admin-only approvals, audit, jobs, and process-wide cost/provider views admin-gated. | Existing | Studio | Non-admin 403 / redacted UI tests |
+| [x] | STUDIO-07 | RAG Studio: upload a document (Markdown, HTML, plain text, or PDF via base64 JSON) and list accessible corpus/uploaded documents. | Missing | Studio | Upload + listing tests |
+| [x] | STUDIO-08 | RAG Studio: run actual chunking experiments with existing strategies plus additive structural, sliding-window, semantic-embedding, and parent-child strategies; keep existing `semantic` fail-closed. | Existing / Missing | Studio | Chunking tests + `test_semantic_chunking_fails_closed` |
+| [x] | STUDIO-09 | RAG Studio: compare embedding models/candidates using measured local results and explicitly report live providers as unavailable when blocked. | Partial | Studio | Embedding comparison tests |
+| [x] | STUDIO-10 | RAG Studio: inspect the actual configured FAISS vector store/index and pgvector/upload state with authorization filtering. | Missing | Studio | Vector inspection tests |
+| [x] | STUDIO-11 | RAG Studio: execute real retrieval queries, including advanced techniques, and display citations, scores, timings, denials, and policy metadata. | Existing / Missing | Studio | Retrieval lab tests |
+| [x] | STUDIO-12 | Agent Workflow Explorer: visualize the compiled LangGraph graph (nodes, edges, conditional routes) from the actual runtime. | Missing | Studio | Workflow API + SVG graph tests |
+| [x] | STUDIO-13 | Tools Explorer: inspect the real tool registry (schemas, risk, ACL tags, approval flags) and trace-derived usage statistics. | Existing / Missing | Studio | Tool explorer tests |
+| [x] | STUDIO-14 | LLM Explorer: inspect active model, provider/model catalog, routing policy, cache/budget status, and live availability. | Existing / Missing | Studio | LLM explorer tests |
+| [x] | STUDIO-15 | Memory & State Explorer: inspect caller-owned sessions, state summaries, checkpoint metadata, and scoped memory records. | Existing / Missing | Studio | Memory/checkpoint scoping tests |
+| [x] | STUDIO-16 | Security & Guardrails: show real guardrail/tool policies, run a real guardrail inspection, and expose approvals/audit only to admins. | Existing / Missing | Studio | Security tests |
+| [x] | STUDIO-17 | Evaluation Lab: inspect real datasets, run/report retrieval and answer evaluation, and show release-gate/contamination results. | Existing / Missing | Studio | Evaluation tests |
+| [x] | STUDIO-18 | Execution Tracing & Debugging: capture real chat turn traces (node updates, callback spans, tools, LLM calls, timings, tokens, evaluations, corrections, errors) without prompts/secrets. | Partial / Missing | Studio | Real chat trace + privacy tests |
+| [x] | STUDIO-19 | Infrastructure & Deployment: show runtime-derived topology, health/checkpoint/session/job/MCP/telemetry status, and actual repository deployment artifacts. | Missing | Studio | Infrastructure tests |
+| [x] | STUDIO-20 | Cost & Performance Analytics: show caller-scoped trace metrics (latency p50/p95, tokens, tools, models, error rate) and admin-gated platform cost/metrics backed only by real data. | Missing | Studio | Analytics tests |
+| [x] | STUDIO-21 | Every Studio view has loading, empty, error, refresh, and explicit unavailable/blocked states; never fabricate mock metrics. | Missing | Studio | Frontend tests + UI states |
+| [x] | STUDIO-22 | Document Studio architecture, APIs, security/scoping, data sources, limitations, and commands. | Missing | Studio | `docs/AI_AGENT_STUDIO.md` |
+| [x] | STUDIO-23 | Add backend and frontend tests and keep the full regression suite, lint, and build green. | Existing | Studio | `pytest`, `ruff`, `npm test`, `npm run lint`, `npm run build` |
