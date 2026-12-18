@@ -86,8 +86,9 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 | GET | `/api/studio/overview` | Compact capability/data-source summary |
 | GET | `/api/studio/rag` | Accessible corpus + uploaded documents, backend/embedding availability |
 | POST | `/api/studio/rag/documents` | Upload document JSON (`filename`, `content` or `content_base64`) |
+| POST | `/api/studio/rag/documents/batch` | Ingest a folder (up to 20 files / 10 MB) with per-file lifecycle and independent failures |
 | POST | `/api/studio/rag/chunking/run` | Run real chunking strategy comparison on a document |
-| GET | `/api/studio/rag/documents/{document_id}` | Parsed blocks, sections, normalization report, PDF page diagnostics |
+| GET | `/api/studio/rag/documents/{document_id}` | Parsed blocks, sections, normalization report, lifecycle, chunks, PDF page diagnostics; `text_limit` controls block text length |
 | POST | `/api/studio/rag/embedding/compare` | Measured embedding candidate comparison |
 | GET | `/api/studio/rag/vector-store` | Inspect configured FAISS/pgvector/upload state with ACL checks |
 | POST | `/api/studio/rag/retrieval/query` | Real retrieval query + advanced technique execution |
@@ -120,15 +121,27 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 - **Uploads** accept Markdown, HTML, plain text, or base64 PDF up to 2 MB. They are
   parsed with the existing loader logic, stored process-locally under the caller's
   access fingerprint, and given caller tenant/ACL metadata. Other callers cannot list
-  or retrieve them.
+  or retrieve them. A folder (or multi-file) upload posts every file to
+  `/api/studio/rag/documents/batch`; each file is processed independently, so one
+  failure does not abort the folder, and every result carries its own measured
+  `received → parsed → chunked → stored` lifecycle (status, timings, detail,
+  warnings, and sanitized error). The UI reports folder-level and document-level
+  progress from those real results.
+- **Embedding and indexing are reported honestly.** Uploads are retrieved with BM25
+  lexical search over an in-memory chunk index; they are not embedded and not written
+  to FAISS or pgvector, so the document payload reports `embedding.status=not_run`
+  with a reason and `indexing.backend=uploads-bm25` instead of a fake success.
 - **RAG Studio layout** is stage-based: Document → Chunking → Embedding → Vector
   store → Retrieval → Experiments. A shared document selector keeps context across
   stages; users can jump directly or follow the guided next-stage footer.
 - **Document inspection** re-runs the real loader and returns structured blocks with
-  page/section/char/token counts, the section inventory, and a normalization report.
-  For PDFs it also returns per-page diagnostics (raw vs cleaned characters, kept vs
-  removed lines, and the removed running headers/footers/page numbers) so nothing is
-  silently dropped.
+  page/section/char/token counts, the section inventory, and a normalization report
+  (including the original text sample for text uploads next to the normalized
+  blocks). For uploads it also returns the stored chunk IDs, page/section provenance,
+  chunk text, and the ingestion lifecycle. `text_limit` raises the per-block text cap
+  up to 20,000 characters under a 200,000-character total budget. For PDFs it also
+  returns per-page diagnostics (raw vs cleaned characters, kept vs removed lines, and
+  the removed running headers/footers/page numbers) so nothing is silently dropped.
 - **Chunking strategies** preserve existing `recursive`, `heading`, and
   `sentence` behavior. `fixed` is now document-level: windows of the configured size
   run across page/section boundaries (they no longer restart per block), the
@@ -167,6 +180,28 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   artifacts stale: chunking → embedding/index/retrieval; embedding → index/retrieval;
   vector store → index/retrieval; retrieval-only changes → retrieval.
 
+## Execution transparency
+
+The chat workspace exposes a toggleable **Execution** panel next to the conversation.
+It is driven entirely by the existing `/api/chat` SSE stream, normalized in
+`frontend/src/lib/execution.ts`:
+
+- Live events arrive in order (`assistant_start`, `status`, `plan`, `tool`,
+  `evaluation`, `correction`, `approval_required`, `final`, `error`) with sequence,
+  timestamp, request/turn ids, status, and a bounded structured payload.
+- The `approval_required` event is now surfaced by the client, marking the run as
+  waiting for a human decision instead of ending as an incomplete response.
+- After a terminal event, the panel matches the turn's `request_id`/`turn_id` against
+  `/api/studio/traces` and loads the server-side span detail for the same run.
+- Captured spans record node routing (`route_from`), changed state **keys and shapes**
+  (never values), LLM model/prompt counts/roles/tool counts/token usage, and tool
+  retrieval metadata with citation provenance (document/page/section/chunk ids).
+  Tool arguments, results, prompts, messages, and document text are never stored.
+- The inspector shows structured JSON for each live event and allowlisted span
+  attributes, with an expandable wider layout. Traces are process-local and bounded;
+  completed runs can be revisited after a page refresh while the backend process
+  keeps running.
+
 ## Honest limitations
 
 - Live Gemini embeddings, live LLM completion benchmarks, LangSmith export, external
@@ -176,6 +211,9 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 - Automatic traces and uploaded documents are process-local and reset on restart.
   Durable sessions, checkpoints, approvals, audit, memory, and jobs remain backed by
   their existing SQLite stores.
+- The execution inspector intentionally stores no prompt, message, tool-argument,
+  tool-result, or retrieved-chunk text. State changes are reported as key names and
+  shapes; full document content stays in the authorized document inspector.
 - The fake-hash embedding comparison is deterministic plumbing validation, not a
   semantic-quality benchmark.
 - The Studio does not add authentication bypasses, cross-user dashboards, or a new

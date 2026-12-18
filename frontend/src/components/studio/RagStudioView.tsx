@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ChangeEvent, FormEvent, ReactNode } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 
 import {
   compareStudioEmbeddings,
@@ -7,11 +7,14 @@ import {
   getStudioVectorStore,
   queryStudioRetrieval,
   uploadStudioDocument,
+  uploadStudioDocuments,
 } from '../../api/studio'
 import type {
   StudioEmbeddingCompare,
   StudioEmbeddingRequest,
   StudioRetrievalResponse,
+  StudioUploadBatchResponse,
+  StudioUploadRequestItem,
   StudioUploadResponse,
 } from '../../api/studio'
 import { classNames, truncate } from '../../lib/format'
@@ -116,6 +119,7 @@ const RETRIEVAL_TECHNIQUES = [
 ] as const
 
 const DEFAULT_DIMENSIONS = [128, 384, 1536]
+const MAX_FOLDER_FILES = 20
 
 function readFileBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -138,10 +142,13 @@ export default function RagStudioView() {
 
   const [uploadFilename, setUploadFilename] = useState('')
   const [uploadContent, setUploadContent] = useState('')
-  const [uploadBase64, setUploadBase64] = useState('')
+  const [uploadQueue, setUploadQueue] = useState<File[]>([])
   const [uploadBusy, setUploadBusy] = useState(false)
   const [uploadError, setUploadError] = useState('')
   const [uploadResult, setUploadResult] = useState<StudioUploadResponse | null>(null)
+  const [uploadBatch, setUploadBatch] = useState<StudioUploadBatchResponse | null>(
+    null,
+  )
 
   const [chunkDocumentId, setChunkDocumentId] = useState('')
 
@@ -200,21 +207,38 @@ export default function RagStudioView() {
     setUploadBusy(true)
     setUploadError('')
     setUploadResult(null)
+    setUploadBatch(null)
     try {
-      const filename = uploadFilename.trim()
-      if (!filename) throw new Error('Filename is required.')
-      const payload = uploadBase64
-        ? { filename, content_base64: uploadBase64 }
-        : { filename, content: uploadContent }
-      const result = await uploadStudioDocument(payload)
-      setUploadResult(result)
-      if (result.document_id) {
-        setChunkDocumentId(result.document_id)
-        setEmbedDocumentId(result.document_id)
+      if (uploadQueue.length) {
+        const payloads: StudioUploadRequestItem[] = []
+        for (const file of uploadQueue) {
+          payloads.push(await uploadPayloadForFile(file))
+        }
+        const batch = await uploadStudioDocuments(payloads)
+        setUploadBatch(batch)
+        const firstAccepted = batch.documents.find(
+          (item) => item.uploaded && item.document_id,
+        )
+        if (firstAccepted?.document_id) {
+          setChunkDocumentId(firstAccepted.document_id)
+          setEmbedDocumentId(firstAccepted.document_id)
+        }
+        setUploadQueue([])
+      } else {
+        const filename = uploadFilename.trim()
+        if (!filename) throw new Error('Filename is required.')
+        const result = await uploadStudioDocument({
+          filename,
+          content: uploadContent,
+        })
+        setUploadResult(result)
+        if (result.document_id) {
+          setChunkDocumentId(result.document_id)
+          setEmbedDocumentId(result.document_id)
+        }
+        setUploadFilename('')
+        setUploadContent('')
       }
-      setUploadFilename('')
-      setUploadContent('')
-      setUploadBase64('')
       rag.reload()
       vector.reload()
     } catch (caught) {
@@ -226,25 +250,27 @@ export default function RagStudioView() {
     }
   }
 
-  async function handleFileSelected(event: ChangeEvent<HTMLInputElement>): Promise<void> {
-    const file = event.target.files?.[0]
-    if (!file) return
-    setUploadFilename(file.name)
+  function stageFiles(files: FileList | null): void {
+    if (!files || !files.length) return
     setUploadError('')
-    try {
-      if (file.name.toLowerCase().endsWith('.pdf')) {
-        setUploadBase64(await readFileBase64(file))
-        setUploadContent('')
-      } else {
-        setUploadContent(await file.text())
-        setUploadBase64('')
+    setUploadQueue((current) => {
+      const combined = [...current, ...Array.from(files)]
+      if (combined.length > MAX_FOLDER_FILES) {
+        setUploadError(
+          `A folder upload is limited to ${MAX_FOLDER_FILES} files; extra files were ignored.`,
+        )
       }
-    } catch (caught) {
-      setUploadError(
-        caught instanceof Error ? caught.message : 'Unable to read selected file.',
-      )
+      return combined.slice(0, MAX_FOLDER_FILES)
+    })
+  }
+
+  async function uploadPayloadForFile(
+    file: File,
+  ): Promise<StudioUploadRequestItem> {
+    if (file.name.toLowerCase().endsWith('.pdf')) {
+      return { filename: file.name, content_base64: await readFileBase64(file) }
     }
-    event.target.value = ''
+    return { filename: file.name, content: await file.text() }
   }
 
   function toggleDimension(value: number): void {
@@ -495,61 +521,103 @@ export default function RagStudioView() {
 
           <div className="studio__grid studio__grid--two">
             <StudioCard
-              title="Upload document"
-              subtitle="Markdown, HTML, plain text, or base64 PDF up to 2 MB. Stored in this process only."
+              title="Upload documents"
+              subtitle="Stage a folder or individual files: Markdown, HTML, plain text, or PDF, up to 2 MB each and 20 files / 10 MB per folder. Stored in this process only."
             >
               <form className="studio__form" onSubmit={(event) => void handleUpload(event)}>
-                <label className="studio__field">
-                  <span>Filename</span>
-                  <input
-                    type="text"
-                    value={uploadFilename}
-                    onChange={(event) => setUploadFilename(event.target.value)}
-                    placeholder="vpn-guide.md"
-                    maxLength={160}
-                    required
-                  />
-                </label>
-                <label className="studio__field">
-                  <span>Choose file (.md, .html, .txt, .pdf)</span>
-                  <input
-                    type="file"
-                    accept=".md,.markdown,.html,.htm,.txt,.pdf"
-                    onChange={(event) => void handleFileSelected(event)}
-                  />
-                </label>
-                {uploadBase64 ? (
-                  <p className="studio__muted">
-                    Selected binary file is staged as base64 ({formatBytes(Math.round((uploadBase64.length * 3) / 4))}).
-                  </p>
-                ) : (
+                <div className="studio__form-row">
                   <label className="studio__field">
-                    <span>Or paste document text</span>
-                    <textarea
-                      rows={5}
-                      value={uploadContent}
-                      onChange={(event) => setUploadContent(event.target.value)}
-                      placeholder={'# VPN Guide\n\nConnect through the corporate gateway...'}
+                    <span>Choose files</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".md,.markdown,.html,.htm,.txt,.pdf"
+                      onChange={(event) => {
+                        stageFiles(event.target.files)
+                        event.target.value = ''
+                      }}
                     />
                   </label>
+                  <label className="studio__field">
+                    <span>Choose a folder</span>
+                    <input
+                      type="file"
+                      multiple
+                      {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                      onChange={(event) => {
+                        stageFiles(event.target.files)
+                        event.target.value = ''
+                      }}
+                    />
+                  </label>
+                </div>
+                {uploadQueue.length ? (
+                  <div className="studio__list">
+                    <div className="studio__row-between">
+                      <strong>{uploadQueue.length} file(s) staged</strong>
+                      <button
+                        type="button"
+                        className="studio__button studio__button--ghost studio__button--small"
+                        onClick={() => setUploadQueue([])}
+                      >
+                        Clear all
+                      </button>
+                    </div>
+                    {uploadQueue.map((file, index) => (
+                      <div className="studio__list-item" key={`${file.name}-${index}`}>
+                        <div className="studio__row-between">
+                          <strong>{file.name}</strong>
+                          <span className="studio__muted">{formatBytes(file.size)}</span>
+                          <button
+                            type="button"
+                            className="studio__button studio__button--ghost studio__button--small"
+                            onClick={() =>
+                              setUploadQueue((current) =>
+                                current.filter((_, position) => position !== index),
+                              )
+                            }
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <>
+                    <label className="studio__field">
+                      <span>Filename</span>
+                      <input
+                        type="text"
+                        value={uploadFilename}
+                        onChange={(event) => setUploadFilename(event.target.value)}
+                        placeholder="vpn-guide.md"
+                        maxLength={160}
+                      />
+                    </label>
+                    <label className="studio__field">
+                      <span>Or paste document text</span>
+                      <textarea
+                        rows={5}
+                        value={uploadContent}
+                        onChange={(event) => setUploadContent(event.target.value)}
+                        placeholder={'# VPN Guide\n\nConnect through the corporate gateway...'}
+                      />
+                    </label>
+                  </>
                 )}
                 <div className="studio__form-actions">
                   <button
                     type="submit"
                     className="studio__button"
-                    disabled={uploadBusy || (!uploadContent.trim() && !uploadBase64)}
+                    disabled={uploadBusy || (!uploadQueue.length && !uploadContent.trim())}
                   >
-                    {uploadBusy ? 'Uploading…' : 'Upload document'}
+                    {uploadBusy
+                      ? 'Ingesting…'
+                      : uploadQueue.length
+                        ? `Ingest ${uploadQueue.length} file(s)`
+                        : 'Upload document'}
                   </button>
-                  {uploadBase64 ? (
-                    <button
-                      type="button"
-                      className="studio__button studio__button--ghost"
-                      onClick={() => setUploadBase64('')}
-                    >
-                      Clear file
-                    </button>
-                  ) : null}
                 </div>
               </form>
               {uploadError ? <InlineError message={uploadError} /> : null}
@@ -557,14 +625,97 @@ export default function RagStudioView() {
                 <div className="studio__list-item">
                   <div className="studio__row-between">
                     <strong>{uploadResult.filename}</strong>
-                    <StudioPill tone="ok">Uploaded</StudioPill>
+                    <StudioPill tone="ok">Ingested</StudioPill>
                   </div>
                   <span className="studio__muted">
                     {uploadResult.document_id} · {uploadResult.chunk_count} chunks ·{' '}
                     {formatTokens(uploadResult.token_estimate)} tokens ·{' '}
                     {formatBytes(uploadResult.size_bytes)}
                   </span>
+                  <div className="studio__lifecycle">
+                    {(uploadResult.lifecycle ?? []).map((stage) => (
+                      <span
+                        className="studio__tag"
+                        key={stage.stage}
+                        title={stage.detail || stage.error || stage.reason || ''}
+                      >
+                        {stage.stage} · {stage.status}
+                        {stage.duration_ms !== null ? ` · ${formatMs(stage.duration_ms)}` : ''}
+                      </span>
+                    ))}
+                  </div>
                 </div>
+              ) : null}
+              {uploadBatch ? (
+                <>
+                  <div className="studio__stats studio__stats--compact">
+                    <StudioStat label="Files" value={uploadBatch.folder.received} />
+                    <StudioStat label="Ingested" value={uploadBatch.folder.succeeded} />
+                    <StudioStat label="Failed" value={uploadBatch.folder.failed} />
+                    <StudioStat
+                      label="Total bytes"
+                      value={formatBytes(uploadBatch.folder.total_bytes)}
+                    />
+                    <StudioStat
+                      label="Duration"
+                      value={formatMs(uploadBatch.folder.duration_ms)}
+                    />
+                  </div>
+                  <div className="studio__list">
+                    {uploadBatch.documents.map((item, index) => (
+                      <div
+                        className="studio__list-item"
+                        key={`${item.filename}-${index}`}
+                      >
+                        <div className="studio__row-between">
+                          <strong>{item.filename}</strong>
+                          <StudioPill tone={item.uploaded ? 'ok' : 'warn'}>
+                            {item.uploaded ? 'Ingested' : 'Failed'}
+                          </StudioPill>
+                        </div>
+                        {item.uploaded ? (
+                          <>
+                            <code>{item.document_id}</code>
+                            <span className="studio__muted">
+                              {item.chunk_count ?? 0} chunks ·{' '}
+                              {formatBytes(item.size_bytes ?? null)}
+                              {item.durations?.total_ms !== undefined
+                                ? ` · ${formatMs(item.durations.total_ms)}`
+                                : ''}
+                            </span>
+                            <div className="studio__lifecycle">
+                              {(item.lifecycle ?? []).map((stage) => (
+                                <span
+                                  className="studio__tag"
+                                  key={stage.stage}
+                                  title={stage.detail || stage.error || stage.reason || ''}
+                                >
+                                  {stage.stage} · {stage.status}
+                                  {stage.duration_ms !== null
+                                    ? ` · ${formatMs(stage.duration_ms)}`
+                                    : ''}
+                                </span>
+                              ))}
+                            </div>
+                            <div className="studio__tags">
+                              <span className="studio__tag">
+                                embedding {item.embedding?.status ?? 'unknown'}
+                              </span>
+                              <span className="studio__tag">
+                                index {item.indexing?.backend ?? 'unknown'}
+                              </span>
+                            </div>
+                          </>
+                        ) : (
+                          <span className="studio__muted">
+                            {item.error?.stage}: {item.error?.message}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <p className="studio__muted">{uploadBatch.folder.note}</p>
+                </>
               ) : null}
             </StudioCard>
 
@@ -583,8 +734,29 @@ export default function RagStudioView() {
                       <code>{item.document_id}</code>
                       <span className="studio__muted">
                         {item.chunk_count} chunks · {formatTokens(item.token_estimate)} tokens ·{' '}
-                        {formatBytes(item.size_bytes)} · {valueText(item.uploaded_at)}
+                        {formatBytes(item.size_bytes)} · {item.page_count ?? 0} pages ·{' '}
+                        {item.section_count ?? 0} sections · {valueText(item.uploaded_at)}
                       </span>
+                      <div className="studio__lifecycle">
+                        {(item.lifecycle ?? []).map((stage) => (
+                          <span
+                            className="studio__tag"
+                            key={stage.stage}
+                            title={stage.detail || stage.error || stage.reason || ''}
+                          >
+                            {stage.stage} · {stage.status}
+                            {stage.duration_ms !== null
+                              ? ` · ${formatMs(stage.duration_ms)}`
+                              : ''}
+                          </span>
+                        ))}
+                        <span className="studio__tag">
+                          embedding {item.embedding?.status ?? 'unknown'}
+                        </span>
+                        <span className="studio__tag">
+                          index {item.indexing?.backend ?? 'unknown'}
+                        </span>
+                      </div>
                       <div className="studio__tags">
                         <span className="studio__tag">tenant {item.tenant_id}</span>
                         {item.acl_tags.map((tag) => (

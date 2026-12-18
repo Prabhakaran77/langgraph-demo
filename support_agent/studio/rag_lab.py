@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -69,8 +69,12 @@ from .errors import StudioBackendError, StudioNotFoundError, StudioRequestError
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
 MAX_UPLOAD_CHARS = 2 * 1024 * 1024
+MAX_BATCH_DOCUMENTS = 20
+MAX_BATCH_BYTES = 10 * 1024 * 1024
 MAX_CHUNK_PREVIEWS = 30
 MAX_PREVIEW_CONTENT = 2000
+MAX_DETAIL_CHUNKS = 100
+MAX_DETAIL_TEXT_CHARS = 200_000
 DEFAULT_EMBEDDING_DIMENSIONS = [128, 384, 1536]
 ALLOWED_UPLOAD_EXTENSIONS = {
     ".md": "markdown",
@@ -87,6 +91,105 @@ _PARAGRAPH_SPLIT = re.compile(r"\n\s*\n")
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+class UploadStageError(StudioRequestError):
+    """Upload validation/processing failure that carries the measured stages."""
+
+    def __init__(self, message: str, lifecycle: Sequence[Mapping[str, Any]]) -> None:
+        super().__init__(message)
+        self.lifecycle = tuple(dict(stage) for stage in lifecycle)
+
+
+class _Lifecycle:
+    """Measure real ingestion stages for one uploaded document.
+
+    Only measured values are recorded: a stage is ``running`` while it executes,
+    ``completed`` when it returns, ``failed`` with the sanitized error message
+    when it raises, or ``skipped`` with an explicit reason.
+    """
+
+    def __init__(self) -> None:
+        self.stages: List[Dict[str, Any]] = []
+        self._active: Optional[Dict[str, Any]] = None
+        self._started = time.perf_counter()
+
+    def start(self, stage: str) -> None:
+        if self._active is not None:
+            self.complete()
+        self._active = {
+            "stage": str(stage or "").strip()[:40],
+            "status": "running",
+            "started_at": _now_iso(),
+            "ended_at": None,
+            "duration_ms": None,
+            "detail": "",
+            "warnings": [],
+            "error": None,
+            "_started": time.perf_counter(),
+        }
+
+    def complete(
+        self, detail: str = "", warnings: Optional[Sequence[str]] = None
+    ) -> None:
+        if self._active is None:
+            return
+        stage = self._active
+        stage["status"] = "completed"
+        stage["ended_at"] = _now_iso()
+        stage["duration_ms"] = round(
+            (time.perf_counter() - stage.pop("_started")) * 1000, 2
+        )
+        stage["detail"] = str(detail)[:500]
+        if warnings:
+            stage["warnings"] = [str(item)[:300] for item in warnings]
+        self.stages.append(stage)
+        self._active = None
+
+    def fail(self, message: str) -> None:
+        if self._active is None:
+            return
+        stage = self._active
+        stage["status"] = "failed"
+        stage["ended_at"] = _now_iso()
+        stage["duration_ms"] = round(
+            (time.perf_counter() - stage.pop("_started")) * 1000, 2
+        )
+        stage["error"] = str(message)[:300]
+        self.stages.append(stage)
+        self._active = None
+
+    def skip(self, stage: str, reason: str) -> None:
+        if self._active is not None:
+            self.complete()
+        self.stages.append(
+            {
+                "stage": str(stage or "").strip()[:40],
+                "status": "skipped",
+                "started_at": None,
+                "ended_at": None,
+                "duration_ms": None,
+                "detail": "",
+                "warnings": [],
+                "error": None,
+                "reason": str(reason)[:300],
+            }
+        )
+
+    def snapshot(self) -> Tuple[Dict[str, Any], ...]:
+        return tuple(dict(stage) for stage in self.stages)
+
+    def durations(self) -> Dict[str, Any]:
+        by_name = {
+            str(stage.get("stage")): stage.get("duration_ms")
+            for stage in self.stages
+        }
+        return {
+            "parse_ms": by_name.get("parsed"),
+            "chunk_ms": by_name.get("chunked"),
+            "total_ms": round((time.perf_counter() - self._started) * 1000, 2),
+        }
+
 
 
 def _safe_filename(value: Any) -> str:
@@ -150,8 +253,16 @@ class UploadedDocument:
     access_fingerprint: str
     tenant_id: str
     acl_tags: Tuple[str, ...]
+    lifecycle: Tuple[Dict[str, Any], ...] = ()
+    page_count: int = 0
+    sections: Tuple[str, ...] = ()
+    embedding: Dict[str, Any] = field(default_factory=dict)
+    indexing: Dict[str, Any] = field(default_factory=dict)
+    durations: Dict[str, Any] = field(default_factory=dict)
+    raw_text_sample: str = ""
 
     def public(self) -> Dict[str, Any]:
+        sections = list(self.sections)
         return {
             "id": self.document_id,
             "document_id": self.document_id,
@@ -170,6 +281,13 @@ class UploadedDocument:
             "block_count": len(self.loaded.blocks),
             "chunk_count": len(self.chunks),
             "token_estimate": sum(chunk.token_estimate for chunk in self.chunks),
+            "page_count": self.page_count,
+            "section_count": len(sections),
+            "sections": sections[:50],
+            "lifecycle": [dict(stage) for stage in self.lifecycle],
+            "embedding": dict(self.embedding),
+            "indexing": dict(self.indexing),
+            "durations": dict(self.durations),
             "process_local": True,
         }
 
@@ -443,10 +561,15 @@ class StudioRagLab:
 
     # -- document inspection ----------------------------------------------
     def document_detail(
-        self, access: RetrievalAccess, document_id: str
+        self,
+        access: RetrievalAccess,
+        document_id: str,
+        *,
+        text_limit: int = 1200,
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         loaded, document = self._resolve_document(access, document_id)
+        upload = self.uploads.get_for_access(access.fingerprint(), document_id)
         path = loaded.spec.path
         path_available = bool(path is not None and Path(path).exists())
         original_bytes = 0
@@ -456,18 +579,24 @@ class StudioRagLab:
             except OSError:
                 original_bytes = 0
         total_chars = sum(len(block.text) for block in loaded.blocks)
-        blocks = [
-            {
-                "index": index,
-                "page": block.page,
-                "section": block.section,
-                "char_count": len(block.text),
-                "token_estimate": max(1, len(block.text) // 4),
-                "text": block.text[:1200],
-                "text_truncated": len(block.text) > 1200,
-            }
-            for index, block in enumerate(loaded.blocks[:120], start=1)
-        ]
+        per_block_limit = max(100, min(20_000, int(text_limit or 1200)))
+        remaining_chars = MAX_DETAIL_TEXT_CHARS
+        blocks = []
+        for index, block in enumerate(loaded.blocks[:120], start=1):
+            allowed = max(0, min(per_block_limit, remaining_chars))
+            text = block.text[:allowed]
+            remaining_chars -= len(text)
+            blocks.append(
+                {
+                    "index": index,
+                    "page": block.page,
+                    "section": block.section,
+                    "char_count": len(block.text),
+                    "token_estimate": max(1, len(block.text) // 4),
+                    "text": text,
+                    "text_truncated": len(block.text) > len(text),
+                }
+            )
         pdf_pages: List[Dict[str, Any]] = []
         pdf_error = ""
         if loaded.spec.source_type == "pdf" and path_available:
@@ -481,6 +610,43 @@ class StudioRagLab:
         pages = sorted(
             {block.page for block in loaded.blocks if block.page is not None}
         )
+        chunk_previews: List[Dict[str, Any]] = []
+        if upload is not None:
+            for chunk in upload.chunks[:MAX_DETAIL_CHUNKS]:
+                meta = getattr(chunk, "metadata", None) or {}
+                content_text = chunk.content
+                chunk_meta = {
+                    key: meta[key]
+                    for key in (
+                        "boundary_policy",
+                        "offset_scope",
+                        "block_index",
+                        "char_start",
+                        "char_end",
+                        "overlap_with_previous",
+                        "page_start",
+                        "page_end",
+                        "pages",
+                        "section_start",
+                        "section_end",
+                        "parent_id",
+                        "parent_ordinal",
+                    )
+                    if key in meta
+                }
+                chunk_previews.append(
+                    {
+                        "chunk_id": chunk.chunk_id,
+                        "ordinal": chunk.ordinal,
+                        "page": chunk.page,
+                        "section": chunk.section,
+                        "char_count": len(content_text),
+                        "token_estimate": chunk.token_estimate,
+                        "content": content_text[:MAX_PREVIEW_CONTENT],
+                        "content_truncated": len(content_text) > MAX_PREVIEW_CONTENT,
+                        "metadata": chunk_meta,
+                    }
+                )
         return {
             "available": True,
             "document": document,
@@ -514,6 +680,7 @@ class StudioRagLab:
                     else None
                 ),
                 "page_diagnostics": bool(pdf_pages),
+                "original_sample": upload.raw_text_sample if upload else "",
                 "note": (
                     "The shared loaders normalize Unicode (NFKC), collapse "
                     "whitespace, and strip navigation/scripts from HTML. PDF "
@@ -531,13 +698,21 @@ class StudioRagLab:
             "blocks": blocks,
             "block_count": len(loaded.blocks),
             "blocks_truncated": len(loaded.blocks) > len(blocks),
+            "text_limit": per_block_limit,
+            "chunks": chunk_previews,
+            "chunk_count": len(upload.chunks) if upload else 0,
+            "chunks_truncated": bool(upload and len(upload.chunks) > len(chunk_previews)),
+            "lifecycle": [dict(stage) for stage in upload.lifecycle] if upload else [],
+            "embedding": dict(upload.embedding) if upload else None,
+            "indexing": dict(upload.indexing) if upload else None,
+            "durations": dict(upload.durations) if upload else None,
             "pdf_pages": pdf_pages[:60],
             "pdf_pages_truncated": len(pdf_pages) > 60,
             "pdf_error": pdf_error,
             "process_local": True,
             "note": (
-                "Block text is capped for transport; counts cover every block. "
-                "Values come from the real loader, not a stored preview."
+                "Block and chunk text is capped for transport; counts cover every "
+                "block. Values come from the real loader, not a stored preview."
             ),
         }
 
@@ -551,6 +726,8 @@ class StudioRagLab:
         content_base64: Optional[str] = None,
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
+        lifecycle = _Lifecycle()
+        lifecycle.start("received")
         clean_name = _safe_filename(filename)
         extension = Path(clean_name).suffix.lower()
         if extension not in ALLOWED_UPLOAD_EXTENSIONS:
@@ -586,11 +763,19 @@ class StudioRagLab:
             raise StudioRequestError(
                 "Uploaded document exceeds the 2 MB Studio limit."
             )
+        lifecycle.complete(
+            detail=(
+                f"{source_type} upload · {len(raw)} bytes · "
+                "type, size, and encoding validated"
+            )
+        )
 
         document_id = f"upload-{uuid.uuid4().hex[:12]}"
         fingerprint = access.fingerprint()
         checksum = sha256_bytes(raw)
         spec_path: Optional[Path] = None
+        raw_text_sample = ""
+        lifecycle.start("parsed")
         try:
             if source_type == "text":
                 try:
@@ -599,6 +784,7 @@ class StudioRagLab:
                     raise StudioRequestError(
                         "Text uploads must be valid UTF-8."
                     ) from exc
+                raw_text_sample = text[:2000]
                 normalized = normalize_text(text)
                 paragraphs = [
                     part.strip()
@@ -639,23 +825,67 @@ class StudioRagLab:
                     raise StudioRequestError(
                         f"Uploaded document could not be parsed ({type(exc).__name__})."
                     ) from exc
+            lifecycle.complete(
+                detail=(
+                    f"{len(loaded.blocks)} structured block(s) from the real "
+                    f"{source_type} loader; text normalized (NFKC, whitespace)"
+                )
+            )
+            lifecycle.start("chunked")
             try:
                 chunks = chunk_document(loaded, strategy="recursive")
             except ChunkingError as exc:
                 raise StudioRequestError(str(exc)) from exc
             if not chunks:
                 raise StudioRequestError("Uploaded document produced no chunks.")
-        except StudioRequestError:
+            lifecycle.complete(
+                detail=f"{len(chunks)} chunk(s) with the recursive strategy"
+            )
+        except StudioRequestError as exc:
+            lifecycle.fail(str(exc))
             if spec_path is not None:
                 try:
                     spec_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            raise
+            raise UploadStageError(str(exc), lifecycle.snapshot()) from exc
         except OSError as exc:
-            raise StudioRequestError(
+            lifecycle.fail(
                 f"Uploaded document could not be stored ({type(exc).__name__})."
+            )
+            raise UploadStageError(
+                f"Uploaded document could not be stored ({type(exc).__name__}).",
+                lifecycle.snapshot(),
             ) from exc
+
+        pages = sorted(
+            {block.page for block in loaded.blocks if block.page is not None}
+        )
+        sections = tuple(
+            dict.fromkeys(
+                block.section for block in loaded.blocks if block.section
+            )
+        )
+        embedding = {
+            "status": "not_run",
+            "provider": None,
+            "model": None,
+            "dimensions": None,
+            "reason": (
+                "Uploads are retrieved with BM25 lexical search; no embedding "
+                "provider is invoked during upload."
+            ),
+        }
+        indexing = {
+            "status": "lexical",
+            "backend": "uploads-bm25",
+            "vector_store": "none",
+            "indexed_at": "retrieval",
+            "reason": (
+                "Uploaded chunks are indexed in memory by the uploads BM25 "
+                "retriever; they are not written to FAISS or pgvector."
+            ),
+        }
 
         uploaded = UploadedDocument(
             document_id=document_id,
@@ -669,8 +899,24 @@ class StudioRagLab:
             access_fingerprint=fingerprint,
             tenant_id=access.tenant_id,
             acl_tags=tuple(access.acl_tags),
+            lifecycle=lifecycle.snapshot(),
+            page_count=len(pages),
+            sections=sections,
+            embedding=embedding,
+            indexing=indexing,
+            durations=lifecycle.durations(),
+            raw_text_sample=raw_text_sample,
         )
+        lifecycle.start("stored")
         self.uploads.add(access, uploaded)
+        lifecycle.complete(
+            detail=(
+                "Registered in the process-local upload store for this access "
+                "fingerprint (bounded, caller-scoped)."
+            )
+        )
+        uploaded.lifecycle = lifecycle.snapshot()
+        uploaded.durations = lifecycle.durations()
         payload = uploaded.public()
         payload.update(
             {
@@ -681,6 +927,99 @@ class StudioRagLab:
             }
         )
         return payload
+
+    def upload_documents(
+        self,
+        access: RetrievalAccess,
+        documents: Sequence[Mapping[str, Any]],
+    ) -> Dict[str, Any]:
+        """Process a folder of uploads independently and report every outcome.
+
+        One invalid or unreadable file never aborts the rest of the folder; each
+        entry carries its own measured lifecycle or sanitized error.
+        """
+
+        access = ensure_retrieval_access(access)
+        items = list(documents or [])
+        if not items:
+            raise StudioRequestError("documents must contain at least one file.")
+        if len(items) > MAX_BATCH_DOCUMENTS:
+            raise StudioRequestError(
+                f"A folder upload is limited to {MAX_BATCH_DOCUMENTS} files."
+            )
+        declared_bytes = 0
+        for item in items:
+            content = item.get("content") if isinstance(item, Mapping) else None
+            encoded = (
+                item.get("content_base64") if isinstance(item, Mapping) else None
+            )
+            if isinstance(content, str):
+                declared_bytes += len(content.encode("utf-8"))
+            elif isinstance(encoded, str):
+                declared_bytes += (len(encoded) * 3) // 4
+        if declared_bytes > MAX_BATCH_BYTES:
+            raise StudioRequestError(
+                "Folder upload exceeds the 10 MB total Studio limit."
+            )
+
+        started = time.perf_counter()
+        results: List[Dict[str, Any]] = []
+        succeeded = 0
+        failed = 0
+        total_bytes = 0
+        for item in items:
+            filename = str(item.get("filename") or "")
+            try:
+                payload = self.upload_document(
+                    access,
+                    filename=filename,
+                    content=item.get("content"),
+                    content_base64=item.get("content_base64"),
+                )
+            except StudioRequestError as exc:
+                failed += 1
+                lifecycle = list(getattr(exc, "lifecycle", ()) or ())
+                failed_stage = next(
+                    (
+                        str(stage.get("stage"))
+                        for stage in reversed(lifecycle)
+                        if stage.get("status") == "failed"
+                    ),
+                    "validation",
+                )
+                results.append(
+                    {
+                        "available": False,
+                        "uploaded": False,
+                        "filename": filename,
+                        "error": {
+                            "message": str(exc),
+                            "stage": failed_stage,
+                        },
+                        "lifecycle": lifecycle,
+                    }
+                )
+                continue
+            succeeded += 1
+            total_bytes += int(payload.get("size_bytes") or 0)
+            results.append(payload)
+
+        return {
+            "available": True,
+            "process_local": True,
+            "folder": {
+                "received": len(items),
+                "succeeded": succeeded,
+                "failed": failed,
+                "total_bytes": total_bytes,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                "note": (
+                    "Each file is processed independently; one failure does not "
+                    "stop the folder."
+                ),
+            },
+            "documents": results,
+        }
 
     # -- overview ----------------------------------------------------------
     def overview(self, access: RetrievalAccess) -> Dict[str, Any]:

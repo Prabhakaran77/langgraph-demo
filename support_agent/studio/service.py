@@ -40,6 +40,16 @@ class UploadRequest(BaseModel):
     content_base64: Optional[str] = None
 
 
+class UploadBatchItem(BaseModel):
+    filename: str
+    content: Optional[str] = None
+    content_base64: Optional[str] = None
+
+
+class UploadBatchRequest(BaseModel):
+    documents: List[UploadBatchItem] = Field(min_length=1, max_length=20)
+
+
 class ChunkingRunRequest(BaseModel):
     document_id: str
     strategies: List[str] = Field(min_length=1, max_length=12)
@@ -292,6 +302,16 @@ def register_studio_routes(
             content_base64=payload.content_base64,
         )
 
+    @app.post("/api/studio/rag/documents/batch")
+    def studio_rag_upload_batch(
+        payload: UploadBatchRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.upload_documents(
+            access,
+            [item.model_dump() for item in payload.documents],
+        )
+
     @app.post("/api/studio/rag/chunking/run")
     def studio_rag_chunking(
         payload: ChunkingRunRequest, http_request: Request
@@ -329,10 +349,14 @@ def register_studio_routes(
 
     @app.get("/api/studio/rag/documents/{document_id}")
     def studio_rag_document(
-        document_id: str, http_request: Request
+        document_id: str,
+        http_request: Request,
+        text_limit: int = Query(default=1200, ge=100, le=20_000),
     ) -> Dict[str, Any]:
         access = context(http_request)
-        return service.rag.document_detail(access, document_id)
+        return service.rag.document_detail(
+            access, document_id, text_limit=text_limit
+        )
 
     @app.post("/api/studio/rag/retrieval/query")
     def studio_rag_retrieval(

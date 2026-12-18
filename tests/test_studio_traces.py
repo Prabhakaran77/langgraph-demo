@@ -135,7 +135,9 @@ def test_callback_and_node_update_spans_are_aggregated() -> None:
     assert all(span["status"] != "running" for span in detail["spans"])
     assert all(span["ended_at"] for span in detail["spans"])
     llm_span = next(span for span in detail["spans"] if span["kind"] == "llm")
-    assert llm_span["attributes"] == {"model": "local-model"}
+    assert llm_span["attributes"]["model"] == "local-model"
+    assert llm_span["attributes"]["prompt_count"] == 1
+    assert llm_span["attributes"]["prompt_chars"] == len("PROMPT-SENTINEL")
 
     serialized = json.dumps(detail)
     for sentinel in (
@@ -458,3 +460,92 @@ def test_trace_failure_never_breaks_chat(temp_db, support_tools, monkeypatch) ->
     events = _chat(client, session_id, "How do I install the VPN?")
     assert events[-1][0] == "final"
     assert client.get("/api/studio/traces").json()["count"] == 0
+
+
+def test_node_updates_record_state_changes_routing_and_retrieval_facts() -> None:
+    recorder = _recorder()
+
+    recorder.record_node_update(
+        "planner", {"plan": {"goal": "x"}, "messages": ["SECRET"]}
+    )
+    recorder.record_node_update(
+        "executor", {"messages": ["SECRET"], "draft_response": "SECRET"}
+    )
+    recorder.record_node_update(
+        "tools",
+        {
+            "tool_results": [
+                {
+                    "tool": "search_vpn_knowledge_base",
+                    "args": {"query": "SECRET QUERY", "k": 4},
+                    "result": "SECRET TOOL OUTPUT",
+                    "success": True,
+                    "duration_ms": 8.0,
+                    "retrieval": {
+                        "backend": "faiss",
+                        "k": 4,
+                        "hit_count": 2,
+                        "zero_hit": False,
+                        "top_score": 0.87,
+                        "authorized_hit_count": 2,
+                        "candidate_count": 5,
+                        "denied_count": 1,
+                        "policy_version": "1.0",
+                    },
+                    "authorization": {
+                        "policy_version": "1.0",
+                        "authorized_hit_count": 2,
+                        "denied_count": 1,
+                    },
+                    "citations": [
+                        {
+                            "document_id": "doc-1",
+                            "title": "VPN guide",
+                            "page": 3,
+                            "section": "Install",
+                            "chunk_id": "chk-1",
+                            "score": 0.87,
+                            "snippet": "SECRET CHUNK TEXT",
+                        }
+                    ],
+                }
+            ],
+            "messages": ["SECRET"],
+        },
+    )
+    recorder.finish("success")
+
+    detail = recorder._store.get_for_access(recorder.trace_id, "fp-1")
+    assert detail is not None
+    node_spans = {
+        span["name"]: span for span in detail["spans"] if span["kind"] == "node"
+    }
+    assert node_spans["planner"]["attributes"]["route_from"] == "start"
+    assert node_spans["executor"]["attributes"]["route_from"] == "planner"
+    assert node_spans["tools"]["attributes"]["route_from"] == "executor"
+
+    planner_changes = node_spans["planner"]["attributes"]["state_changes"]
+    assert planner_changes["plan"]["change"] == "added"
+    assert planner_changes["plan"]["kind"] == "dict"
+    assert planner_changes["messages"]["kind"] == "list"
+    executor_changes = node_spans["executor"]["attributes"]["state_changes"]
+    assert executor_changes["messages"]["change"] == "updated"
+    assert executor_changes["draft_response"]["change"] == "added"
+
+    tool_span = next(span for span in detail["spans"] if span["kind"] == "tool")
+    attributes = tool_span["attributes"]
+    assert attributes["backend"] == "faiss"
+    assert attributes["hit_count"] == 2
+    assert attributes["top_score"] == 0.87
+    assert attributes["candidate_count"] == 5
+    assert attributes["denied_count"] == 1
+    assert attributes["authorized_hit_count"] == 2
+    assert attributes["citation_count"] == 1
+    assert attributes["citations"][0]["document_id"] == "doc-1"
+    assert attributes["arg_keys"] == ["k", "query"]
+    assert attributes["result_chars"] == len("SECRET TOOL OUTPUT")
+
+    serialized = json.dumps(detail)
+    for sentinel in ("SECRET QUERY", "SECRET TOOL OUTPUT", "SECRET CHUNK TEXT"):
+        assert sentinel not in serialized
+    assert '"SECRET"' not in serialized

@@ -19,6 +19,24 @@ from langchain_core.callbacks import BaseCallbackHandler
 
 MAX_TRACES = 250
 MAX_SPANS_PER_TRACE = 300
+MAX_STATE_KEYS = 20
+MAX_CITATION_RECORDS = 25
+
+
+def _value_shape(value: Any) -> Dict[str, Any]:
+    """Describe a state value without storing it."""
+
+    if value is None:
+        return {"kind": "none", "size": 0}
+    if isinstance(value, str):
+        return {"kind": "str", "size": len(value)}
+    if isinstance(value, bytes):
+        return {"kind": "bytes", "size": len(value)}
+    if isinstance(value, Mapping):
+        return {"kind": "dict", "size": len(value)}
+    if isinstance(value, Sequence):
+        return {"kind": "list", "size": len(value)}
+    return {"kind": type(value).__name__, "size": 0}
 
 
 def _now_iso() -> str:
@@ -241,6 +259,8 @@ class TraceRecorder:
         self._spans_by_run: Dict[str, str] = {}
         self._span_starts: Dict[str, float] = {}
         self._callback_nodes: set = set()
+        self._seen_state_keys: set = set()
+        self._last_node = ""
         self._canonical_tools = False
         self._callback_tokens = {
             "input_tokens": 0,
@@ -373,7 +393,9 @@ class TraceRecorder:
                 self._callback_nodes.add(node_name)
                 span = self._span("node", node_name, source="callback")
                 if span is not None:
+                    span["attributes"]["route_from"] = self._last_node or "start"
                     self._spans_by_run[str(run_id)] = span["id"]
+                self._last_node = node_name
         except Exception:
             pass
 
@@ -396,7 +418,16 @@ class TraceRecorder:
         except Exception:
             pass
 
-    def on_llm_start(self, run_id: Any, model: str = "") -> None:
+    def on_llm_start(
+        self,
+        run_id: Any,
+        model: str = "",
+        *,
+        prompt_count: int = 0,
+        prompt_chars: int = 0,
+        roles: Optional[Sequence[Any]] = None,
+        tool_count: Optional[int] = None,
+    ) -> None:
         try:
             with self._record.lock:
                 if self._finished:
@@ -406,8 +437,21 @@ class TraceRecorder:
                 )
                 if span is None:
                     return
+                attributes = span["attributes"]
                 if model:
-                    span["attributes"]["model"] = _safe_label(model, 80)
+                    attributes["model"] = _safe_label(model, 80)
+                if prompt_count:
+                    attributes["prompt_count"] = _safe_int(prompt_count)
+                if prompt_chars:
+                    attributes["prompt_chars"] = _safe_int(prompt_chars)
+                if roles:
+                    attributes["roles"] = [
+                        _safe_label(role, 20)
+                        for role in list(roles)[:12]
+                        if str(role or "").strip()
+                    ]
+                if tool_count is not None:
+                    attributes["tool_count"] = _safe_int(tool_count)
                 self._spans_by_run[str(run_id)] = span["id"]
         except Exception:
             pass
@@ -480,6 +524,95 @@ class TraceRecorder:
             pass
 
     # -- streamed node updates --------------------------------------------
+    def _state_changes(self, update: Mapping[str, Any]) -> Dict[str, Any]:
+        """Describe changed state keys without storing their values."""
+
+        changes: Dict[str, Any] = {}
+        for key, value in list(update.items())[:MAX_STATE_KEYS]:
+            name = _safe_label(key, 60)
+            if not name:
+                continue
+            shape = _value_shape(value)
+            if name not in self._seen_state_keys:
+                change = "added"
+                self._seen_state_keys.add(name)
+            elif shape["kind"] == "none" or (
+                shape["kind"] in {"list", "dict"} and shape["size"] == 0
+            ):
+                change = "cleared"
+            else:
+                change = "updated"
+            changes[name] = {"change": change, **shape}
+        return changes
+
+    @staticmethod
+    def _tool_facts(record: Mapping[str, Any]) -> Dict[str, Any]:
+        """Allowlisted tool/retrieval metadata; never text or argument values."""
+
+        facts: Dict[str, Any] = {}
+        args = record.get("args")
+        if isinstance(args, Mapping):
+            facts["arg_keys"] = sorted(
+                str(key)[:60] for key in list(args)[:20]
+            )
+        result = record.get("result")
+        if isinstance(result, str):
+            facts["result_chars"] = len(result)
+        attempts = record.get("attempts")
+        if isinstance(attempts, int):
+            facts["attempts"] = attempts
+        retrieval = record.get("retrieval")
+        if isinstance(retrieval, Mapping):
+            for key in (
+                "backend",
+                "k",
+                "hit_count",
+                "zero_hit",
+                "top_score",
+                "policy_version",
+                "authorized_hit_count",
+                "candidate_count",
+                "denied_count",
+                "fallback_used",
+                "primary_error_category",
+            ):
+                value = retrieval.get(key)
+                if isinstance(value, (str, int, float, bool)) and str(value) != "":
+                    facts[key] = value
+        authorization = record.get("authorization")
+        if isinstance(authorization, Mapping):
+            for key in (
+                "policy_version",
+                "authorized_hit_count",
+                "denied_count",
+            ):
+                value = authorization.get(key)
+                if isinstance(value, (str, int)) and str(value) != "":
+                    facts[key] = value
+        citations = record.get("citations")
+        if isinstance(citations, Sequence) and not isinstance(
+            citations, (str, bytes)
+        ):
+            facts["citation_count"] = len(citations)
+            facts["citations"] = [
+                {
+                    key: item.get(key)
+                    for key in (
+                        "document_id",
+                        "title",
+                        "page",
+                        "section",
+                        "chunk_id",
+                        "score",
+                    )
+                    if isinstance(item.get(key), (str, int, float))
+                    and str(item.get(key)) != ""
+                }
+                for item in list(citations)[:MAX_CITATION_RECORDS]
+                if isinstance(item, Mapping)
+            ]
+        return facts
+
     def record_node_update(self, node: str, update: Mapping[str, Any]) -> None:
         try:
             with self._record.lock:
@@ -488,6 +621,11 @@ class TraceRecorder:
                 node_name = _safe_label(node, 80)
                 if not node_name or node_name == "__interrupt__":
                     return
+                state_changes = (
+                    self._state_changes(update)
+                    if isinstance(update, Mapping)
+                    else {}
+                )
                 if node_name == "tools":
                     records = update.get("tool_results") if isinstance(update, Mapping) else None
                     if isinstance(records, Sequence) and not isinstance(
@@ -528,6 +666,7 @@ class TraceRecorder:
                             span["attributes"] = {
                                 "success": status == "success",
                                 "blocked": blocked,
+                                **self._tool_facts(record),
                             }
                             if error_category:
                                 span["attributes"]["error_category"] = error_category
@@ -539,7 +678,13 @@ class TraceRecorder:
                 if node_name not in self._callback_nodes:
                     span = self._span("node", node_name, source="node_update")
                     if span is not None:
+                        span["attributes"]["route_from"] = (
+                            self._last_node or "start"
+                        )
+                        if state_changes:
+                            span["attributes"]["state_changes"] = state_changes
                         self._complete_span(span, status="success", duration_ms=0.0)
+                self._last_node = node_name
         except Exception:
             pass
 
@@ -708,8 +853,17 @@ class _TraceCallbackHandler(BaseCallbackHandler):
         try:
             if run_id is None:
                 return
+            prompt_list = (
+                list(prompts)
+                if isinstance(prompts, Sequence)
+                and not isinstance(prompts, (str, bytes))
+                else []
+            )
             self._recorder.on_llm_start(
-                run_id, self._model_name(serialized, kwargs)
+                run_id,
+                self._model_name(serialized, kwargs),
+                prompt_count=len(prompt_list),
+                prompt_chars=sum(len(str(item)) for item in prompt_list),
             )
         except Exception:
             pass
@@ -722,7 +876,38 @@ class _TraceCallbackHandler(BaseCallbackHandler):
         run_id: Any = None,
         **kwargs: Any,
     ) -> None:
-        self.on_llm_start(serialized, messages, run_id=run_id, **kwargs)
+        try:
+            if run_id is None:
+                return
+            flattened = [
+                item
+                for batch in (messages or [])
+                if isinstance(batch, Sequence) and not isinstance(batch, (str, bytes))
+                for item in batch
+            ]
+            invocation = kwargs.get("invocation_params")
+            tool_count: Optional[int] = None
+            if isinstance(invocation, Mapping):
+                tools = invocation.get("tools")
+                if isinstance(tools, Sequence) and not isinstance(
+                    tools, (str, bytes)
+                ):
+                    tool_count = len(tools)
+            self._recorder.on_llm_start(
+                run_id,
+                self._model_name(serialized, kwargs),
+                prompt_count=len(flattened),
+                prompt_chars=sum(
+                    len(str(getattr(item, "content", "") or ""))
+                    for item in flattened
+                ),
+                roles=[
+                    str(getattr(item, "type", "") or "") for item in flattened
+                ],
+                tool_count=tool_count,
+            )
+        except Exception:
+            pass
 
     @staticmethod
     def _llm_tokens(response: Any) -> Dict[str, int]:

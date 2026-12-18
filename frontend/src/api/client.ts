@@ -93,6 +93,7 @@ function parseEventBlock(block: string): ChatEvent | null {
     'tool',
     'evaluation',
     'correction',
+    'approval_required',
     'final',
     'error',
   ]

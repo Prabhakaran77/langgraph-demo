@@ -948,3 +948,206 @@ def test_uploaded_unicode_text_survives_the_loader(temp_db) -> None:
     assert "Café" in joined
     assert "日本語" in joined
     assert body["structure"]["section_count"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# Ingestion transparency: lifecycle, folder uploads, chunk inspection
+# ---------------------------------------------------------------------------
+
+
+def test_upload_reports_measured_lifecycle_and_honest_embedding_status(
+    temp_db,
+) -> None:
+    client = _client()
+    body = _upload(client)
+
+    stages = [stage["stage"] for stage in body["lifecycle"]]
+    assert stages == ["received", "parsed", "chunked", "stored"]
+    for stage in body["lifecycle"]:
+        assert stage["status"] == "completed"
+        assert stage["duration_ms"] is not None and stage["duration_ms"] >= 0
+        assert stage["started_at"] and stage["ended_at"]
+        assert stage["error"] is None
+    assert body["durations"]["parse_ms"] is not None
+    assert body["durations"]["chunk_ms"] is not None
+    assert body["durations"]["total_ms"] >= 0
+    # Nothing is faked: uploads are not embedded or written to a vector store.
+    assert body["embedding"]["status"] == "not_run"
+    assert body["embedding"]["dimensions"] is None
+    assert body["embedding"]["reason"]
+    assert body["indexing"]["backend"] == "uploads-bm25"
+    assert body["indexing"]["vector_store"] == "none"
+    assert body["section_count"] >= 1
+    assert body["page_count"] == 0  # Markdown blocks carry no page numbers.
+
+
+def test_batch_upload_processes_every_file_and_reports_partial_failures(
+    temp_db,
+) -> None:
+    client = _client()
+    response = client.post(
+        "/api/studio/rag/documents/batch",
+        json={
+            "documents": [
+                {"filename": "first.md", "content": VPN_NOTES},
+                {"filename": "evil.exe", "content": "MZ"},
+                {
+                    "filename": "bad.pdf",
+                    "content_base64": base64.b64encode(
+                        b"%PDF-1.4 not a real pdf"
+                    ).decode(),
+                },
+                {
+                    "filename": "second.txt",
+                    "content": "MFA prompt fails.\r\n\r\nRestart the VPN client.",
+                },
+            ]
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["available"] is True
+    assert body["process_local"] is True
+    folder = body["folder"]
+    assert folder["received"] == 4
+    assert folder["succeeded"] == 2
+    assert folder["failed"] == 2
+    assert folder["total_bytes"] > 0
+    assert folder["duration_ms"] >= 0
+    assert "does not stop the folder" in folder["note"]
+
+    results = body["documents"]
+    assert results[0]["uploaded"] is True
+    assert results[0]["lifecycle"][-1]["stage"] == "stored"
+    assert results[1]["uploaded"] is False
+    assert results[1]["error"]["stage"] == "validation"
+    assert "Unsupported file type" in results[1]["error"]["message"]
+    assert results[2]["uploaded"] is False
+    assert results[2]["error"]["stage"] == "parsed"
+    failed_stage = next(
+        stage for stage in results[2]["lifecycle"] if stage["status"] == "failed"
+    )
+    assert failed_stage["stage"] == "parsed"
+    assert failed_stage["error"]
+    assert results[3]["uploaded"] is True
+
+    overview = client.get("/api/studio/rag").json()
+    assert overview["uploads"]["count"] == 2
+    assert overview["uploads"]["documents"][0]["embedding"]["status"] == "not_run"
+
+
+def test_batch_upload_validates_folder_limits(temp_db) -> None:
+    client = _client()
+
+    empty = client.post(
+        "/api/studio/rag/documents/batch", json={"documents": []}
+    )
+    assert empty.status_code == 422
+
+    too_many = client.post(
+        "/api/studio/rag/documents/batch",
+        json={
+            "documents": [
+                {"filename": f"{index}.md", "content": "# a"}
+                for index in range(21)
+            ]
+        },
+    )
+    assert too_many.status_code == 422
+
+    oversized = client.post(
+        "/api/studio/rag/documents/batch",
+        json={
+            "documents": [
+                {"filename": f"{index}.md", "content": "x" * 1_000_000}
+                for index in range(11)
+            ]
+        },
+    )
+    assert oversized.status_code == 422
+    assert "10 MB" in oversized.json()["detail"]
+
+
+def test_batch_uploads_are_scoped_to_the_access_fingerprint(temp_db) -> None:
+    current = {"access": EMPLOYEE}
+    runtime = AgentRuntime(production_agent=_Graph(), model_name="Offline")
+    client = TestClient(
+        create_app(runtime, access_resolver=lambda request: current["access"])
+    )
+
+    response = client.post(
+        "/api/studio/rag/documents/batch",
+        json={"documents": [{"filename": "scoped.md", "content": VPN_NOTES}]},
+    )
+    assert response.status_code == 200, response.text
+    uploaded = response.json()["documents"][0]
+    assert uploaded["tenant_id"] == "demo"
+    assert uploaded["acl_tags"] == ["employee"]
+
+    current["access"] = OTHER
+    assert client.get("/api/studio/rag").json()["uploads"]["count"] == 0
+    assert (
+        client.get(f"/api/studio/rag/documents/{uploaded['document_id']}")
+        .status_code
+        == 404
+    )
+
+
+def test_document_detail_exposes_upload_chunks_and_configurable_text(
+    temp_db,
+) -> None:
+    client = _client()
+    long_paragraph = "word " * 900
+    document = _upload(
+        client,
+        filename="long.md",
+        content=f"# Long section\n\n{long_paragraph}",
+    )
+
+    default = client.get(
+        f"/api/studio/rag/documents/{document['document_id']}"
+    ).json()
+    assert default["chunk_count"] == document["chunk_count"]
+    assert default["chunks"]
+    assert default["chunks_truncated"] is False
+    chunk = default["chunks"][0]
+    assert chunk["chunk_id"].startswith("chk_")
+    assert chunk["ordinal"] >= 0
+    assert chunk["section"] == "Long section"
+    assert chunk["content"]
+    assert chunk["char_count"] > 0
+    assert isinstance(chunk["metadata"], dict)
+    assert default["lifecycle"]
+    assert default["indexing"]["backend"] == "uploads-bm25"
+    assert any(block["text_truncated"] for block in default["blocks"])
+
+    full = client.get(
+        f"/api/studio/rag/documents/{document['document_id']}?text_limit=20000"
+    ).json()
+    assert full["text_limit"] == 20000
+    assert not any(block["text_truncated"] for block in full["blocks"])
+
+    invalid = client.get(
+        f"/api/studio/rag/documents/{document['document_id']}?text_limit=10"
+    )
+    assert invalid.status_code == 422
+
+
+def test_text_upload_keeps_the_original_sample_next_to_normalized_blocks(
+    temp_db,
+) -> None:
+    client = _client()
+    original = "First   paragraph.\r\n\r\n\r\nSecond paragraph."
+    document = _upload(client, filename="raw.txt", content=original)
+
+    detail = client.get(
+        f"/api/studio/rag/documents/{document['document_id']}"
+    ).json()
+
+    assert detail["normalization"]["original_sample"] == original
+    assert [block["text"] for block in detail["blocks"]] == [
+        "First paragraph.",
+        "Second paragraph.",
+    ]
+    assert detail["chunks"]

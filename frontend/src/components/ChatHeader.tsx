@@ -9,6 +9,8 @@ interface ChatHeaderProps {
   connection: ConnectionState
   streaming: boolean
   demoMode: boolean
+  executionOpen: boolean
+  onToggleExecution: () => void
   onMenu: () => void
   onNew: () => void
 }
@@ -19,6 +21,8 @@ export default function ChatHeader({
   connection,
   streaming,
   demoMode,
+  executionOpen,
+  onToggleExecution,
   onMenu,
   onNew,
 }: ChatHeaderProps) {
@@ -84,6 +88,20 @@ export default function ChatHeader({
             {model}
           </span>
         ) : null}
+        <button
+          type="button"
+          className={classNames(
+            'icon-button',
+            'chat-header__execution',
+            executionOpen && 'is-active',
+          )}
+          onClick={onToggleExecution}
+          aria-pressed={executionOpen}
+          aria-label="Toggle execution inspector"
+          title="Execution inspector"
+        >
+          <Icon name="spark" size={18} />
+        </button>
         <button
           type="button"
           className={classNames(

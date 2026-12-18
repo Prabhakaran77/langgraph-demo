@@ -80,6 +80,34 @@ export interface StudioCorpusDocument {
   size_bytes: number | null
 }
 
+export interface StudioIngestionStage {
+  stage: string
+  status: string
+  started_at: string | null
+  ended_at: string | null
+  duration_ms: number | null
+  detail: string
+  warnings: string[]
+  error: string | null
+  reason?: string
+}
+
+export interface StudioEmbeddingStatus {
+  status: string
+  provider: string | null
+  model: string | null
+  dimensions: number | null
+  reason: string
+}
+
+export interface StudioIndexingStatus {
+  status: string
+  backend: string
+  vector_store: string
+  indexed_at: string
+  reason: string
+}
+
 export interface StudioUploadDocument {
   id: string
   document_id: string
@@ -98,6 +126,17 @@ export interface StudioUploadDocument {
   block_count: number
   chunk_count: number
   token_estimate: number
+  page_count?: number
+  section_count?: number
+  sections?: string[]
+  lifecycle?: StudioIngestionStage[]
+  embedding?: StudioEmbeddingStatus
+  indexing?: StudioIndexingStatus
+  durations?: {
+    parse_ms?: number | null
+    chunk_ms?: number | null
+    total_ms?: number
+  }
   process_local?: boolean
 }
 
@@ -230,6 +269,40 @@ export interface StudioUploadResponse extends StudioUploadDocument {
   note?: string
 }
 
+export interface StudioUploadRequestItem {
+  filename: string
+  content?: string
+  content_base64?: string
+}
+
+export interface StudioUploadBatchItem {
+  available: boolean
+  uploaded: boolean
+  filename: string
+  document_id?: string
+  error?: { message: string; stage: string }
+  lifecycle?: StudioIngestionStage[]
+  chunk_count?: number
+  size_bytes?: number | null
+  durations?: StudioUploadDocument['durations']
+  embedding?: StudioEmbeddingStatus
+  indexing?: StudioIndexingStatus
+}
+
+export interface StudioUploadBatchResponse {
+  available: boolean
+  process_local: boolean
+  folder: {
+    received: number
+    succeeded: number
+    failed: number
+    total_bytes: number
+    duration_ms: number
+    note: string
+  }
+  documents: StudioUploadBatchItem[]
+}
+
 export interface StudioDocumentBlock {
   index: number
   page: number | null
@@ -278,6 +351,7 @@ export interface StudioDocumentDetail {
     structured_chars: number
     removed_pdf_lines: number | null
     page_diagnostics: boolean
+    original_sample?: string
     note: string
   }
   structure: {
@@ -289,6 +363,24 @@ export interface StudioDocumentDetail {
   blocks: StudioDocumentBlock[]
   block_count: number
   blocks_truncated: boolean
+  text_limit?: number
+  chunks?: Array<{
+    chunk_id: string
+    ordinal: number
+    page: number | null
+    section: string
+    char_count: number
+    token_estimate: number
+    content: string
+    content_truncated: boolean
+    metadata: Record<string, unknown>
+  }>
+  chunk_count?: number
+  chunks_truncated?: boolean
+  lifecycle?: StudioIngestionStage[]
+  embedding?: StudioEmbeddingStatus | null
+  indexing?: StudioIndexingStatus | null
+  durations?: StudioUploadDocument['durations'] | null
   pdf_pages: StudioPdfPageDiagnostic[]
   pdf_pages_truncated: boolean
   pdf_error: string
@@ -1057,9 +1149,15 @@ export async function getStudioRag(): Promise<StudioRagOverview> {
 
 export async function getStudioDocument(
   documentId: string,
+  textLimit?: number,
 ): Promise<StudioDocumentDetail> {
+  const suffix = textLimit
+    ? `?text_limit=${encodeURIComponent(String(textLimit))}`
+    : ''
   return readJson<StudioDocumentDetail>(
-    await fetch(`/api/studio/rag/documents/${encodeURIComponent(documentId)}`),
+    await fetch(
+      `/api/studio/rag/documents/${encodeURIComponent(documentId)}${suffix}`,
+    ),
   )
 }
 
@@ -1071,6 +1169,18 @@ export async function uploadStudioDocument(
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function uploadStudioDocuments(
+  documents: StudioUploadRequestItem[],
+): Promise<StudioUploadBatchResponse> {
+  return readJson<StudioUploadBatchResponse>(
+    await fetch('/api/studio/rag/documents/batch', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ documents }),
     }),
   )
 }

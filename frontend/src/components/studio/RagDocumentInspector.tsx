@@ -1,6 +1,8 @@
+import { useState } from 'react'
+
 import { getStudioDocument } from '../../api/studio'
 import type { StudioDocumentDetail, StudioPdfPageDiagnostic } from '../../api/studio'
-import { formatBytes, formatNumber, formatTokens } from '../../lib/studio'
+import { formatBytes, formatMs, formatNumber, formatTokens } from '../../lib/studio'
 import { useStudioResource } from './useStudioResource'
 import {
   EmptyState,
@@ -67,6 +69,7 @@ function DocumentDetail({ detail }: { detail: StudioDocumentDetail }) {
     structured_chars: detail.normalization.structured_chars,
     removed_pdf_lines: detail.normalization.removed_pdf_lines ?? 'not a PDF',
     page_diagnostics: detail.normalization.page_diagnostics,
+    original_sample: detail.normalization.original_sample || 'not stored',
   }
   return (
     <>
@@ -84,6 +87,14 @@ function DocumentDetail({ detail }: { detail: StudioDocumentDetail }) {
           <StudioPill tone={detail.original.path_available ? 'ok' : 'warn'}>
             {detail.original.path_available ? 'source readable' : 'source unavailable'}
           </StudioPill>
+          {detail.embedding ? (
+            <StudioPill tone={detail.embedding.status === 'not_run' ? 'muted' : 'info'}>
+              embedding {detail.embedding.status}
+            </StudioPill>
+          ) : null}
+          {detail.indexing ? (
+            <StudioPill tone="info">index {detail.indexing.backend}</StudioPill>
+          ) : null}
           <TagList values={detail.original.acl_tags} emptyLabel="no ACL tags" />
         </div>
       </div>
@@ -99,6 +110,67 @@ function DocumentDetail({ detail }: { detail: StudioDocumentDetail }) {
           hint="about 4 characters per token"
         />
       </div>
+
+      {detail.lifecycle?.length ? (
+        <StudioCard
+          title="Ingestion lifecycle"
+          subtitle="Measured stages from the real upload pipeline; nothing is marked successful unless it ran."
+        >
+          <div className="studio__lifecycle">
+            {detail.lifecycle.map((stage, index) => (
+              <div className="studio__list-item" key={`${stage.stage}-${index}`}>
+                <div className="studio__row-between">
+                  <strong>{stage.stage}</strong>
+                  <StudioPill
+                    tone={
+                      stage.status === 'completed'
+                        ? 'ok'
+                        : stage.status === 'failed'
+                          ? 'danger'
+                          : stage.status === 'running'
+                            ? 'info'
+                            : 'muted'
+                    }
+                  >
+                    {stage.status}
+                  </StudioPill>
+                </div>
+                <span className="studio__muted">
+                  {stage.duration_ms !== null
+                    ? formatMs(stage.duration_ms)
+                    : 'not measured'}
+                  {stage.started_at ? ` · started ${stage.started_at}` : ''}
+                </span>
+                {stage.detail ? (
+                  <p className="studio__muted">{stage.detail}</p>
+                ) : null}
+                {stage.reason ? (
+                  <p className="studio__muted">{stage.reason}</p>
+                ) : null}
+                {stage.error ? <InlineError message={stage.error} /> : null}
+                {stage.warnings.length ? (
+                  <ul className="studio__notes">
+                    {stage.warnings.map((warning, position) => (
+                      <li key={`${warning}-${position}`}>{warning}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          {detail.embedding ? (
+            <p className="studio__muted">
+              Embedding: {detail.embedding.status} · {detail.embedding.reason}
+            </p>
+          ) : null}
+          {detail.indexing ? (
+            <p className="studio__muted">
+              Indexing: {detail.indexing.status} ({detail.indexing.backend}) ·{' '}
+              {detail.indexing.reason}
+            </p>
+          ) : null}
+        </StudioCard>
+      ) : null}
 
       <div className="studio__grid studio__grid--two">
         <StudioCard
@@ -186,6 +258,47 @@ function DocumentDetail({ detail }: { detail: StudioDocumentDetail }) {
           </p>
         ) : null}
       </StudioCard>
+
+      {detail.chunks?.length ? (
+        <StudioCard
+          title={`Generated chunks (${detail.chunk_count ?? detail.chunks.length})`}
+          subtitle="Stored chunks for this upload, with the text that will actually be retrieved."
+        >
+          <div className="studio__block-list">
+            {detail.chunks.map((chunk) => (
+              <details className="studio__block" key={chunk.chunk_id}>
+                <summary>
+                  <span className="studio__block-index">#{chunk.ordinal + 1}</span>
+                  {chunk.page !== null ? (
+                    <span className="studio__tag">page {chunk.page}</span>
+                  ) : null}
+                  <span className="studio__block-section">
+                    {chunk.section || 'Document'}
+                  </span>
+                  <span className="studio__muted">
+                    {formatNumber(chunk.char_count)} chars ·{' '}
+                    {formatTokens(chunk.token_estimate)} tok
+                  </span>
+                </summary>
+                <code>{chunk.chunk_id}</code>
+                <pre className="studio__chunk-text">
+                  {chunk.content}
+                  {chunk.content_truncated ? '…' : ''}
+                </pre>
+                {Object.keys(chunk.metadata).length ? (
+                  <KeyValueList data={chunk.metadata} />
+                ) : null}
+              </details>
+            ))}
+          </div>
+          {detail.chunks_truncated ? (
+            <p className="studio__muted">
+              Showing the first {detail.chunks.length} of {detail.chunk_count ?? 0}{' '}
+              chunks.
+            </p>
+          ) : null}
+        </StudioCard>
+      ) : null}
     </>
   )
 }
@@ -195,22 +308,38 @@ export default function RagDocumentInspector({
 }: {
   documentId: string
 }) {
-  const resource = useStudioResource(() => getStudioDocument(documentId))
+  const [textLimit, setTextLimit] = useState(1200)
+  const resource = useStudioResource(() => getStudioDocument(documentId, textLimit))
+
+  function toggleFullText(): void {
+    setTextLimit((current) => (current >= 20000 ? 1200 : 20000))
+    resource.reload()
+  }
 
   return (
     <StudioCard
       title="Document inspector"
-      subtitle="Parsing, normalization, structured blocks, and PDF page diagnostics for the selected document."
+      subtitle="Parsing, normalization, structured blocks, ingestion lifecycle, generated chunks, and PDF page diagnostics for the selected document."
       wide
       actions={
-        <button
-          type="button"
-          className="studio__button studio__button--ghost studio__button--small"
-          onClick={resource.reload}
-          disabled={resource.busy}
-        >
-          Refresh
-        </button>
+        <>
+          <button
+            type="button"
+            className="studio__button studio__button--ghost studio__button--small"
+            onClick={toggleFullText}
+            disabled={resource.busy}
+          >
+            {textLimit >= 20000 ? 'Collapse text' : 'Load full text'}
+          </button>
+          <button
+            type="button"
+            className="studio__button studio__button--ghost studio__button--small"
+            onClick={resource.reload}
+            disabled={resource.busy}
+          >
+            Refresh
+          </button>
+        </>
       }
     >
       {resource.busy && !resource.data ? (

@@ -4,6 +4,7 @@ import './App.css'
 import ChatComposer from './components/ChatComposer'
 import ChatHeader from './components/ChatHeader'
 import ErrorBanner from './components/ErrorBanner'
+import ExecutionPanel from './components/ExecutionPanel'
 import MessageList from './components/MessageList'
 import PlatformConsole from './components/PlatformConsole'
 import Sidebar from './components/Sidebar'
@@ -18,6 +19,8 @@ export default function App() {
   const [platformOpen, setPlatformOpen] = useState(false)
   const [view, setView] = useState<'chat' | 'studio'>('chat')
   const [studioModule, setStudioModule] = useState<StudioModuleId>('rag')
+  const [executionOpen, setExecutionOpen] = useState(false)
+  const [executionExpanded, setExecutionExpanded] = useState(false)
   const chatRef = useRef(chat)
 
   useEffect(() => {
@@ -128,38 +131,60 @@ export default function App() {
           connection={chat.connection}
           streaming={chat.streaming}
           demoMode={chat.demoMode}
+          executionOpen={executionOpen}
+          onToggleExecution={() => setExecutionOpen((value) => !value)}
           onMenu={() => setSidebarOpen(true)}
           onNew={handleNewConversation}
         />
 
-        <MessageList
-          key={chat.sessionId ?? 'welcome'}
-          messages={chat.messages}
-          currentStatus={chat.currentStatus}
-          examples={chat.examples}
-          onExample={chat.send}
-          ready={chat.ready}
-          switching={chat.switching}
-          streaming={chat.streaming}
-        />
+        <div className="workspace__split">
+          <div className="workspace__main">
+            <MessageList
+              key={chat.sessionId ?? 'welcome'}
+              messages={chat.messages}
+              currentStatus={chat.currentStatus}
+              examples={chat.examples}
+              onExample={chat.send}
+              ready={chat.ready}
+              switching={chat.switching}
+              streaming={chat.streaming}
+            />
 
-        <div className="composer-dock">
-          {chat.error ? (
-            <ErrorBanner
-              message={chat.error}
-              onRetry={chat.retry}
-              onDismiss={chat.dismissError}
-              retryDisabled={chat.streaming || chat.switching}
+            <div className="composer-dock">
+              {chat.error ? (
+                <ErrorBanner
+                  message={chat.error}
+                  onRetry={chat.retry}
+                  onDismiss={chat.dismissError}
+                  retryDisabled={chat.streaming || chat.switching}
+                />
+              ) : null}
+              <ChatComposer
+                disabled={!chat.ready || chat.switching}
+                streaming={chat.streaming}
+                currentStatus={chat.currentStatus}
+                model={chat.model}
+                onSend={chat.send}
+                onStop={chat.stop}
+              />
+            </div>
+          </div>
+
+          {executionOpen ? (
+            <ExecutionPanel
+              key={chat.sessionId ?? 'execution'}
+              events={chat.execution.events}
+              trace={chat.execution.trace}
+              status={chat.execution.status}
+              traceError={chat.execution.traceError}
+              streaming={chat.streaming}
+              expanded={executionExpanded}
+              onToggleExpanded={() =>
+                setExecutionExpanded((value) => !value)
+              }
+              onClose={() => setExecutionOpen(false)}
             />
           ) : null}
-          <ChatComposer
-            disabled={!chat.ready || chat.switching}
-            streaming={chat.streaming}
-            currentStatus={chat.currentStatus}
-            model={chat.model}
-            onSend={chat.send}
-            onStop={chat.stop}
-          />
         </div>
 
         <div className="visually-hidden" aria-live="polite">
