@@ -11,6 +11,7 @@ import {
 import type {
   StudioChunkingRun,
   StudioEmbeddingCompare,
+  StudioEmbeddingGenerateResponse,
   StudioRagOverview,
   StudioUploadBatchItem,
   StudioUploadBatchResponse,
@@ -377,7 +378,9 @@ function RagWorkspace({
     setEmbeddingDirty(dirty)
   }
 
-  function handleEmbeddingsPersisted(result: StudioEmbeddingCompare): void {
+  function handleEmbeddingsPersisted(
+    result: StudioEmbeddingCompare | StudioEmbeddingGenerateResponse,
+  ): void {
     const persisted = result.persisted
     if (!persisted) return
     const workflow = asRecord(persisted.workflow_embedding)

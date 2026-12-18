@@ -345,7 +345,7 @@ describe('EmbeddingLab', () => {
     expect(visible).not.toContain('Generate & compare embeddings')
   })
 
-  it('embeds only the current document chunks and shows vector controls', () => {
+  it('starts the interactive embedding experience on the current document', () => {
     const html = renderToStaticMarkup(
       createElement(EmbeddingLab, {
         offline,
@@ -357,15 +357,15 @@ describe('EmbeddingLab', () => {
     )
     const visible = visibleText(html)
 
-    expect(visible).toContain('Embed vpn-guide.md')
+    expect(visible).toContain('Choose an embedding model')
+    expect(visible).toContain('Discovering embedding models…')
+    expect(visible).toContain('Pick a chunk from vpn-guide.md')
     expect(visible).toContain('These are the active chunks saved in Stage 2.')
-    expect(visible).toContain('Choose vector size and query')
-    expect(visible).toContain('Offline hash probe · fake-hash-v1')
-    expect(visible).toContain('Google Gemini · Unavailable')
-    expect(visible).toContain('Local Ollama · Not configured')
-    expect(visible).toContain('128 dimensions')
-    expect(visible).toContain('Generate & compare embeddings')
-    expect(visible).toContain('No embeddings generated yet.')
+    expect(visible).toContain('Watch text become a vector')
+    expect(visible).toContain('How does each word contribute?')
+    expect(visible).toContain('Compare models on the same chunk')
+    expect(visible).toContain('Similarity experiment')
+    expect(visible).toContain('Generate embeddings & measure similarity')
     // The chunk list loads in an effect, which does not run during SSR.
     expect(visible).toContain('Loading active chunks…')
   })

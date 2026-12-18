@@ -66,6 +66,49 @@ class EmbeddingCompareRequest(BaseModel):
     dimensions: Optional[List[int]] = None
 
 
+class EmbeddingModelRequest(BaseModel):
+    provider: str = Field(max_length=60)
+    model: str = Field(max_length=200)
+    dimensions: Optional[int] = None
+
+
+class EmbeddingTokenizeRequest(EmbeddingModelRequest):
+    text: str = Field(max_length=8000)
+
+
+class EmbeddingGenerateRequest(EmbeddingModelRequest):
+    document_id: str
+    chunk_ids: Optional[List[str]] = Field(default=None, max_length=200)
+
+
+class EmbeddingModelSpec(BaseModel):
+    provider: str = Field(max_length=60)
+    model: str = Field(max_length=200)
+    dimensions: Optional[int] = None
+
+
+class EmbeddingCompareModelsRequest(BaseModel):
+    models: List[EmbeddingModelSpec] = Field(min_length=1, max_length=6)
+    text: Optional[str] = Field(default=None, max_length=8000)
+    document_id: Optional[str] = None
+    chunk_id: Optional[str] = None
+    dimensions: Optional[int] = None
+
+
+class EmbeddingSimilarityRequest(EmbeddingModelRequest):
+    sentences: List[str] = Field(min_length=2, max_length=6)
+
+
+class EmbeddingInfluenceRequest(EmbeddingModelRequest):
+    text: str = Field(max_length=8000)
+    token_index: Optional[int] = None
+    word: Optional[str] = Field(default=None, max_length=120)
+
+
+class OllamaPullRequest(BaseModel):
+    model: str = Field(max_length=120)
+
+
 class RetrievalQueryRequest(BaseModel):
     query: str = Field(max_length=2000)
     k: int = Field(default=4, ge=1, le=20)
@@ -396,6 +439,119 @@ def register_studio_routes(
             document_id=payload.document_id,
             dimensions=payload.dimensions,
         )
+
+    @app.get("/api/studio/rag/embedding/models")
+    def studio_rag_embedding_models(
+        http_request: Request, refresh: bool = False
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.embedding_models(access, refresh=refresh)
+
+    @app.post("/api/studio/rag/embedding/test")
+    def studio_rag_embedding_test(
+        payload: EmbeddingModelRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.embedding_test_connection(
+            access,
+            provider=payload.provider,
+            model=payload.model,
+            dimensions=payload.dimensions,
+        )
+
+    @app.post("/api/studio/rag/embedding/tokenize")
+    def studio_rag_embedding_tokenize(
+        payload: EmbeddingTokenizeRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.embedding_tokenize(
+            access,
+            provider=payload.provider,
+            model=payload.model,
+            text=payload.text,
+        )
+
+    @app.post("/api/studio/rag/embedding/token-representations")
+    def studio_rag_embedding_token_representations(
+        payload: EmbeddingTokenizeRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.embedding_token_representations(
+            access,
+            provider=payload.provider,
+            model=payload.model,
+            text=payload.text,
+        )
+
+    @app.post("/api/studio/rag/embedding/generate")
+    def studio_rag_embedding_generate(
+        payload: EmbeddingGenerateRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.embedding_generate(
+            access,
+            document_id=payload.document_id,
+            provider=payload.provider,
+            model=payload.model,
+            chunk_ids=payload.chunk_ids,
+            dimensions=payload.dimensions,
+        )
+
+    @app.post("/api/studio/rag/embedding/compare-models")
+    def studio_rag_embedding_compare_models(
+        payload: EmbeddingCompareModelsRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.embedding_compare_models(
+            access,
+            models=[item.model_dump() for item in payload.models],
+            text=payload.text,
+            document_id=payload.document_id,
+            chunk_id=payload.chunk_id,
+            dimensions=payload.dimensions,
+        )
+
+    @app.post("/api/studio/rag/embedding/similarity")
+    def studio_rag_embedding_similarity(
+        payload: EmbeddingSimilarityRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.embedding_similarity(
+            access,
+            provider=payload.provider,
+            model=payload.model,
+            sentences=payload.sentences,
+            dimensions=payload.dimensions,
+        )
+
+    @app.post("/api/studio/rag/embedding/influence")
+    def studio_rag_embedding_influence(
+        payload: EmbeddingInfluenceRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.embedding_influence(
+            access,
+            provider=payload.provider,
+            model=payload.model,
+            text=payload.text,
+            token_index=payload.token_index,
+            word=payload.word,
+            dimensions=payload.dimensions,
+        )
+
+    @app.post("/api/studio/rag/embedding/ollama/pull")
+    def studio_rag_ollama_pull(
+        payload: OllamaPullRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.ollama_pull_start(access, model=payload.model)
+
+    @app.get("/api/studio/rag/embedding/ollama/pull/{job_id}")
+    def studio_rag_ollama_pull_status(
+        job_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.ollama_pull_status(access, job_id=job_id)
 
     @app.get("/api/studio/rag/vector-store")
     def studio_rag_vector_store(http_request: Request) -> Dict[str, Any]:

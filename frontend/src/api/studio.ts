@@ -459,6 +459,7 @@ export interface StudioDocumentDetail {
     char_count: number
     token_estimate: number
     content: string
+    content_full?: string | null
     content_truncated: boolean
     metadata: Record<string, unknown>
   }>
@@ -635,6 +636,257 @@ export interface StudioEmbeddingCompare {
   tokenization: { available: boolean; reason: string }
   vector_preview_note: string
   note: string
+}
+
+export interface StudioModelExplanation {
+  architecture?: string
+  processing?: string
+  pooling?: string
+  normalization?: string
+  token_level_vectors?: boolean
+}
+
+export interface StudioEmbeddingModel {
+  id: string
+  provider: string
+  provider_label: string
+  model: string
+  local: boolean
+  installed?: boolean
+  available: boolean
+  reason: string
+  dimensions: number | null
+  native_dimensions?: number | null
+  reference_dimensions?: number | null
+  dimensions_verified?: boolean
+  max_dimensions?: number | null
+  supported_dimensions?: number[] | null
+  suitable_for?: string
+  architecture?: string
+  family?: string
+  size_bytes?: number | null
+  token_level_vectors?: boolean
+  offline_probe?: boolean
+  test_required?: boolean
+  input_token_limit?: number | null
+  explanation?: StudioModelExplanation
+}
+
+export interface StudioOllamaSuggestion {
+  model: string
+  dimensions: number
+  suitable_for: string
+}
+
+export interface StudioEmbeddingProvider {
+  provider: string
+  provider_label: string
+  local: boolean
+  configured?: boolean
+  installed?: boolean
+  live_allowed?: boolean
+  reachable: boolean
+  available: boolean
+  reason: string
+  setup: string
+  models: StudioEmbeddingModel[]
+  suggested?: StudioOllamaSuggestion[]
+}
+
+export interface StudioEmbeddingModelsResponse {
+  available: boolean
+  providers: StudioEmbeddingProvider[]
+  models: StudioEmbeddingModel[]
+  note: string
+}
+
+export interface StudioEmbeddingToken {
+  index: number
+  text: string
+  start: number | null
+  end: number | null
+  id: number | null
+  special?: boolean
+}
+
+export interface StudioTokenization {
+  available: boolean
+  provider: string
+  model: string
+  text: string
+  tokens: StudioEmbeddingToken[]
+  token_count: number | null
+  tokenizer: string
+  vocab_size?: number | null
+  reason: string
+  note: string
+}
+
+export interface StudioTokenRepresentation {
+  available: boolean
+  reason?: string
+  provider?: string
+  model?: string
+  tokens: Array<{
+    index: number
+    text: string
+    id: number
+    dimensions: number
+    vector_preview: number[]
+    norm: number
+  }>
+  note?: string
+}
+
+export interface StudioEmbeddingModelTest {
+  available: boolean
+  provider: string
+  provider_label?: string
+  model: string
+  model_id?: string
+  reason?: string
+  dimensions?: number
+  latency_ms?: number
+  vector_preview?: number[]
+  vector_norm?: number
+  observed_unit_length?: boolean
+  explanation?: StudioModelExplanation
+  offline_probe?: boolean
+}
+
+export interface StudioEmbeddingChunkResult {
+  chunk_id: string
+  ordinal: number
+  page?: number | null
+  section?: string | null
+  status: string
+  char_count: number
+  content_preview: string
+  content_truncated: boolean
+  dimensions: number
+  vector_preview: number[]
+  vector_values: number[]
+  vector_norm: number
+  normalized: boolean
+  provider: string
+  provider_label: string
+  model: string
+  model_id: string
+  offline_probe?: boolean
+}
+
+export interface StudioEmbeddingGenerateResponse {
+  available: boolean
+  document: Record<string, unknown>
+  provider: string
+  provider_label: string
+  model: string
+  model_id: string
+  dimensions: number
+  latency_ms: number
+  observed_unit_length: boolean
+  explanation?: StudioModelExplanation
+  offline_probe?: boolean
+  results: StudioEmbeddingChunkResult[]
+  persisted?: StudioEmbeddingPersisted & {
+    replaced_incompatible?: boolean
+    previous_model_id?: string | null
+    previous_dimensions?: number | null
+    invalidation_note?: string
+  }
+  chunk_count: number
+  embedded_count: number
+  note: string
+}
+
+export interface StudioEmbeddingModelCompareResult {
+  available: boolean
+  provider: string
+  provider_label?: string
+  model: string
+  model_id?: string
+  reason?: string
+  dimensions?: number
+  latency_ms?: number
+  vector_preview?: number[]
+  vector_values?: number[]
+  vector_norm?: number
+  observed_unit_length?: boolean
+  explanation?: StudioModelExplanation
+  offline_probe?: boolean
+}
+
+export interface StudioEmbeddingModelComparison {
+  available: boolean
+  text: string
+  chunk_id: string | null
+  results: StudioEmbeddingModelCompareResult[]
+  note: string
+}
+
+export interface StudioEmbeddingSimilarity {
+  available: boolean
+  provider: string
+  provider_label: string
+  model: string
+  model_id: string
+  dimensions: number
+  latency_ms: number
+  sentences: Array<{
+    index: number
+    text: string
+    vector_preview: number[]
+    vector_values: number[]
+    norm: number
+  }>
+  matrix: Array<Array<number | null>>
+  pairs: Array<{ a: number; b: number; similarity: number }>
+  observed_unit_length: boolean
+  explanation?: StudioModelExplanation
+  offline_probe?: boolean
+  note: string
+}
+
+export interface StudioEmbeddingInfluence {
+  available: boolean
+  method: string
+  source: string
+  provider: string
+  provider_label: string
+  model: string
+  model_id: string
+  dimensions: number
+  latency_ms: number
+  token: { index: number; text: string; start: number; end: number; id: number | null }
+  original_text: string
+  masked_text: string
+  original_vector_preview: number[]
+  masked_vector_preview: number[]
+  original_vector_values: number[]
+  masked_vector_values: number[]
+  cosine_similarity: number | null
+  distance: number | null
+  l2_distance: number
+  max_abs_delta: number
+  changed_dimensions: Array<{
+    index: number
+    original: number
+    masked: number
+    delta: number
+  }>
+  explanation?: StudioModelExplanation
+  note: string
+}
+
+export interface StudioOllamaPullJob {
+  job_id: string
+  model: string
+  status: 'queued' | 'pulling' | 'success' | 'failed'
+  completed: number
+  total: number
+  percent: number
+  detail: string
+  error: string
 }
 
 export interface StudioRetrievalHit {
@@ -1232,6 +1484,35 @@ export interface StudioEmbeddingRequest {
   dimensions?: number[]
 }
 
+export interface StudioEmbeddingModelSpec {
+  provider: string
+  model: string
+  dimensions?: number
+}
+
+export interface StudioEmbeddingGenerateRequest extends StudioEmbeddingModelSpec {
+  document_id: string
+  chunk_ids?: string[]
+}
+
+export interface StudioEmbeddingCompareModelsRequest {
+  models: StudioEmbeddingModelSpec[]
+  text?: string
+  document_id?: string
+  chunk_id?: string
+  dimensions?: number
+}
+
+export interface StudioEmbeddingSimilarityRequest extends StudioEmbeddingModelSpec {
+  sentences: string[]
+}
+
+export interface StudioEmbeddingInfluenceRequest extends StudioEmbeddingModelSpec {
+  text: string
+  token_index?: number
+  word?: string
+}
+
 export interface StudioRetrievalRequest {
   query: string
   k?: number
@@ -1324,6 +1605,122 @@ export async function compareStudioEmbeddings(
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
     }),
+  )
+}
+
+export async function getStudioEmbeddingModels(
+  refresh = false,
+): Promise<StudioEmbeddingModelsResponse> {
+  return readJson<StudioEmbeddingModelsResponse>(
+    await fetch(
+      `/api/studio/rag/embedding/models${refresh ? '?refresh=true' : ''}`,
+    ),
+  )
+}
+
+export async function testStudioEmbeddingModel(
+  payload: StudioEmbeddingModelSpec,
+): Promise<StudioEmbeddingModelTest> {
+  return readJson<StudioEmbeddingModelTest>(
+    await fetch('/api/studio/rag/embedding/test', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function tokenizeStudioEmbeddingText(
+  payload: StudioEmbeddingModelSpec & { text: string },
+): Promise<StudioTokenization> {
+  return readJson<StudioTokenization>(
+    await fetch('/api/studio/rag/embedding/tokenize', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function getStudioTokenRepresentations(
+  payload: StudioEmbeddingModelSpec & { text: string },
+): Promise<StudioTokenRepresentation> {
+  return readJson<StudioTokenRepresentation>(
+    await fetch('/api/studio/rag/embedding/token-representations', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function generateStudioEmbeddings(
+  payload: StudioEmbeddingGenerateRequest,
+): Promise<StudioEmbeddingGenerateResponse> {
+  return readJson<StudioEmbeddingGenerateResponse>(
+    await fetch('/api/studio/rag/embedding/generate', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function compareStudioEmbeddingModels(
+  payload: StudioEmbeddingCompareModelsRequest,
+): Promise<StudioEmbeddingModelComparison> {
+  return readJson<StudioEmbeddingModelComparison>(
+    await fetch('/api/studio/rag/embedding/compare-models', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function runStudioEmbeddingSimilarity(
+  payload: StudioEmbeddingSimilarityRequest,
+): Promise<StudioEmbeddingSimilarity> {
+  return readJson<StudioEmbeddingSimilarity>(
+    await fetch('/api/studio/rag/embedding/similarity', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function runStudioEmbeddingInfluence(
+  payload: StudioEmbeddingInfluenceRequest,
+): Promise<StudioEmbeddingInfluence> {
+  return readJson<StudioEmbeddingInfluence>(
+    await fetch('/api/studio/rag/embedding/influence', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function startStudioOllamaPull(
+  model: string,
+): Promise<StudioOllamaPullJob> {
+  return readJson<StudioOllamaPullJob>(
+    await fetch('/api/studio/rag/embedding/ollama/pull', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ model }),
+    }),
+  )
+}
+
+export async function getStudioOllamaPull(
+  jobId: string,
+): Promise<StudioOllamaPullJob> {
+  return readJson<StudioOllamaPullJob>(
+    await fetch(
+      `/api/studio/rag/embedding/ollama/pull/${encodeURIComponent(jobId)}`,
+    ),
   )
 }
 

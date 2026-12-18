@@ -45,7 +45,18 @@ from ..rag.advanced import (
     rewrite_query,
 )
 from ..rag.chunking import DEFAULT_SIZES, ChunkingError, chunk_document
+from ..rag.embedding_lab import (
+    OllamaPullRegistry,
+    clear_discovery_cache,
+    discover_models,
+    generate_embeddings,
+    influence_analysis,
+    similarity_experiment,
+    token_representations,
+    tokenize_text,
+)
 from ..rag.embeddings import (
+    EmbeddingError,
     FakeEmbeddingProvider,
     OllamaEmbeddingProvider,
     build_embedding_provider,
@@ -623,6 +634,7 @@ class StudioRagLab:
         self.project_root = Path(project_root)
         self._settings = settings
         self.manifest_path = Path(manifest_path or MANIFEST_PATH)
+        self.ollama_pulls = OllamaPullRegistry()
 
     # -- settings / manifest helpers --------------------------------------
     def _settings_or_default(self) -> RagSettings:
@@ -768,6 +780,11 @@ class StudioRagLab:
                         "char_count": len(content_text),
                         "token_estimate": chunk.token_estimate,
                         "content": content_text[:MAX_PREVIEW_CONTENT],
+                        "content_full": (
+                            content_text
+                            if len(content_text) > MAX_PREVIEW_CONTENT
+                            else None
+                        ),
                         "content_truncated": len(content_text) > MAX_PREVIEW_CONTENT,
                         "metadata": chunk_meta,
                     }
@@ -1970,11 +1987,17 @@ class StudioRagLab:
                         "content_preview": sample[:240],
                         "content_truncated": len(chunk.content) > 240,
                         "char_count": len(chunk.content),
+                        "document_id": upload.document_id,
+                        "filename": upload.filename,
+                        "content": chunk.content,
                         "dimensions": len(rounded),
                         "vector_preview": rounded[:12],
+                        "vector_values": rounded,
                         "vector_norm": _vector_norm(rounded),
                         "provider": "fake",
                         "model": primary_model,
+                        "model_id": f"fake:{primary_model}",
+                        "normalized": abs(_vector_norm(rounded) - 1.0) <= 1e-3,
                         "created_at": created_at,
                     }
                 )
@@ -2062,6 +2085,522 @@ class StudioRagLab:
                 "reachable and configured."
             ),
         }
+
+    # -- interactive embedding lab ----------------------------------------
+    def _require_upload_with_chunks(
+        self, access: RetrievalAccess, document_id: str
+    ) -> UploadedDocument:
+        upload = self.uploads.get_for_access(access.fingerprint(), document_id)
+        if upload is None:
+            shared = next(
+                (
+                    spec
+                    for spec in self.corpus_documents(access)
+                    if spec.id == document_id
+                ),
+                None,
+            )
+            if shared is not None:
+                raise StudioRequestError(
+                    "Embeddings use the active chunks of a document uploaded "
+                    "in this session; shared corpus documents are reference "
+                    "material only."
+                )
+            raise StudioNotFoundError("Document not found.")
+        if not upload.chunks:
+            raise StudioRequestError(
+                "The selected document has no active chunks. Run Stage 2 "
+                "chunking for this document before generating embeddings."
+            )
+        return upload
+
+    def embedding_models(
+        self, access: RetrievalAccess, *, refresh: bool = False
+    ) -> Dict[str, Any]:
+        ensure_retrieval_access(access)
+        if refresh:
+            clear_discovery_cache()
+        return discover_models(use_cache=not refresh)
+
+    def embedding_test_connection(
+        self,
+        access: RetrievalAccess,
+        *,
+        provider: str,
+        model: str,
+        dimensions: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        ensure_retrieval_access(access)
+        try:
+            result = generate_embeddings(
+                provider,
+                model,
+                ["Embedding connection test for the VPN support guide."],
+                dimensions=dimensions,
+            )
+        except ValueError as exc:
+            raise StudioRequestError(str(exc)) from exc
+        except EmbeddingError as exc:
+            return {
+                "available": False,
+                "provider": str(provider or "").strip().lower(),
+                "model": str(model or "").strip(),
+                "reason": str(exc),
+            }
+        return {
+            "available": True,
+            "provider": result["provider"],
+            "provider_label": result["provider_label"],
+            "model": result["model"],
+            "model_id": result["model_id"],
+            "dimensions": result["dimensions"],
+            "latency_ms": result["latency_ms"],
+            "vector_preview": result["vector_previews"][0],
+            "vector_norm": result["norms"][0],
+            "observed_unit_length": result["observed_unit_length"],
+            "explanation": result["explanation"],
+            "offline_probe": result["offline_probe"],
+        }
+
+    def embedding_tokenize(
+        self,
+        access: RetrievalAccess,
+        *,
+        provider: str,
+        model: str,
+        text: str,
+    ) -> Dict[str, Any]:
+        ensure_retrieval_access(access)
+        try:
+            return tokenize_text(provider, model, text)
+        except ValueError as exc:
+            raise StudioRequestError(str(exc)) from exc
+
+    def embedding_token_representations(
+        self,
+        access: RetrievalAccess,
+        *,
+        provider: str,
+        model: str,
+        text: str,
+    ) -> Dict[str, Any]:
+        ensure_retrieval_access(access)
+        try:
+            return token_representations(provider, model, text)
+        except ValueError as exc:
+            raise StudioRequestError(str(exc)) from exc
+
+    def embedding_generate(
+        self,
+        access: RetrievalAccess,
+        *,
+        document_id: str,
+        provider: str,
+        model: str,
+        chunk_ids: Optional[Sequence[str]] = None,
+        dimensions: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        upload = self._require_upload_with_chunks(access, document_id)
+        requested_ids = [
+            str(item).strip() for item in (chunk_ids or []) if str(item).strip()
+        ]
+        if requested_ids:
+            by_id = {chunk.chunk_id: chunk for chunk in upload.chunks}
+            unknown = [item for item in requested_ids if item not in by_id]
+            if unknown:
+                raise StudioRequestError(
+                    "Unknown chunk id(s) for this document: "
+                    + ", ".join(unknown[:5])
+                )
+            selected = [by_id[item] for item in requested_ids]
+        else:
+            selected = list(upload.chunks)
+        if not selected:
+            raise StudioRequestError("Select at least one chunk to embed.")
+
+        collected: List[Dict[str, Any]] = []
+        meta: Dict[str, Any] = {}
+        total_latency = 0.0
+        batch_size = 32
+        try:
+            for offset in range(0, len(selected), batch_size):
+                batch = selected[offset : offset + batch_size]
+                batch_result = generate_embeddings(
+                    provider,
+                    model,
+                    [chunk.content[:8000] for chunk in batch],
+                    dimensions=dimensions,
+                )
+                total_latency += float(batch_result["latency_ms"])
+                if not meta:
+                    meta = batch_result
+                for chunk, vector, preview, norm in zip(
+                    batch,
+                    batch_result["vectors"],
+                    batch_result["vector_previews"],
+                    batch_result["norms"],
+                ):
+                    collected.append(
+                        {
+                            "chunk": chunk,
+                            "vector": vector,
+                            "preview": preview,
+                            "norm": norm,
+                        }
+                    )
+        except ValueError as exc:
+            raise StudioRequestError(str(exc)) from exc
+        except EmbeddingError as exc:
+            raise StudioRequestError(str(exc)) from exc
+
+        actual_dimensions = len(collected[0]["vector"]) if collected else 0
+        created_at = _now_iso()
+        previous_embedding = dict(upload.embedding) if upload.embedding else {}
+        previous_workflow = (
+            dict(upload.workflow_embedding) if upload.workflow_embedding else {}
+        )
+        previous_vectors = list(upload.session_vectors)
+        previous_model_id = str(
+            previous_workflow.get("model_id")
+            or previous_embedding.get("model_id")
+            or (
+                f"{previous_workflow.get('provider')}:{previous_workflow.get('model')}"
+                if previous_workflow.get("model")
+                else ""
+            )
+        )
+        previous_dimensions = previous_workflow.get("dimensions") or previous_embedding.get("dimensions")
+        had_downstream = bool(previous_vectors or previous_workflow)
+        replaced_incompatible = bool(
+            had_downstream
+            and (
+                previous_model_id != meta["model_id"]
+                or previous_dimensions != actual_dimensions
+            )
+        )
+
+        records: List[Dict[str, Any]] = []
+        results: List[Dict[str, Any]] = []
+        for item in collected:
+            chunk = item["chunk"]
+            vector = item["vector"]
+            preview = item["preview"]
+            norm = item["norm"]
+            record = {
+                "chunk_id": chunk.chunk_id,
+                "document_id": upload.document_id,
+                "filename": upload.filename,
+                "ordinal": chunk.ordinal,
+                "page": chunk.page,
+                "section": chunk.section,
+                "content": chunk.content,
+                "content_preview": chunk.content[:240],
+                "content_truncated": len(chunk.content) > 240,
+                "char_count": len(chunk.content),
+                "embedded_char_count": min(len(chunk.content), 8000),
+                "embedding_text_truncated": len(chunk.content) > 8000,
+                "dimensions": len(vector),
+                "vector_preview": preview,
+                "vector_values": vector,
+                "vector_norm": norm,
+                "provider": meta["provider"],
+                "provider_label": meta["provider_label"],
+                "model": meta["model"],
+                "model_id": meta["model_id"],
+                "normalized": abs(norm - 1.0) <= 1e-3,
+                "created_at": created_at,
+                "provenance": {
+                    "stage": "stage3_embedding_lab",
+                    "source_document_id": upload.document_id,
+                    "source_filename": upload.filename,
+                    "chunk_id": chunk.chunk_id,
+                    "page": chunk.page,
+                    "section": chunk.section,
+                    "model_id": meta["model_id"],
+                    "dimensions": len(vector),
+                    "created_at": created_at,
+                },
+            }
+            records.append(record)
+            results.append(
+                {
+                    "chunk_id": chunk.chunk_id,
+                    "ordinal": chunk.ordinal,
+                    "page": chunk.page,
+                    "section": chunk.section,
+                    "status": "completed",
+                    "char_count": len(chunk.content),
+                    "embedded_char_count": min(len(chunk.content), 8000),
+                    "embedding_text_truncated": len(chunk.content) > 8000,
+                    "content_preview": chunk.content[:240],
+                    "content_truncated": len(chunk.content) > 240,
+                    "dimensions": len(vector),
+                    "vector_preview": preview,
+                    "vector_values": vector,
+                    "vector_norm": norm,
+                    "normalized": abs(norm - 1.0) <= 1e-3,
+                    "provider": meta["provider"],
+                    "provider_label": meta["provider_label"],
+                    "model": meta["model"],
+                    "model_id": meta["model_id"],
+                    "offline_probe": meta["offline_probe"],
+                }
+            )
+
+        workflow = {
+            "status": "completed",
+            "provider": meta["provider"],
+            "provider_label": meta["provider_label"],
+            "model": meta["model"],
+            "model_id": meta["model_id"],
+            "dimensions": actual_dimensions,
+            "sample_count": len(records),
+            "chunk_count": len(upload.chunks),
+            "document_id": upload.document_id,
+            "created_at": created_at,
+            "text_limit_chars": 8000,
+            "observed_unit_length": meta["observed_unit_length"],
+            "explanation": dict(meta["explanation"]),
+            "offline_probe": meta["offline_probe"],
+            "note": (
+                "Real embeddings generated in Stage 3 from this document's "
+                "active Stage 2 chunks for the current session; held in "
+                "process memory and not written to shared FAISS or pgvector. "
+                "Every stored vector belongs to the same model and dimension."
+            ),
+        }
+        upload.workflow_embedding = workflow
+        upload.embedding = {
+            "status": "completed",
+            "provider": meta["provider"],
+            "provider_label": meta["provider_label"],
+            "model": meta["model"],
+            "model_id": meta["model_id"],
+            "dimensions": actual_dimensions,
+            "normalized": meta["observed_unit_length"],
+            "reason": "",
+            "sample_count": len(records),
+            "vector_count": len(records),
+            "created_at": created_at,
+        }
+        upload.session_vectors = records
+        upload.indexing = {
+            "status": "session_stored",
+            "backend": "session-vector-store",
+            "vector_store": "session",
+            "vector_count": len(records),
+            "indexed_at": created_at,
+            "reason": (
+                "Workflow vectors are held in process memory for this caller "
+                "and document only; shared FAISS and pgvector are not modified."
+            ),
+        }
+        persisted = {
+            "document_id": upload.document_id,
+            "workflow_embedding": dict(workflow),
+            "vector_count": len(records),
+            "downstream_invalidated": had_downstream,
+            "replaced_incompatible": replaced_incompatible,
+            "previous_model_id": previous_model_id or None,
+            "previous_dimensions": previous_dimensions,
+            "previous_vector_count": len(previous_vectors),
+            "invalidation_note": (
+                "Previous session vectors from an incompatible model or "
+                "dimension were discarded; retrieval results must be "
+                "regenerated."
+                if replaced_incompatible
+                else ""
+            ),
+        }
+        return {
+            "available": True,
+            "document": upload.public(),
+            "provider": meta["provider"],
+            "provider_label": meta["provider_label"],
+            "model": meta["model"],
+            "model_id": meta["model_id"],
+            "dimensions": actual_dimensions,
+            "latency_ms": round(total_latency, 3),
+            "observed_unit_length": meta["observed_unit_length"],
+            "explanation": dict(meta["explanation"]),
+            "offline_probe": meta["offline_probe"],
+            "text_limit_chars": 8000,
+            "results": results,
+            "persisted": persisted,
+            "chunk_count": len(upload.chunks),
+            "embedded_count": len(records),
+            "note": workflow["note"],
+        }
+
+    def embedding_compare_models(
+        self,
+        access: RetrievalAccess,
+        *,
+        models: Sequence[Mapping[str, Any]],
+        text: Optional[str] = None,
+        document_id: Optional[str] = None,
+        chunk_id: Optional[str] = None,
+        dimensions: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        selected_text = str(text or "").strip()
+        source_chunk_id = str(chunk_id or "").strip() or None
+        if not selected_text:
+            if not document_id:
+                raise StudioRequestError(
+                    "Provide text or a document chunk to compare models."
+                )
+            upload = self._require_upload_with_chunks(access, document_id)
+            chunk = (
+                next(
+                    (item for item in upload.chunks if item.chunk_id == chunk_id),
+                    None,
+                )
+                if chunk_id
+                else upload.chunks[0]
+            )
+            if chunk is None:
+                raise StudioRequestError("Chunk not found for this document.")
+            selected_text = chunk.content[:8000]
+            source_chunk_id = chunk.chunk_id
+        if len(selected_text) > 8000:
+            raise StudioRequestError("text must be at most 8000 characters.")
+        specs = list(models or [])
+        if not specs:
+            raise StudioRequestError("Select at least one model to compare.")
+        if len(specs) > 6:
+            raise StudioRequestError("At most six models can be compared at once.")
+        results: List[Dict[str, Any]] = []
+        for raw in specs:
+            if not isinstance(raw, Mapping):
+                raise StudioRequestError("Each model must be an object.")
+            provider = str(raw.get("provider") or "")
+            model = str(raw.get("model") or "")
+            spec_dimensions = raw.get("dimensions")
+            if spec_dimensions is None:
+                spec_dimensions = dimensions
+            try:
+                result = generate_embeddings(
+                    provider,
+                    model,
+                    [selected_text],
+                    dimensions=(
+                        int(spec_dimensions)
+                        if spec_dimensions is not None
+                        else None
+                    ),
+                )
+            except ValueError as exc:
+                raise StudioRequestError(str(exc)) from exc
+            except EmbeddingError as exc:
+                results.append(
+                    {
+                        "provider": provider,
+                        "model": model,
+                        "model_id": f"{provider}:{model}",
+                        "available": False,
+                        "reason": str(exc),
+                    }
+                )
+                continue
+            results.append(
+                {
+                    "available": True,
+                    "provider": result["provider"],
+                    "provider_label": result["provider_label"],
+                    "model": result["model"],
+                    "model_id": result["model_id"],
+                    "dimensions": result["dimensions"],
+                    "requested_dimensions": result["requested_dimensions"],
+                    "latency_ms": result["latency_ms"],
+                    "vector_preview": result["vector_previews"][0],
+                    "vector_values": result["vectors"][0],
+                    "vector_norm": result["norms"][0],
+                    "observed_unit_length": result["observed_unit_length"],
+                    "explanation": result["explanation"],
+                    "offline_probe": result["offline_probe"],
+                }
+            )
+        return {
+            "available": True,
+            "text": selected_text,
+            "chunk_id": source_chunk_id,
+            "results": results,
+            "note": (
+                "Each model produces its own vector space. Vectors from "
+                "different models or dimensions are not compared with cosine "
+                "similarity because their axes do not share a meaning."
+            ),
+        }
+
+    def embedding_similarity(
+        self,
+        access: RetrievalAccess,
+        *,
+        provider: str,
+        model: str,
+        sentences: Sequence[str],
+        dimensions: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        ensure_retrieval_access(access)
+        try:
+            return similarity_experiment(
+                provider,
+                model,
+                sentences,
+                dimensions=dimensions,
+            )
+        except ValueError as exc:
+            raise StudioRequestError(str(exc)) from exc
+        except EmbeddingError as exc:
+            raise StudioRequestError(str(exc)) from exc
+
+    def embedding_influence(
+        self,
+        access: RetrievalAccess,
+        *,
+        provider: str,
+        model: str,
+        text: str,
+        token_index: Optional[int] = None,
+        word: Optional[str] = None,
+        dimensions: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        ensure_retrieval_access(access)
+        try:
+            return influence_analysis(
+                provider,
+                model,
+                text,
+                dimensions=dimensions,
+                token_index=token_index,
+                word=word,
+            )
+        except ValueError as exc:
+            raise StudioRequestError(str(exc)) from exc
+        except EmbeddingError as exc:
+            raise StudioRequestError(str(exc)) from exc
+
+    def ollama_pull_start(
+        self, access: RetrievalAccess, *, model: str
+    ) -> Dict[str, Any]:
+        ensure_retrieval_access(access)
+        try:
+            return self.ollama_pulls.start(
+                model, owner=access.fingerprint()
+            )
+        except ValueError as exc:
+            raise StudioRequestError(str(exc)) from exc
+
+    def ollama_pull_status(
+        self, access: RetrievalAccess, *, job_id: str
+    ) -> Dict[str, Any]:
+        ensure_retrieval_access(access)
+        job = self.ollama_pulls.public(job_id, owner=access.fingerprint())
+        if job is None:
+            raise StudioNotFoundError("Ollama pull job not found.")
+        return job
 
     # -- vector store ------------------------------------------------------
     def _faiss_docstore_records(

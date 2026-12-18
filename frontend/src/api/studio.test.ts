@@ -2,12 +2,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   clearStudioRagSession,
+  compareStudioEmbeddingModels,
   compareStudioEmbeddings,
   compareStudioExperiments,
   deleteStudioExperiment,
+  generateStudioEmbeddings,
   getStudioAnalytics,
   getStudioDatasets,
   getStudioDocument,
+  getStudioEmbeddingModels,
+  getStudioOllamaPull,
+  getStudioTokenRepresentations,
+  runStudioEmbeddingInfluence,
+  runStudioEmbeddingSimilarity,
+  startStudioOllamaPull,
+  testStudioEmbeddingModel,
   getStudioEvaluationReport,
   getStudioInfrastructure,
   getStudioLlm,
@@ -29,6 +38,7 @@ import {
   runStudioChunking,
   runStudioEvaluation,
   saveStudioExperiment,
+  tokenizeStudioEmbeddingText,
   uploadStudioDocument,
 } from './studio'
 
@@ -434,5 +444,127 @@ describe('studio client: document and experiment endpoints', () => {
     await expect(clearStudioRagSession()).rejects.toThrow(
       'Some session data could not be removed.',
     )
+  })
+})
+
+describe('studio client: embedding lab endpoints', () => {
+  it('discovers, tests, tokenizes, generates, and compares embeddings', async () => {
+    mockFetch({ available: true, providers: [], models: [], note: '' })
+    await getStudioEmbeddingModels()
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/models')
+
+    mockFetch({ available: true, providers: [], models: [], note: '' })
+    await getStudioEmbeddingModels(true)
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/models?refresh=true')
+
+    mockFetch({ available: true })
+    await testStudioEmbeddingModel({
+      provider: 'fake',
+      model: 'fake-hash-v1',
+      dimensions: 128,
+    })
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/test')
+    expect(methodOf(lastCall())).toBe('POST')
+    expect(bodyOf(lastCall())).toEqual({
+      provider: 'fake',
+      model: 'fake-hash-v1',
+      dimensions: 128,
+    })
+
+    mockFetch({ available: false })
+    await tokenizeStudioEmbeddingText({
+      provider: 'ollama',
+      model: 'nomic-embed-text',
+      text: 'VPN install',
+    })
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/tokenize')
+    expect(bodyOf(lastCall())).toEqual({
+      provider: 'ollama',
+      model: 'nomic-embed-text',
+      text: 'VPN install',
+    })
+
+    mockFetch({ available: true })
+    await getStudioTokenRepresentations({
+      provider: 'sentence_transformers',
+      model: 'all-MiniLM-L6-v2',
+      text: 'VPN install',
+    })
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/token-representations')
+
+    mockFetch({ available: true })
+    await generateStudioEmbeddings({
+      document_id: 'doc-1',
+      provider: 'fake',
+      model: 'fake-hash-v1',
+      chunk_ids: ['chk_1'],
+      dimensions: 64,
+    })
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/generate')
+    expect(bodyOf(lastCall())).toEqual({
+      document_id: 'doc-1',
+      provider: 'fake',
+      model: 'fake-hash-v1',
+      chunk_ids: ['chk_1'],
+      dimensions: 64,
+    })
+
+    mockFetch({ available: true })
+    await compareStudioEmbeddingModels({
+      document_id: 'doc-1',
+      chunk_id: 'chk_1',
+      models: [
+        { provider: 'fake', model: 'fake-hash-v1', dimensions: 32 },
+        { provider: 'fake', model: 'fake-hash-v1', dimensions: 64 },
+      ],
+    })
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/compare-models')
+    expect(bodyOf(lastCall())).toMatchObject({
+      document_id: 'doc-1',
+      chunk_id: 'chk_1',
+    })
+  })
+
+  it('runs similarity, influence, and Ollama pull jobs', async () => {
+    mockFetch({ available: true })
+    await runStudioEmbeddingSimilarity({
+      provider: 'fake',
+      model: 'fake-hash-v1',
+      sentences: ['a', 'b'],
+      dimensions: 64,
+    })
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/similarity')
+    expect(bodyOf(lastCall())).toEqual({
+      provider: 'fake',
+      model: 'fake-hash-v1',
+      sentences: ['a', 'b'],
+      dimensions: 64,
+    })
+
+    mockFetch({ available: true })
+    await runStudioEmbeddingInfluence({
+      provider: 'fake',
+      model: 'fake-hash-v1',
+      text: 'VPN install',
+      token_index: 0,
+      dimensions: 64,
+    })
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/influence')
+    expect(bodyOf(lastCall())).toEqual({
+      provider: 'fake',
+      model: 'fake-hash-v1',
+      text: 'VPN install',
+      token_index: 0,
+      dimensions: 64,
+    })
+
+    mockFetch({ job_id: 'pull_1', status: 'queued' })
+    await startStudioOllamaPull('nomic-embed-text')
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/ollama/pull')
+    expect(bodyOf(lastCall())).toEqual({ model: 'nomic-embed-text' })
+
+    mockFetch({ job_id: 'pull_1', status: 'pulling' })
+    await getStudioOllamaPull('pull_1')
+    expect(lastCall().url).toBe('/api/studio/rag/embedding/ollama/pull/pull_1')
   })
 })
