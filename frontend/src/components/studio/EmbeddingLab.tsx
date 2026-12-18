@@ -66,6 +66,7 @@ interface EmbeddingLabProps {
   ollama: StudioRagOverview['embeddings']['ollama']
   document?: StudioUploadDocument
   documentTitle?: string
+  storageDimensions?: number
   dirty?: boolean
   onEmbeddingsPersisted?: (
     result: StudioEmbeddingCompare | StudioEmbeddingGenerateResponse,
@@ -682,15 +683,25 @@ function preferredModelId(models: StudioEmbeddingModel[]): string {
   )
 }
 
-function defaultDimensionInput(model?: StudioEmbeddingModel): string {
+function defaultDimensionInput(
+  model?: StudioEmbeddingModel,
+  storageDimensions?: number,
+): string {
   if (!model) return ''
   if (model.provider === 'ollama' || model.provider === 'sentence_transformers') {
     return ''
   }
   if (model.provider === 'fake') return '128'
-  if (model.provider === 'openai_compat') return ''
+  if (model.provider === 'gemini') {
+    if (storageDimensions && Number.isFinite(storageDimensions)) {
+      return String(storageDimensions)
+    }
+    return model.dimensions ? String(model.dimensions) : '1536'
+  }
+  if (model.provider === 'openai_compat') {
+    return storageDimensions ? String(storageDimensions) : ''
+  }
   if (model.dimensions) return String(model.dimensions)
-  if (model.provider === 'gemini') return '1536'
   return ''
 }
 
@@ -760,6 +771,7 @@ export default function EmbeddingLab({
   ollama,
   document,
   documentTitle = '',
+  storageDimensions,
   dirty = false,
   onEmbeddingsPersisted,
   onEmbeddingDirtyChange,
@@ -905,8 +917,8 @@ export default function EmbeddingLab({
   useEffect(() => {
     const current = models.find((item) => item.id === selectedModelId)
     if (!current) return
-    setDimensionInput(defaultDimensionInput(current))
-  }, [selectedModelId, models])
+    setDimensionInput(defaultDimensionInput(current, storageDimensions))
+  }, [selectedModelId, models, storageDimensions])
 
   useEffect(() => {
     if (
@@ -1077,7 +1089,7 @@ export default function EmbeddingLab({
           model,
           model.id === selectedModelId
             ? dimensionInput
-            : defaultDimensionInput(model),
+            : defaultDimensionInput(model, storageDimensions),
         ),
       )
       if (result.available) {
@@ -1235,7 +1247,7 @@ export default function EmbeddingLab({
             item,
             item.id === selectedModelId
               ? dimensionInput
-              : defaultDimensionInput(item),
+              : defaultDimensionInput(item, storageDimensions),
           ),
         ),
       })
@@ -1586,21 +1598,31 @@ export default function EmbeddingLab({
                       : '.'}
                   </span>
                 ) : (
-                  <label className="studio__field embed-dimension-field">
-                    <span>Output dimensions (optional)</span>
-                    <input
-                      type="number"
-                      min={8}
-                      max={selectedModel.max_dimensions ?? 2000}
-                      value={dimensionInput}
-                      onChange={(event) => handleDimensionChange(event.target.value)}
-                      placeholder={
-                        selectedModel.dimensions
-                          ? `Default (${formatNumber(selectedModel.dimensions)})`
-                          : 'Default'
-                      }
-                    />
-                  </label>
+                  <>
+                    <label className="studio__field embed-dimension-field">
+                      <span>Output dimensions (optional)</span>
+                      <input
+                        type="number"
+                        min={8}
+                        max={selectedModel.max_dimensions ?? 2000}
+                        value={dimensionInput}
+                        onChange={(event) => handleDimensionChange(event.target.value)}
+                        placeholder={
+                          selectedModel.dimensions
+                            ? `Default (${formatNumber(selectedModel.dimensions)})`
+                            : 'Default'
+                        }
+                      />
+                    </label>
+                    {selectedModel.provider === 'gemini' && storageDimensions ? (
+                      <span className="studio__muted">
+                        Persistent pgvector storage uses{' '}
+                        {formatNumber(storageDimensions)} dimensions. Generate at
+                        that size to store upload vectors; other sizes are
+                        rejected.
+                      </span>
+                    ) : null}
+                  </>
                 )}
               </div>
             ) : null}

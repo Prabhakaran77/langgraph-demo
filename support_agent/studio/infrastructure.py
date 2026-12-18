@@ -26,6 +26,7 @@ DEPLOYMENT_ARTIFACTS = [
     "deploy/observability/grafana-provisioning",
     "deploy/observability/prometheus.yml",
     "migrations/001_initial.sql",
+    "migrations/002_upload_vectors.sql",
     "web_app.py",
     "pyproject.toml",
     "requirements.txt",

@@ -533,6 +533,69 @@ class _UploadRetriever:
         )
 
 
+def _embed_query_for_stored_model(
+    *,
+    provider: str,
+    model: str,
+    model_id: str,
+    dimensions: int,
+    query: str,
+) -> Tuple[List[float], Dict[str, Any]]:
+    """Embed a query with the exact model stored beside document vectors."""
+
+    requested_dimensions = (
+        None if provider in {"ollama", "sentence_transformers"} else dimensions
+    )
+    try:
+        result = generate_embeddings(
+            provider,
+            model,
+            [query],
+            dimensions=requested_dimensions,
+        )
+    except (EmbeddingError, ValueError) as exc:
+        raise StudioBackendError(
+            f"Query embedding failed for {model_id}: {exc}. "
+            "No fake-hash or lexical fallback was used."
+        ) from exc
+    if (
+        result.get("provider") != provider
+        or result.get("model") != model
+        or result.get("model_id") != model_id
+    ):
+        raise StudioBackendError(
+            "The query embedding model did not match the model stored "
+            "with this document's vectors."
+        )
+    if int(result.get("dimensions") or 0) != dimensions:
+        raise StudioBackendError(
+            "The query embedding dimension did not match the dimensions "
+            "of this document's stored vectors."
+        )
+    try:
+        vector = validate_embedding_vector(
+            result["vectors"][0],
+            provider="The query embedding provider",
+            expected_dimensions=dimensions,
+        )
+    except EmbeddingError as exc:
+        raise StudioBackendError(str(exc)) from exc
+    info = {
+        "available": True,
+        "backend": provider,
+        "model": result["model"],
+        "model_id": result["model_id"],
+        "dimensions": dimensions,
+        "vector_preview": result["vector_previews"][0],
+        "latency_ms": result["latency_ms"],
+        "note": (
+            f"Query embedded with the same stored model ({model_id}) using "
+            f"{dimensions} dimensions."
+        ),
+    }
+    return vector, info
+
+
 class _UploadVectorRetriever:
     """Semantic retriever over stored session vectors for caller uploads."""
 
@@ -571,58 +634,14 @@ class _UploadVectorRetriever:
         self.last_embedding: Dict[str, Any] = {}
 
     def _query_vector(self, query: str) -> List[float]:
-        dimensions = (
-            None
-            if self.provider in {"ollama", "sentence_transformers"}
-            else self.dimensions
+        vector, info = _embed_query_for_stored_model(
+            provider=self.provider,
+            model=self.model,
+            model_id=self.model_id,
+            dimensions=self.dimensions,
+            query=query,
         )
-        try:
-            result = generate_embeddings(
-                self.provider,
-                self.model,
-                [query],
-                dimensions=dimensions,
-            )
-        except (EmbeddingError, ValueError) as exc:
-            raise StudioBackendError(
-                f"Query embedding failed for {self.model_id}: {exc}. "
-                "No fake-hash or lexical fallback was used."
-            ) from exc
-        if (
-            result.get("provider") != self.provider
-            or result.get("model") != self.model
-            or result.get("model_id") != self.model_id
-        ):
-            raise StudioBackendError(
-                "The query embedding model did not match the model stored "
-                "with this document's session vectors."
-            )
-        if int(result.get("dimensions") or 0) != self.dimensions:
-            raise StudioBackendError(
-                "The query embedding dimension did not match the dimensions "
-                "of this document's stored session vectors."
-            )
-        try:
-            vector = validate_embedding_vector(
-                result["vectors"][0],
-                provider="The query embedding provider",
-                expected_dimensions=self.dimensions,
-            )
-        except EmbeddingError as exc:
-            raise StudioBackendError(str(exc)) from exc
-        self.last_embedding = {
-            "available": True,
-            "backend": self.provider,
-            "model": result["model"],
-            "model_id": result["model_id"],
-            "dimensions": self.dimensions,
-            "vector_preview": result["vector_previews"][0],
-            "latency_ms": result["latency_ms"],
-            "note": (
-                f"Query embedded with the same stored session model "
-                f"({self.model_id}) using {self.dimensions} dimensions."
-            ),
-        }
+        self.last_embedding = info
         return vector
 
     def search(
@@ -665,6 +684,67 @@ class _UploadVectorRetriever:
             backend=self.backend,
             requested_k=k,
             candidate_count=len(ranked),
+            denied_count=0,
+            policy_version=RETRIEVAL_POLICY_VERSION,
+            access_fingerprint=access.fingerprint(),
+        )
+
+
+class _PgUploadVectorRetriever:
+    """Semantic retriever over persisted PostgreSQL/pgvector upload records."""
+
+    backend = "pgvector-upload"
+
+    def __init__(
+        self,
+        store: Any,
+        *,
+        provider: str,
+        model: str,
+        model_id: str,
+        dimensions: int,
+        document_id: str,
+    ) -> None:
+        self.store = store
+        self.provider = provider
+        self.model = model
+        self.model_id = model_id
+        self.dimensions = int(dimensions)
+        self.document_id = str(document_id or "")
+        self.last_backend = self.backend
+        self.last_embedding: Dict[str, Any] = {}
+
+    def search(
+        self,
+        query: str,
+        *,
+        access: RetrievalAccess,
+        k: int = 4,
+    ) -> RetrievalResult:
+        access = ensure_retrieval_access(access)
+        k = max(1, min(20, int(k or 4)))
+        vector, info = _embed_query_for_stored_model(
+            provider=self.provider,
+            model=self.model,
+            model_id=self.model_id,
+            dimensions=self.dimensions,
+            query=query,
+        )
+        self.last_embedding = info
+        hits = self.store.search_upload_vectors(
+            vector,
+            access=access,
+            k=k,
+            model=self.model,
+            dimensions=self.dimensions,
+            document_id=self.document_id or None,
+        )
+        self.last_backend = self.backend
+        return RetrievalResult(
+            hits=tuple(hits),
+            backend=self.backend,
+            requested_k=k,
+            candidate_count=len(hits),
             denied_count=0,
             policy_version=RETRIEVAL_POLICY_VERSION,
             access_fingerprint=access.fingerprint(),
@@ -774,6 +854,9 @@ class StudioRagLab:
         self._settings = settings
         self.manifest_path = Path(manifest_path or MANIFEST_PATH)
         self.ollama_pulls = OllamaPullRegistry()
+        self._pgvector: Any = None
+        self._pgvector_checked = False
+        self._pgvector_reason = ""
 
     # -- settings / manifest helpers --------------------------------------
     def _settings_or_default(self) -> RagSettings:
@@ -783,6 +866,33 @@ class StudioRagLab:
             return RagSettings.from_env()
         except (ConfigurationError, ValueError):
             return RagSettings()
+
+    def _pgvector_store(self) -> Tuple[Optional[Any], str]:
+        """Return the persistent upload-vector store, or an honest reason."""
+
+        settings = self._settings_or_default()
+        if not settings.database_url:
+            return None, "DATABASE_URL is not configured."
+        if self._pgvector_checked:
+            return self._pgvector, self._pgvector_reason
+        self._pgvector_checked = True
+        try:
+            from ..rag.store import PgVectorStore
+
+            store = PgVectorStore(
+                settings.database_url,
+                schema=settings.schema,
+                dimension=settings.embedding_dim,
+            )
+            store.migrate()
+            self._pgvector = store
+            self._pgvector_reason = ""
+        except Exception as exc:  # noqa: BLE001 - report availability honestly
+            self._pgvector = None
+            self._pgvector_reason = (
+                f"PostgreSQL/pgvector is unavailable ({type(exc).__name__})."
+            )
+        return self._pgvector, self._pgvector_reason
 
     def _load_manifest(self) -> Tuple[Optional[Manifest], str]:
         try:
@@ -1621,6 +1731,22 @@ class StudioRagLab:
                 **dict(upload.durations),
                 "chunk_ms": latency_ms,
             }
+            pg_store, pg_reason = self._pgvector_store()
+            deleted_persisted = 0
+            if pg_store is not None:
+                try:
+                    deleted_persisted = pg_store.delete_upload_vectors(
+                        access, upload_id=upload.document_id
+                    )
+                except Exception as exc:  # noqa: BLE001 - never leave stale vectors
+                    raise StudioBackendError(
+                        "Old persisted vectors could not be removed "
+                        f"({type(exc).__name__})."
+                    ) from exc
+            elif self._settings_or_default().database_url:
+                raise StudioBackendError(
+                    pg_reason or "Persistent vector storage is unavailable."
+                )
             document = upload.public()
             persisted = {
                 "document_id": upload.document_id,
@@ -1629,6 +1755,7 @@ class StudioRagLab:
                 "chunk_config": dict(upload.chunk_config),
                 "chunks_updated_at": upload.chunks_updated_at,
                 "downstream_invalidated": had_downstream,
+                "deleted_persisted_vectors": deleted_persisted,
             }
         else:
             persisted = {
@@ -2550,6 +2677,51 @@ class StudioRagLab:
                 }
             )
 
+        pg_store, pg_reason = self._pgvector_store()
+        if pg_store is not None:
+            try:
+                storage: Dict[str, Any] = pg_store.upsert_upload_vectors(
+                    access,
+                    upload_id=upload.document_id,
+                    document_id=upload.document_id,
+                    document_name=upload.filename,
+                    session_id=f"studio:{access.fingerprint()[:24]}",
+                    model=meta["model"],
+                    provider=meta["provider"],
+                    provider_label=meta["provider_label"],
+                    embeddings=[
+                        {
+                            "chunk_id": record["chunk_id"],
+                            "ordinal": record["ordinal"],
+                            "content": record["content"],
+                            "page": record["page"],
+                            "section": record["section"],
+                            "vector": record["vector_values"],
+                            "metadata": record["provenance"],
+                        }
+                        for record in records
+                    ],
+                )
+            except Exception as exc:  # noqa: BLE001 - never fake persistence
+                raise StudioBackendError(
+                    "Persistent vector storage failed "
+                    f"({type(exc).__name__})."
+                ) from exc
+        elif self._settings_or_default().database_url:
+            raise StudioBackendError(
+                pg_reason or "Persistent vector storage is unavailable."
+            )
+        else:
+            storage = {
+                "persistent": False,
+                "backend": "process-memory",
+                "stored_total": len(records),
+                "reason": (
+                    "DATABASE_URL is not configured; vectors are temporary "
+                    "process memory."
+                ),
+            }
+
         workflow = {
             "status": "completed",
             "provider": meta["provider"],
@@ -2565,11 +2737,20 @@ class StudioRagLab:
             "observed_unit_length": meta["observed_unit_length"],
             "explanation": dict(meta["explanation"]),
             "offline_probe": meta["offline_probe"],
+            "storage_backend": storage["backend"],
+            "persistent": bool(storage.get("persistent")),
             "note": (
                 "Real embeddings generated in Stage 3 from this document's "
-                "active Stage 2 chunks for the current session; held in "
-                "process memory and not written to shared FAISS or pgvector. "
-                "Every stored vector belongs to the same model and dimension."
+                "active Stage 2 chunks and persisted in PostgreSQL + pgvector "
+                "for this access scope. The shared FAISS corpus index is "
+                "separate. Every stored vector belongs to the same model and "
+                "dimension."
+                if storage.get("persistent")
+                else (
+                    "Real embeddings generated in Stage 3 from this document's "
+                    "active Stage 2 chunks, held in temporary process memory. "
+                    + str(storage.get("reason") or "")
+                )
             ),
         }
         upload.workflow_embedding = workflow
@@ -2587,30 +2768,44 @@ class StudioRagLab:
             "created_at": created_at,
         }
         upload.session_vectors = records
-        upload.indexing = {
-            "status": "session_stored",
-            "backend": "session-vector-store",
-            "vector_store": "session",
-            "vector_count": len(records),
-            "indexed_at": created_at,
-            "reason": (
-                "Workflow vectors are held in process memory for this caller "
-                "and document only; shared FAISS and pgvector are not modified."
-            ),
-        }
+        stored_count = int(storage.get("stored_total") or len(records))
+        if storage.get("persistent"):
+            upload.indexing = {
+                "status": "persisted",
+                "backend": "pgvector",
+                "vector_store": "pgvector",
+                "vector_count": stored_count,
+                "indexed_at": created_at,
+                "reason": (
+                    "Stored in PostgreSQL + pgvector for this access scope; "
+                    "the shared FAISS corpus index is separate."
+                ),
+            }
+        else:
+            upload.indexing = {
+                "status": "temporary",
+                "backend": "session-vector-store",
+                "vector_store": "session",
+                "vector_count": len(records),
+                "indexed_at": created_at,
+                "reason": str(
+                    storage.get("reason")
+                    or "Vectors are held in temporary process memory."
+                ),
+            }
         persisted = {
             "document_id": upload.document_id,
             "workflow_embedding": dict(workflow),
-            "vector_count": len(records),
+            "vector_count": stored_count,
+            "storage": dict(storage),
             "downstream_invalidated": had_downstream,
             "replaced_incompatible": replaced_incompatible,
             "previous_model_id": previous_model_id or None,
             "previous_dimensions": previous_dimensions,
             "previous_vector_count": len(previous_vectors),
             "invalidation_note": (
-                "Previous session vectors from an incompatible model or "
-                "dimension were discarded; retrieval results must be "
-                "regenerated."
+                "Previous vectors from an incompatible model or dimension "
+                "were discarded; retrieval results must be regenerated."
                 if replaced_incompatible
                 else ""
             ),
@@ -3009,10 +3204,8 @@ class StudioRagLab:
                 }
 
         settings = self._settings_or_default()
-        pg_configured = (
-            settings.retrieval_backend == "pgvector" or bool(settings.database_url)
-        )
-        if not pg_configured:
+        pg_store, pg_reason = self._pgvector_store()
+        if not settings.database_url:
             pgvector_payload: Dict[str, Any] = {
                 "available": False,
                 "backend": "pgvector",
@@ -3020,16 +3213,17 @@ class StudioRagLab:
                 "schema": settings.schema,
                 "reason": "PostgreSQL/pgvector is not configured (DATABASE_URL is empty).",
             }
+        elif pg_store is None:
+            pgvector_payload = {
+                "available": False,
+                "backend": "pgvector",
+                "configured": True,
+                "schema": settings.schema,
+                "reason": pg_reason or "PostgreSQL/pgvector is unavailable.",
+            }
         else:
             try:
-                from ..rag.store import PgVectorStore
-
-                store = PgVectorStore(
-                    settings.database_url or os.getenv("DATABASE_URL") or "",
-                    schema=settings.schema,
-                    dimension=settings.embedding_dim,
-                )
-                status = store.status()
+                status = pg_store.status()
                 initialized = bool(status.get("initialized"))
                 pgvector_payload = {
                     "available": initialized,
@@ -3075,36 +3269,84 @@ class StudioRagLab:
         }
         session_documents: List[Dict[str, Any]] = []
         session_vector_total = 0
-        for item in uploads:
-            vectors = [dict(record) for record in item.session_vectors]
-            session_vector_total += len(vectors)
-            if not vectors and not item.workflow_embedding:
-                continue
-            session_documents.append(
-                {
-                    "document_id": item.document_id,
-                    "filename": item.filename,
-                    "title": item.title,
-                    "chunk_count": len(item.chunks),
-                    "vector_count": len(vectors),
-                    "embedding": dict(item.embedding),
-                    "workflow_embedding": dict(item.workflow_embedding),
-                    "vectors": vectors,
-                }
+        persistent_documents: List[Dict[str, Any]] = []
+        persistent_error = ""
+        if pg_store is not None:
+            try:
+                persistent_documents = pg_store.list_upload_documents(access)
+            except Exception as exc:  # noqa: BLE001 - report, never fake
+                persistent_error = (
+                    "Persisted upload vectors could not be read "
+                    f"({type(exc).__name__})."
+                )
+        if pg_store is not None and not persistent_error:
+            session_documents = persistent_documents
+            session_vector_total = sum(
+                len(item.get("vectors") or [])
+                for item in persistent_documents
             )
-        session_payload = {
-            "available": True,
-            "scope": "access_fingerprint",
-            "documents": session_documents,
-            "document_count": len(session_documents),
-            "vector_count": session_vector_total,
-            "process_local": True,
-            "note": (
-                "Workflow embeddings produced in Stage 3 for your uploaded "
-                "documents this session; stored in process memory separately "
-                "from the shared FAISS index and pgvector."
-            ),
-        }
+            session_payload = {
+                "available": True,
+                "backend": "pgvector",
+                "persistent": True,
+                "storage_status": "persisted",
+                "scope": "access_fingerprint",
+                "documents": session_documents,
+                "document_count": len(session_documents),
+                "vector_count": session_vector_total,
+                "process_local": False,
+                "note": (
+                    "Read from PostgreSQL + pgvector for your access scope. "
+                    "These upload vectors survive application restarts and are "
+                    "separate from the shared FAISS corpus index."
+                ),
+            }
+        else:
+            for item in uploads:
+                vectors = [dict(record) for record in item.session_vectors]
+                session_vector_total += len(vectors)
+                if not vectors and not item.workflow_embedding:
+                    continue
+                session_documents.append(
+                    {
+                        "document_id": item.document_id,
+                        "filename": item.filename,
+                        "title": item.title,
+                        "chunk_count": len(item.chunks),
+                        "vector_count": len(vectors),
+                        "embedding": dict(item.embedding),
+                        "workflow_embedding": dict(item.workflow_embedding),
+                        "vectors": vectors,
+                    }
+                )
+            storage_error = persistent_error or (
+                pg_reason if settings.database_url else ""
+            )
+            session_payload = {
+                "available": True,
+                "backend": "process-memory",
+                "persistent": False,
+                "storage_status": "temporary",
+                "storage_error": storage_error,
+                "scope": "access_fingerprint",
+                "documents": session_documents,
+                "document_count": len(session_documents),
+                "vector_count": session_vector_total,
+                "process_local": True,
+                "note": (
+                    (
+                        "PostgreSQL/pgvector is unavailable; these vectors are "
+                        "temporary process memory and will not survive a restart. "
+                        + storage_error
+                    )
+                    if settings.database_url
+                    else (
+                        "DATABASE_URL is not configured; vectors are temporary "
+                        "process memory. Configure PostgreSQL + pgvector for "
+                        "persistent storage."
+                    )
+                ),
+            }
         return {
             "available": True,
             "read_only": True,
@@ -3121,7 +3363,7 @@ class StudioRagLab:
         """Describe the query embedding without triggering live provider calls."""
 
         target = retriever
-        if isinstance(target, _UploadVectorRetriever):
+        if isinstance(target, (_UploadVectorRetriever, _PgUploadVectorRetriever)):
             if target.last_embedding:
                 return dict(target.last_embedding)
             return {
@@ -3132,7 +3374,7 @@ class StudioRagLab:
                 "dimensions": target.dimensions,
                 "reason": (
                     "Run a search to observe the query embedding for this "
-                    "session model."
+                    "stored model."
                 ),
             }
         if isinstance(target, _CombinedRetriever):
@@ -3290,6 +3532,8 @@ class StudioRagLab:
         scope_kind = ""
         scope_title = ""
         upload_scope: Optional[UploadedDocument] = None
+        persisted_upload: Optional[Dict[str, Any]] = None
+        persisted_store: Optional[Any] = None
         if scope_id:
             upload_scope = self.uploads.get_for_access(
                 access.fingerprint(), scope_id
@@ -3312,10 +3556,30 @@ class StudioRagLab:
                     ),
                     None,
                 )
-                if spec is None:
-                    raise StudioNotFoundError("Document not found.")
-                scope_kind = "shared_corpus"
-                scope_title = spec.title
+                if spec is not None:
+                    scope_kind = "shared_corpus"
+                    scope_title = spec.title
+                else:
+                    candidate_store, _pg_reason = self._pgvector_store()
+                    if candidate_store is not None:
+                        persisted_upload = candidate_store.get_upload_document(
+                            access, scope_id
+                        )
+                        persisted_store = candidate_store
+                    if persisted_upload is None:
+                        raise StudioNotFoundError("Document not found.")
+                    scope_kind = "upload"
+                    scope_title = str(
+                        persisted_upload.get("filename")
+                        or persisted_upload.get("title")
+                        or scope_id
+                    )
+                    if source == "configured":
+                        raise StudioRequestError(
+                            "The selected document is an uploaded document; "
+                            "choose source='uploads' or 'both' for "
+                            "document-scoped retrieval."
+                        )
         scope_payload = (
             {
                 "document_id": scope_id,
@@ -3335,9 +3599,58 @@ class StudioRagLab:
             access,
             document_id=scope_id if scope_kind == "upload" else None,
         )
+        if persisted_upload is not None:
+            upload_hits = [
+                RetrievalHit(
+                    chunk_id=str(record.get("chunk_id") or ""),
+                    document_id=str(record.get("document_id") or scope_id),
+                    title=str(
+                        record.get("filename")
+                        or persisted_upload.get("filename")
+                        or "Uploaded document"
+                    ),
+                    version=str(
+                        (record.get("metadata") or {}).get("version")
+                        or "upload"
+                    ),
+                    content=str(record.get("content") or ""),
+                    document_access=DocumentAccess(
+                        tenant_id=access.tenant_id,
+                        acl_tags=tuple(access.acl_tags),
+                    ),
+                    page=record.get("page"),
+                    section=str(record.get("section") or ""),
+                    metadata=dict(record.get("metadata") or {}),
+                    backend="pgvector-upload",
+                )
+                for record in (persisted_upload.get("vectors") or [])
+            ]
         upload_retriever: Optional[SearchRetriever] = (
             _UploadRetriever(upload_hits) if upload_hits else None
         )
+        if persisted_upload is not None and persisted_store is not None:
+            workflow = dict(persisted_upload.get("workflow_embedding") or {})
+            provider_name = str(workflow.get("provider") or "").strip()
+            model_name = str(workflow.get("model") or "").strip()
+            model_id = str(workflow.get("model_id") or "").strip()
+            try:
+                stored_dimensions = int(workflow.get("dimensions") or 0)
+            except (TypeError, ValueError):
+                stored_dimensions = 0
+            if provider_name and model_name and model_id and stored_dimensions > 0:
+                upload_retriever = _PgUploadVectorRetriever(
+                    persisted_store,
+                    provider=provider_name,
+                    model=model_name,
+                    model_id=model_id,
+                    dimensions=stored_dimensions,
+                    document_id=scope_id,
+                )
+                notes.append(
+                    "Upload retrieval read persisted pgvector records and used "
+                    f"the stored model {model_id} ({stored_dimensions} "
+                    "dimensions) for both document and query vectors."
+                )
         semantic_upload = upload_scope
         if semantic_upload is None:
             caller_uploads = [
@@ -3762,9 +4075,26 @@ class StudioRagLab:
         report = self.uploads.delete_for_access(fingerprint)
         removed = dict(report.get("removed") or {})
         errors = list(report.get("errors") or [])
+        pg_store, pg_reason = self._pgvector_store()
+        persisted_deleted = 0
+        if pg_store is not None:
+            try:
+                persisted_deleted = pg_store.delete_upload_vectors(access)
+            except Exception:  # noqa: BLE001 - fail closed, never claim success
+                errors.append("Persisted upload vectors could not be cleared.")
+        elif self._settings_or_default().database_url:
+            errors.append(
+                pg_reason or "Persistent vector storage is unavailable."
+            )
+        removed["pgvector_vectors"] = persisted_deleted
+        if persisted_deleted:
+            # The same logical vectors may exist in process memory and the
+            # database; report the persistent count without double-counting.
+            removed["vectors"] = persisted_deleted
         preserved_documents = len(self.corpus_documents(access))
+        cleared = bool(report.get("cleared")) and not errors
         return {
-            "cleared": bool(report.get("cleared")) and not errors,
+            "cleared": cleared,
             "scope": "access_fingerprint",
             "removed": {
                 "uploaded_documents": int(removed.get("documents") or 0),
@@ -3774,6 +4104,7 @@ class StudioRagLab:
                 "chunks": int(removed.get("chunks") or 0),
                 "embeddings": int(removed.get("embeddings") or 0),
                 "vectors": int(removed.get("vectors") or 0),
+                "pgvector_vectors": persisted_deleted,
                 "temp_files": int(removed.get("temp_files_removed") or 0),
             },
             "preserved": {
@@ -3788,8 +4119,8 @@ class StudioRagLab:
             "errors": errors,
             "note": (
                 "Removed this caller's uploads, extracted content, chunks, "
-                "embeddings, and session vector records."
-                if bool(report.get("cleared"))
+                "embeddings, and stored upload vectors."
+                if cleared
                 else "Some session data could not be removed."
             ),
         }

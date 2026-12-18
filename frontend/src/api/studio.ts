@@ -206,22 +206,31 @@ export interface StudioFaissStatus {
 
 export interface StudioSessionVector {
   chunk_id: string
+  document_id?: string
+  filename?: string
   ordinal?: number
   page?: number | null
   section?: string
+  content?: string
   content_preview?: string
   content_truncated?: boolean
   char_count?: number
   dimensions: number
   vector_preview?: number[]
+  vector_values?: number[]
   vector_norm?: number
+  normalized?: boolean
   provider?: string
+  provider_label?: string
   model?: string
+  model_id?: string
   created_at?: string
+  provenance?: Record<string, unknown>
 }
 
 export interface StudioSessionVectorDocument {
   document_id: string
+  upload_id?: string
   filename: string
   title: string
   chunk_count: number
@@ -229,6 +238,8 @@ export interface StudioSessionVectorDocument {
   embedding: Record<string, unknown>
   workflow_embedding: Record<string, unknown>
   vectors: StudioSessionVector[]
+  storage_backend?: string
+  persistent?: boolean
 }
 
 export interface StudioVectorStore {
@@ -260,6 +271,10 @@ export interface StudioVectorStore {
   }
   session?: {
     available: boolean
+    backend?: string
+    persistent?: boolean
+    storage_status?: string
+    storage_error?: string
     scope: string
     documents: StudioSessionVectorDocument[]
     document_count: number
@@ -620,6 +635,15 @@ export interface StudioEmbeddingPersisted {
   workflow_embedding: Record<string, unknown>
   vector_count: number
   downstream_invalidated: boolean
+  storage?: {
+    persistent?: boolean
+    backend?: string
+    table?: string
+    stored_total?: number
+    deleted_obsolete?: number
+    replaced_incompatible?: boolean
+    reason?: string
+  }
 }
 
 export interface StudioEmbeddingCompare {

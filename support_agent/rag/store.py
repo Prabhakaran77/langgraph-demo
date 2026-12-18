@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 import psycopg
 from pgvector import Vector
@@ -24,7 +24,7 @@ from .access import (
     ensure_k,
     ensure_retrieval_access,
 )
-from .embeddings import EmbeddingProvider
+from .embeddings import EmbeddingError, EmbeddingProvider, validate_embedding_vector
 from .migrations import apply_migrations, schema_status, validate_schema_name
 from .models import Chunk, DocumentSpec, LoadedDocument, RetrievalHit
 
@@ -43,6 +43,10 @@ def _as_floats(value: Any) -> List[float]:
     if hasattr(value, "to_list"):
         value = value.to_list()
     return [float(item) for item in value]
+
+
+def _vector_norm(value: Sequence[float]) -> float:
+    return round(sum(float(item) * float(item) for item in value) ** 0.5, 6)
 
 
 def _version_row_id(spec: DocumentSpec, strategy: str, model: str, dim: int) -> str:
@@ -426,6 +430,509 @@ class PgVectorStore:
             "version_id": version_id,
             "chunks": len(chunks),
         }
+
+    # -- persistent RAG Studio upload vectors ------------------------------
+    @staticmethod
+    def _upload_vector_public(row: Sequence[Any]) -> Dict[str, Any]:
+        (
+            chunk_id,
+            upload_id,
+            document_id,
+            document_name,
+            ordinal,
+            content,
+            page,
+            section,
+            model,
+            provider,
+            provider_label,
+            dimensions,
+            owner_id,
+            session_id,
+            metadata,
+            created_at,
+            raw_embedding,
+        ) = row
+        values = _as_floats(raw_embedding)
+        metadata = dict(metadata or {})
+        model_id = f"{provider}:{model}" if provider else str(model)
+        return {
+            "chunk_id": str(chunk_id),
+            "upload_id": str(upload_id),
+            "document_id": str(document_id),
+            "filename": str(document_name),
+            "ordinal": int(ordinal),
+            "page": page,
+            "section": str(section or ""),
+            "content": str(content),
+            "content_preview": str(content)[:240],
+            "content_truncated": len(str(content)) > 240,
+            "char_count": len(str(content)),
+            "dimensions": int(dimensions),
+            "vector_preview": [round(value, 6) for value in values[:12]],
+            "vector_values": values,
+            "vector_norm": _vector_norm(values),
+            "normalized": abs(_vector_norm(values) - 1.0) <= 1e-3,
+            "provider": str(provider or ""),
+            "provider_label": str(provider_label or ""),
+            "model": str(model),
+            "model_id": model_id,
+            "owner_id": str(owner_id or ""),
+            "session_id": str(session_id or ""),
+            "created_at": (
+                created_at.isoformat()
+                if hasattr(created_at, "isoformat")
+                else str(created_at or "")
+            ),
+            "metadata": metadata,
+            "provenance": {
+                "storage_backend": "pgvector",
+                "persistent": True,
+                "upload_id": str(upload_id),
+                "document_id": str(document_id),
+                "chunk_id": str(chunk_id),
+                "embedding_model": str(model),
+                "embedding_dimensions": int(dimensions),
+                "owner_id": str(owner_id or ""),
+                "session_id": str(session_id or ""),
+                **{
+                    key: metadata[key]
+                    for key in (
+                        "source_filename",
+                        "page",
+                        "section",
+                        "created_at",
+                    )
+                    if key in metadata
+                },
+            },
+        }
+
+    @staticmethod
+    def _group_upload_documents(
+        records: Sequence[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        groups: Dict[str, Dict[str, Any]] = {}
+        for record in records:
+            key = str(record.get("upload_id") or record.get("document_id") or "")
+            if not key:
+                continue
+            group = groups.setdefault(
+                key,
+                {
+                    "document_id": str(record.get("document_id") or ""),
+                    "upload_id": key,
+                    "filename": str(record.get("filename") or ""),
+                    "title": str(record.get("filename") or ""),
+                    "chunk_count": 0,
+                    "vector_count": 0,
+                    "embedding": {},
+                    "workflow_embedding": {},
+                    "vectors": [],
+                    "storage_backend": "pgvector",
+                    "persistent": True,
+                },
+            )
+            group["vectors"].append(record)
+        results: List[Dict[str, Any]] = []
+        for group in groups.values():
+            vectors = group["vectors"]
+            chunk_ids = {item.get("chunk_id") for item in vectors}
+            dimensions = sorted(
+                {
+                    int(item.get("dimensions") or 0)
+                    for item in vectors
+                    if int(item.get("dimensions") or 0) > 0
+                }
+            )
+            models = sorted(
+                {str(item.get("model") or "") for item in vectors if item.get("model")}
+            )
+            providers = sorted(
+                {
+                    str(item.get("provider") or "")
+                    for item in vectors
+                    if item.get("provider")
+                }
+            )
+            group["chunk_count"] = len(chunk_ids)
+            group["vector_count"] = len(vectors)
+            group["embedding"] = {
+                "status": "persisted",
+                "provider": providers[0] if providers else "",
+                "model": models[0] if models else "",
+                "dimensions": dimensions[0] if dimensions else None,
+                "vector_count": len(vectors),
+                "backend": "pgvector",
+            }
+            group["workflow_embedding"] = {
+                "provider": providers[0] if providers else "",
+                "provider_label": str(vectors[0].get("provider_label") or ""),
+                "model": models[0] if models else "",
+                "model_id": str(vectors[0].get("model_id") or ""),
+                "dimensions": dimensions[0] if dimensions else None,
+                "vector_count": len(vectors),
+                "storage_backend": "pgvector",
+                "persistent": True,
+                "note": (
+                    "Persisted in PostgreSQL + pgvector for this access scope; "
+                    "not part of the shared FAISS corpus index."
+                ),
+            }
+            results.append(group)
+        results.sort(
+            key=lambda item: str(
+                (item["vectors"][0].get("created_at") if item["vectors"] else "") or ""
+            ),
+            reverse=True,
+        )
+        return results
+
+    def upsert_upload_vectors(
+        self,
+        access: RetrievalAccess,
+        *,
+        upload_id: str,
+        document_id: str,
+        document_name: str,
+        session_id: str = "",
+        model: str,
+        provider: str = "",
+        provider_label: str = "",
+        embeddings: Sequence[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Persist one upload's chunk vectors, replacing obsolete records."""
+
+        access = ensure_retrieval_access(access)
+        upload_key = str(upload_id or "").strip()
+        document_key = str(document_id or "").strip()
+        model_name = str(model or "").strip()
+        if not upload_key or not document_key or not model_name:
+            raise StoreError("upload_id, document_id and model are required")
+        records = list(embeddings)
+        if not records:
+            raise StoreError("at least one embedding record is required")
+        rows: List[tuple[Any, ...]] = []
+        chunk_ids: List[str] = []
+        for index, record in enumerate(records):
+            chunk_id = str(record.get("chunk_id") or "").strip()
+            content = str(record.get("content") or "")
+            if not chunk_id:
+                raise StoreError("every embedding record needs a chunk_id")
+            vector = record.get("vector", record.get("vector_values"))
+            try:
+                validated = validate_embedding_vector(
+                    vector,
+                    provider="embedding provider",
+                    expected_dimensions=self.dimension,
+                )
+            except EmbeddingError as exc:
+                raise StoreError(str(exc)) from exc
+            metadata = dict(record.get("metadata") or {})
+            metadata.update(
+                {
+                    "document_id": document_key,
+                    "chunk_id": chunk_id,
+                    "upload_id": upload_key,
+                    "session_id": str(session_id or ""),
+                    "owner_id": access.principal_id,
+                    "embedding_model": model_name,
+                    "embedding_provider": str(provider or ""),
+                    "embedding_dimensions": self.dimension,
+                    "source_filename": str(document_name or ""),
+                    "page": record.get("page"),
+                    "section": str(record.get("section") or ""),
+                }
+            )
+            chunk_ids.append(chunk_id)
+            rows.append(
+                (
+                    f"{upload_key}:{chunk_id}",
+                    upload_key,
+                    document_key,
+                    str(document_name or ""),
+                    chunk_id,
+                    int(record.get("ordinal") or index + 1),
+                    content,
+                    record.get("page"),
+                    str(record.get("section") or ""),
+                    model_name,
+                    str(provider or ""),
+                    str(provider_label or ""),
+                    self.dimension,
+                    access.principal_id,
+                    access.tenant_id,
+                    list(access.acl_tags),
+                    access.fingerprint(),
+                    str(session_id or ""),
+                    Jsonb(metadata),
+                    Vector(validated),
+                )
+            )
+
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT access_fingerprint FROM upload_vectors "
+                    "WHERE upload_id = %s LIMIT 1",
+                    (upload_key,),
+                )
+                owner = cursor.fetchone()
+                if owner is not None and owner[0] != access.fingerprint():
+                    raise StoreError(
+                        "this upload belongs to a different access scope"
+                    )
+                cursor.execute(
+                    "SELECT embedding_model, embedding_dim, count(*) "
+                    "FROM upload_vectors WHERE upload_id = %s "
+                    "AND access_fingerprint = %s GROUP BY 1, 2",
+                    (upload_key, access.fingerprint()),
+                )
+                existing = cursor.fetchall()
+                if any(int(row[1]) != self.dimension for row in existing):
+                    raise StoreError(
+                        "stored upload vectors use a different dimension "
+                        f"than the configured schema ({self.dimension})"
+                    )
+                replaced = any(str(row[0]) != model_name for row in existing)
+                if replaced:
+                    cursor.execute(
+                        "DELETE FROM upload_vectors WHERE upload_id = %s "
+                        "AND access_fingerprint = %s",
+                        (upload_key, access.fingerprint()),
+                    )
+                    deleted = sum(int(row[2]) for row in existing)
+                else:
+                    cursor.execute(
+                        "DELETE FROM upload_vectors WHERE upload_id = %s "
+                        "AND access_fingerprint = %s "
+                        "AND NOT (chunk_id = ANY(%s))",
+                        (upload_key, access.fingerprint(), chunk_ids),
+                    )
+                    deleted = int(cursor.rowcount or 0)
+                cursor.executemany(
+                    "INSERT INTO upload_vectors "
+                    "(id, upload_id, document_id, document_name, chunk_id, "
+                    "chunk_ordinal, content, page, section, embedding_model, "
+                    "embedding_provider, embedding_provider_label, "
+                    "embedding_dim, owner_id, tenant_id, acl_tags, "
+                    "access_fingerprint, session_id, metadata, embedding) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+                    "%s, %s, %s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (upload_id, chunk_id) DO UPDATE SET "
+                    "document_id = EXCLUDED.document_id, "
+                    "document_name = EXCLUDED.document_name, "
+                    "chunk_ordinal = EXCLUDED.chunk_ordinal, "
+                    "content = EXCLUDED.content, page = EXCLUDED.page, "
+                    "section = EXCLUDED.section, "
+                    "embedding_model = EXCLUDED.embedding_model, "
+                    "embedding_provider = EXCLUDED.embedding_provider, "
+                    "embedding_provider_label = EXCLUDED.embedding_provider_label, "
+                    "embedding_dim = EXCLUDED.embedding_dim, "
+                    "owner_id = EXCLUDED.owner_id, tenant_id = EXCLUDED.tenant_id, "
+                    "acl_tags = EXCLUDED.acl_tags, "
+                    "access_fingerprint = EXCLUDED.access_fingerprint, "
+                    "session_id = EXCLUDED.session_id, "
+                    "metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding, "
+                    "updated_at = now()",
+                    rows,
+                )
+                cursor.execute(
+                    "SELECT count(*) FROM upload_vectors WHERE upload_id = %s "
+                    "AND access_fingerprint = %s",
+                    (upload_key, access.fingerprint()),
+                )
+                stored_total = int(cursor.fetchone()[0])
+        return {
+            "persistent": True,
+            "backend": "pgvector",
+            "table": "upload_vectors",
+            "upload_id": upload_key,
+            "document_id": document_key,
+            "model": model_name,
+            "dimensions": self.dimension,
+            "requested": len(rows),
+            "stored_total": stored_total,
+            "deleted_obsolete": deleted,
+            "replaced_incompatible": replaced,
+        }
+
+    def list_upload_vectors(
+        self,
+        access: RetrievalAccess,
+        *,
+        document_id: Optional[str] = None,
+        upload_id: Optional[str] = None,
+        limit: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        access = ensure_retrieval_access(access)
+        clauses = [
+            "access_fingerprint = %s",
+            "tenant_id = %s",
+            "acl_tags && %s",
+        ]
+        params: List[Any] = [
+            access.fingerprint(),
+            access.tenant_id,
+            list(access.acl_tags),
+        ]
+        if document_id:
+            clauses.append("document_id = %s")
+            params.append(str(document_id))
+        if upload_id:
+            clauses.append("upload_id = %s")
+            params.append(str(upload_id))
+        params.append(max(1, min(5000, int(limit))))
+        query = (
+            "SELECT chunk_id, upload_id, document_id, document_name, "
+            "chunk_ordinal, content, page, section, embedding_model, "
+            "embedding_provider, embedding_provider_label, embedding_dim, "
+            "owner_id, session_id, metadata, created_at, embedding "
+            "FROM upload_vectors WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY upload_id, chunk_ordinal LIMIT %s"
+        )
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, params)
+                rows = cursor.fetchall()
+        return [self._upload_vector_public(row) for row in rows]
+
+    def list_upload_documents(
+        self, access: RetrievalAccess, *, limit: int = 1000
+    ) -> List[Dict[str, Any]]:
+        return self._group_upload_documents(
+            self.list_upload_vectors(access, limit=limit)
+        )
+
+    def get_upload_document(
+        self, access: RetrievalAccess, document_id: str
+    ) -> Optional[Dict[str, Any]]:
+        documents = self._group_upload_documents(
+            self.list_upload_vectors(access, document_id=document_id)
+        )
+        return documents[0] if documents else None
+
+    def search_upload_vectors(
+        self,
+        query_vector: Sequence[float],
+        *,
+        access: RetrievalAccess,
+        k: int = 4,
+        model: str,
+        dimensions: Optional[int] = None,
+        document_id: Optional[str] = None,
+    ) -> List[RetrievalHit]:
+        access = ensure_retrieval_access(access)
+        vector = validate_embedding_vector(
+            query_vector,
+            provider="query embedding provider",
+            expected_dimensions=int(dimensions or self.dimension),
+        )
+        if len(vector) != self.dimension:
+            raise StoreError(
+                f"query dimension {len(vector)} does not match "
+                f"schema dimension {self.dimension}"
+            )
+        k = ensure_k(k)
+        clauses = [
+            "access_fingerprint = %s",
+            "tenant_id = %s",
+            "acl_tags && %s",
+            "embedding_model = %s",
+            "embedding_dim = %s",
+        ]
+        params: List[Any] = [
+            Vector(vector),
+            access.fingerprint(),
+            access.tenant_id,
+            list(access.acl_tags),
+            str(model),
+            self.dimension,
+        ]
+        if document_id:
+            clauses.append("document_id = %s")
+            params.append(str(document_id))
+        params.extend([Vector(vector), k])
+        query = (
+            "SELECT chunk_id, content, page, section, metadata, document_id, "
+            "document_name, tenant_id, acl_tags, "
+            "GREATEST(0.0, LEAST(1.0, 1 - (embedding <=> %s))) AS score "
+            "FROM upload_vectors WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY embedding <=> %s LIMIT %s"
+        )
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, params)
+                rows = cursor.fetchall()
+        hits: List[RetrievalHit] = []
+        for rank, row in enumerate(rows, start=1):
+            try:
+                document_access = DocumentAccess(
+                    tenant_id=str(row[7] or ""),
+                    acl_tags=tuple(row[8] or ()),
+                )
+            except AccessContextError as exc:
+                raise RetrievalSchemaError(
+                    "persistent upload row has malformed document access"
+                ) from exc
+            decision = authorize_document(document_access, access)
+            if not decision.allowed:
+                raise RetrievalAuthorizationError(
+                    "persistent upload row failed authorization"
+                )
+            metadata = dict(row[4] or {})
+            hits.append(
+                RetrievalHit(
+                    chunk_id=str(row[0]),
+                    content=str(row[1] or ""),
+                    page=row[2],
+                    section=str(row[3] or ""),
+                    metadata=metadata,
+                    document_id=str(row[5]),
+                    title=str(row[6] or ""),
+                    version=str(metadata.get("version") or "upload"),
+                    document_access=document_access,
+                    score=float(row[9]) if row[9] is not None else None,
+                    rank=rank,
+                    backend="pgvector-upload",
+                )
+            )
+        return hits
+
+    def delete_upload_vectors(
+        self,
+        access: RetrievalAccess,
+        *,
+        upload_id: Optional[str] = None,
+        document_id: Optional[str] = None,
+    ) -> int:
+        access = ensure_retrieval_access(access)
+        clauses = [
+            "access_fingerprint = %s",
+            "tenant_id = %s",
+            "acl_tags && %s",
+        ]
+        params: List[Any] = [
+            access.fingerprint(),
+            access.tenant_id,
+            list(access.acl_tags),
+        ]
+        if upload_id:
+            clauses.append("upload_id = %s")
+            params.append(str(upload_id))
+        if document_id:
+            clauses.append("document_id = %s")
+            params.append(str(document_id))
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM upload_vectors WHERE "
+                    + " AND ".join(clauses),
+                    params,
+                )
+                return int(cursor.rowcount or 0)
 
     def search(
         self,

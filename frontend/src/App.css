@@ -8114,6 +8114,133 @@ details[open] > .plan__summary .plan__chevron {
   margin: 2px 0 0;
 }
 
+.vector-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.vector-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 11px;
+  background: rgba(var(--neutral-rgb), 0.04);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+
+.vector-summary-card > span {
+  color: var(--text-muted);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.vector-summary-card strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.vector-summary-card small {
+  color: var(--text-muted);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.vector-summary-card--ok {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.vector-summary-card--ok strong {
+  color: var(--accent);
+}
+
+.vector-summary-card--info {
+  background: rgba(var(--info-rgb), 0.07);
+  border-color: rgba(var(--info-rgb), 0.26);
+}
+
+.vector-summary-card--warn {
+  background: var(--warning-soft);
+  border-color: rgba(var(--warning-rgb), 0.32);
+}
+
+.vector-summary-card--warn strong {
+  color: var(--warning);
+}
+
+.vector-session-facts {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+
+.vector-session-facts small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 8.5px;
+  line-height: 1.35;
+}
+
+.vector-record-layout {
+  display: grid;
+  grid-template-columns: minmax(200px, 0.7fr) minmax(0, 1.3fr);
+  gap: 10px;
+  align-items: start;
+  min-width: 0;
+}
+
+.vector-record {
+  gap: 10px;
+}
+
+.vector-record__text,
+.vector-record__embedding {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vector-record__text pre {
+  max-height: 260px;
+  margin: 0;
+  padding: 9px 10px;
+  overflow: auto;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--well-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.vector-record__facts {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+}
+
+.vector-advanced {
+  padding: 10px 11px;
+  background: rgba(var(--neutral-rgb), 0.02);
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+}
+
+@media (max-width: 900px) {
+  .vector-record-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ---------------------------------------------------------------------------
    Embedding lab: models, step-by-step pipeline, vectors, experiments
    --------------------------------------------------------------------------- */

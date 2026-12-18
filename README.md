@@ -363,6 +363,34 @@ python ingest_corpus.py --stats
 pytest -o addopts='' -q tests/test_rag_pgvector.py
 ```
 
+RAG Studio upload embeddings are persisted separately from the shared corpus
+index in the `upload_vectors` table (migration
+`migrations/002_upload_vectors.sql`). With `DATABASE_URL` set, Stage 3 writes
+every generated chunk vector with its text, page/section, model, dimensions,
+owner/session identifiers, and timestamp; records survive restarts and are read
+by RAG Studio → Vector storage and by upload-scoped retrieval.
+
+Required configuration:
+
+```bash
+POSTGRES_PASSWORD=<local-password>   # consumed by compose.yaml
+DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus
+```
+
+Start the database and let the app apply pending migrations:
+
+```bash
+docker compose up -d postgres
+# migrations run automatically on first RAG Studio vector access
+```
+
+The stored vector dimension is fixed by `EMBEDDING_DIM` (default 1536) at
+migration time. Generate embeddings at that dimension or use a new schema for a
+different model/dimension; mismatches fail with an error instead of mixing
+vector spaces. If `DATABASE_URL` is configured but PostgreSQL is unreachable,
+Stage 3 storage fails clearly. If `DATABASE_URL` is unset, the UI labels
+vectors as temporary process memory instead of claiming persistence.
+
 The fake provider is for plumbing tests only. Live Gemini ingestion requires
 rotated keys and explicit `--allow-live`; E-04/E-05/E-06 remain blocked until
 then. Set `RETRIEVAL_BACKEND=faiss` to return to the default.

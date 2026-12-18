@@ -384,22 +384,30 @@ function RagWorkspace({
     const persisted = result.persisted
     if (!persisted) return
     const workflow = asRecord(persisted.workflow_embedding)
+    const storage = persisted.storage ?? {}
+    const persistent = Boolean(storage.persistent ?? workflow.persistent)
+    const backend = String(
+      storage.backend ||
+        workflow.storage_backend ||
+        (persistent ? 'pgvector' : 'session-vector-store'),
+    )
     patchDocument(persisted.document_id, {
       vector_count: persisted.vector_count,
       embedding: {
         status: 'completed',
-        provider: String(workflow.provider || 'fake'),
+        provider: String(workflow.provider || ''),
         model: String(workflow.model || ''),
         dimensions: Number(workflow.dimensions || 0),
         reason: '',
       },
       indexing: {
-        status: 'session_stored',
-        backend: 'session-vector-store',
-        vector_store: 'session',
+        status: persistent ? 'persisted' : 'temporary',
+        backend,
+        vector_store: persistent ? 'pgvector' : 'session',
         indexed_at: String(workflow.created_at || ''),
-        reason:
-          'Workflow vectors are held in process memory for this caller and document only.',
+        reason: persistent
+          ? 'Stored in PostgreSQL + pgvector for this access scope; the shared FAISS corpus index is separate.'
+          : 'Vectors are held in temporary process memory; persistent storage is unavailable.',
       },
     })
     setEmbeddingDirty(false)
@@ -721,6 +729,9 @@ function RagWorkspace({
             ollama={overview.embeddings.ollama}
             document={activeDocument}
             documentTitle={activeDocumentTitle}
+            storageDimensions={
+              Number(overview.settings.embedding_dim) || undefined
+            }
             dirty={embeddingDirty}
             onEmbeddingsPersisted={handleEmbeddingsPersisted}
             onEmbeddingDirtyChange={handleEmbeddingDirtyChange}

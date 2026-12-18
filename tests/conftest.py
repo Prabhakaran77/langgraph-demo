@@ -42,6 +42,13 @@ TEST_ADMIN_ACCESS = RetrievalAccess(
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_live_database_env(monkeypatch):
+    """Keep offline tests deterministic even when a local .env has DATABASE_URL."""
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+
 @pytest.fixture()
 def access_context() -> RetrievalAccess:
     return TEST_ACCESS

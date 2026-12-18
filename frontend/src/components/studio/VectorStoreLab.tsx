@@ -42,12 +42,12 @@ const CHAIN_STEPS = [
   },
   {
     id: 'chunk',
-    title: 'Chunk',
+    title: 'Chunks',
     text: 'Stage 2 splits the text into smaller passages so a search can return a focused piece instead of a whole document.',
   },
   {
     id: 'embedding',
-    title: 'Embedding',
+    title: 'Embeddings',
     text: 'Stage 3 turns each chunk into a list of numbers (a vector). Chunks with related meaning end up pointing in similar directions.',
   },
   {
@@ -57,7 +57,7 @@ const CHAIN_STEPS = [
   },
   {
     id: 'stored',
-    title: 'Stored record',
+    title: 'Stored vectors',
     text: 'The vector and its metadata are stored together for this session. A search compares the query vector with these stored vectors.',
   },
 ] as const
@@ -110,21 +110,181 @@ function VectorBars({ values }: { values: number[] }) {
   )
 }
 
+function SummaryCard({
+  label,
+  value,
+  hint,
+  tone = 'default',
+}: {
+  label: string
+  value: string
+  hint: string
+  tone?: 'default' | 'ok' | 'warn' | 'info'
+}) {
+  return (
+    <article
+      className={classNames(
+        'vector-summary-card',
+        `vector-summary-card--${tone}`,
+      )}
+    >
+      <span>{label}</span>
+      <strong>{value}</strong>
+      <small>{hint}</small>
+    </article>
+  )
+}
+
+function SessionSummary({ store }: { store: StudioVectorStore | null }) {
+  const session = store?.session
+  const documents = session?.documents ?? []
+  const chunkTotal = documents.reduce(
+    (total, item) => total + (item.chunk_count || 0),
+    0,
+  )
+  const embeddingTotal = documents.reduce(
+    (total, item) => total + (item.vector_count || 0),
+    0,
+  )
+  const storedTotal = documents.reduce(
+    (total, item) => total + (item.vectors?.length || 0),
+    0,
+  )
+  const dimensions = Array.from(
+    new Set(
+      documents.flatMap((item) =>
+        (item.vectors ?? [])
+          .map((vector) => vector.dimensions)
+          .filter(
+            (value): value is number =>
+              typeof value === 'number' && Number.isFinite(value),
+          ),
+      ),
+    ),
+  ).sort((left, right) => left - right)
+  return (
+    <div className="learn-stack">
+      <div className="vector-summary-grid">
+        <SummaryCard
+          label="Documents processed"
+          value={formatNumber(session?.document_count ?? 0)}
+          hint="Documents with vectors in this session"
+        />
+        <SummaryCard
+          label="Chunks created"
+          value={formatNumber(chunkTotal)}
+          hint="Text pieces from Stage 2"
+        />
+        <SummaryCard
+          label="Embeddings generated"
+          value={formatNumber(embeddingTotal)}
+          hint="One vector per embedded chunk"
+        />
+        <SummaryCard
+          label="Vector dimensions"
+          value={
+            dimensions.length
+              ? dimensions.map((value) => formatNumber(value)).join(' / ')
+              : 'Not captured'
+          }
+          hint="Numbers inside each vector"
+          tone={dimensions.length > 1 ? 'warn' : 'info'}
+        />
+        <SummaryCard
+          label="Stored vector records"
+          value={formatNumber(storedTotal)}
+          hint="Vectors actually returned by the store"
+          tone="ok"
+        />
+        <SummaryCard
+          label="Storage backend"
+          value={
+            session?.backend === 'pgvector'
+              ? 'PostgreSQL + pgvector'
+              : session?.process_local
+                ? 'Session memory (temporary)'
+                : 'Not captured'
+          }
+          hint={
+            session?.backend === 'pgvector'
+              ? 'Persistent · shared FAISS corpus index is separate'
+              : 'Temporary process memory · does not survive restart'
+          }
+        />
+      </div>
+      <div className="learn-note learn-note--info">
+        <strong>These counts mean different things</strong>
+        <p>
+          A <strong>chunk</strong> is a piece of text. An{' '}
+          <strong>embedding</strong> is one vector generated from a chunk. A{' '}
+          <strong>dimension</strong> is one number inside that vector. A{' '}
+          <strong>stored record</strong> is a vector plus its metadata. More
+          dimensions do not mean more chunks or better quality.
+        </p>
+      </div>
+      {embeddingTotal !== storedTotal ? (
+        <div className="learn-note learn-note--warn" role="status">
+          <strong>Counts do not match</strong>
+          <p>
+            The embedding metadata reports {formatNumber(embeddingTotal)}{' '}
+            vector(s), but the store returned {formatNumber(storedTotal)}{' '}
+            record(s). Both values are shown exactly as reported; nothing is
+            inferred.
+          </p>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function StorageConcepts() {
+  return (
+    <div className="learn-grid learn-grid--two">
+      <div className="learn-note learn-note--info">
+        <strong>Why do we need vector storage?</strong>
+        <p>
+          Semantic search compares your question with each chunk by comparing
+          numbers. Those numbers (vectors) are computed once and stored. At
+          query time only your question is embedded, then compared with the
+          stored vectors. Without storage, every question would re-embed the
+          whole document.
+        </p>
+      </div>
+      <div className="learn-note">
+        <strong>What is metadata?</strong>
+        <p>
+          Metadata is the information stored next to a vector: chunk ID,
+          document, page, section, position, model, and dimensions. It lets a
+          result be traced to its source, checked against permissions, and
+          shown as a citation. A vector alone cannot tell you where it came
+          from.
+        </p>
+      </div>
+    </div>
+  )
+}
+
 function SessionVectorDetail({
   vector,
   document,
+  persistent,
 }: {
   vector: StudioSessionVector
   document: StudioSessionVectorDocument
+  persistent: boolean
 }) {
   const preview = vector.vector_preview ?? []
+  const full = vector.vector_values ?? []
+  const content = vector.content || vector.content_preview || ''
+  const contentWasPreviewOnly = !vector.content && Boolean(vector.content_preview)
   return (
-    <article className="learn-record-detail" aria-live="polite">
+    <article className="learn-record-detail vector-record" aria-live="polite">
       <header className="learn-record-detail__head">
         <div>
-          <p className="learn-kicker">Session vector</p>
+          <p className="learn-kicker">Session vector record</p>
           <h4>
-            Chunk {vector.ordinal ?? '?'} · {document.filename || document.title}
+            Chunk {vector.ordinal ?? '?'} ·{' '}
+            {document.filename || document.title || 'Uploaded document'}
           </h4>
           <p className="studio__muted">
             {vector.section || 'Whole document'}
@@ -133,57 +293,135 @@ function SessionVectorDetail({
               : ''}
           </p>
         </div>
-        <StudioPill tone="info">
-          {formatNumber(vector.dimensions)}-dimensional vector
-        </StudioPill>
+        <StudioPill tone="ok">Stored in this session</StudioPill>
       </header>
 
-      <div className="learn-record-chain">
-        <div className="learn-record-chain__item">
-          <span>Chunk</span>
-          <p>
-            {vector.content_preview}
-            {vector.content_truncated ? '…' : ''}
-          </p>
+      <div className="vector-record__text">
+        <div className="studio__row-between">
+          <strong>Original chunk text</strong>
+          <span className="studio__muted">
+            {formatNumber(vector.char_count ?? content.length)} characters
+          </span>
         </div>
-        <div className="learn-record-chain__item">
-          <span>Embedding</span>
-          {preview.length ? (
-            <>
-              <VectorBars values={preview} />
-              <p className="studio__muted">
-                The session store previews the first {preview.length} of{' '}
-                {formatNumber(vector.dimensions)} dimensions.
-              </p>
-            </>
-          ) : (
-            <p className="learn-note learn-note--warn">
-              No vector preview was returned for this record.
+        <pre className="studio__chunk-text">
+          {content || 'Not captured'}
+          {contentWasPreviewOnly && vector.content_truncated ? '…' : ''}
+        </pre>
+        {contentWasPreviewOnly ? (
+          <p className="studio__muted">
+            The session store returned a preview of this chunk, not its full
+            text.
+          </p>
+        ) : null}
+      </div>
+
+      <dl className="learn-facts vector-record__facts">
+        <div>
+          <dt>Chunk ID</dt>
+          <dd>
+            <code>{vector.chunk_id}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>Page</dt>
+          <dd>
+            {vector.page !== null && vector.page !== undefined
+              ? vector.page
+              : 'Not reported'}
+          </dd>
+        </div>
+        <div>
+          <dt>Section</dt>
+          <dd>{vector.section || 'Whole document'}</dd>
+        </div>
+        <div>
+          <dt>Embedding model</dt>
+          <dd>{vector.model || 'Not reported'}</dd>
+        </div>
+        <div>
+          <dt>Dimensions</dt>
+          <dd>{formatNumber(vector.dimensions)}</dd>
+        </div>
+        <div>
+          <dt>Storage status</dt>
+          <dd>
+            {persistent
+              ? 'Stored in PostgreSQL + pgvector'
+              : 'Stored in temporary session memory'}
+          </dd>
+        </div>
+      </dl>
+
+      <div className="vector-record__embedding">
+        <div className="studio__row-between">
+          <strong>Embedding values</strong>
+          <span className="studio__muted">
+            {formatNumber(vector.dimensions)} dimensions
+          </span>
+        </div>
+        {preview.length ? (
+          <>
+            <VectorBars values={preview} />
+            <p className="studio__muted">
+              Preview of the first {preview.length} of{' '}
+              {formatNumber(vector.dimensions)} numbers. Each number is one
+              dimension of this chunk&apos;s embedding.
             </p>
-          )}
-        </div>
-        <div className="learn-record-chain__item">
-          <span>Stored record</span>
-          <p>
-            This vector is stored for the current session only, scoped to your
-            access fingerprint. Shared FAISS and pgvector are never modified by
-            this workflow.
+          </>
+        ) : (
+          <p className="learn-note learn-note--warn">
+            No vector preview was returned for this record.
           </p>
+        )}
+      </div>
+
+      <details className="studio__details vector-advanced">
+        <summary>Advanced details: full vector and storage metadata</summary>
+        {full.length ? (
+          <FullVectorValues
+            values={full}
+            label={`Inspect all ${formatNumber(full.length)} vector values`}
+          />
+        ) : (
+          <p className="studio__muted">
+            Full vector values were not returned; only the preview is
+            available.
+          </p>
+        )}
+        <KeyValueList
+          data={{
+            model_id: vector.model_id || '',
+            provider: vector.provider || '',
+            provider_label: vector.provider_label || '',
+            dimensions: vector.dimensions,
+            vector_norm: vector.vector_norm ?? null,
+            normalized: vector.normalized ?? null,
+            created_at: vector.created_at || '',
+            storage_scope: persistent
+              ? 'PostgreSQL + pgvector (access fingerprint)'
+              : 'Session process memory (access fingerprint)',
+            shared_corpus_index: false,
+          }}
+        />
+        {vector.provenance ? (
           <details className="studio__details">
-            <summary>Technical record details</summary>
-            <KeyValueList
-              data={{
-                chunk_id: vector.chunk_id,
-                dimensions: vector.dimensions,
-                vector_norm: vector.vector_norm ?? null,
-                provider: vector.provider || '',
-                model: vector.model || '',
-                char_count: vector.char_count ?? null,
-                created_at: vector.created_at || '',
-              }}
-            />
+            <summary>Record provenance</summary>
+            <KeyValueList data={vector.provenance} />
           </details>
-        </div>
+        ) : null}
+      </details>
+
+      <div className="learn-note learn-note--info">
+        <strong>
+          {persistent
+            ? 'Persisted upload record, not the shared corpus index'
+            : 'Temporary session record, not shared storage'}
+        </strong>
+        <p>
+          {persistent
+            ? 'This vector is stored in PostgreSQL + pgvector for your access scope. It is separate from the shared FAISS corpus index and survives an application restart.'
+            : 'This vector is held in process memory for your access fingerprint and will not survive a restart. It was not written to FAISS or the shared corpus index.'}
+        </p>
       </div>
     </article>
   )
@@ -192,9 +430,11 @@ function SessionVectorDetail({
 function SessionVectors({
   sessionDocument,
   busy,
+  persistent,
 }: {
   sessionDocument: StudioSessionVectorDocument
   busy: boolean
+  persistent: boolean
 }) {
   const [selectedKey, setSelectedKey] = useState('')
   const vectors = sessionDocument.vectors ?? []
@@ -203,77 +443,124 @@ function SessionVectors({
       (vector, index) => (vector.chunk_id || `vector-${index}`) === selectedKey,
     ) ?? vectors[0]
   const workflow = asRecord(sessionDocument.workflow_embedding)
+  const activeChunks = sessionDocument.chunk_count
+  const storedVectors = vectors.length
+  const reportedVectors = sessionDocument.vector_count
   return (
     <div className="learn-stack">
       <div className="learn-result-head">
         <div>
-          <p className="learn-kicker">Your workflow data</p>
+          <p className="learn-kicker">Current document</p>
           <h4>{sessionDocument.filename || sessionDocument.title}</h4>
         </div>
         <StudioPill tone="ok">
-          {formatNumber(sessionDocument.vector_count)} session vector(s)
+          {formatNumber(storedVectors)} stored record(s)
         </StudioPill>
       </div>
-      <dl className="learn-facts">
+      <dl className="learn-facts vector-session-facts">
         <div>
-          <dt>Embedding model</dt>
-          <dd>{valueText(workflow.model, 'Not reported')}</dd>
-        </div>
-        <div>
-          <dt>Dimensions</dt>
-          <dd>{formatNumber(workflow.dimensions)}</dd>
-        </div>
-        <div>
-          <dt>Active chunks</dt>
-          <dd>{formatNumber(sessionDocument.chunk_count)}</dd>
+          <dt>{persistent ? 'Stored chunks' : 'Active chunks'}</dt>
+          <dd>{formatNumber(activeChunks)}</dd>
+          <small>
+            {persistent
+              ? 'Chunks with a persisted vector'
+              : 'Text pieces from Stage 2'}
+          </small>
         </div>
         <div>
           <dt>Stored vectors</dt>
-          <dd>{formatNumber(sessionDocument.vector_count)}</dd>
+          <dd>{formatNumber(storedVectors)}</dd>
+          <small>Embedded chunks returned by the store</small>
+        </div>
+        <div>
+          <dt>Dimensions</dt>
+          <dd>{formatNumber(workflow.dimensions ?? vectors[0]?.dimensions)}</dd>
+          <small>Numbers inside each vector</small>
+        </div>
+        <div>
+          <dt>Embedding model</dt>
+          <dd>{valueText(workflow.model, 'Not reported')}</dd>
+          <small>{valueText(workflow.provider_label ?? workflow.provider, '')}</small>
         </div>
       </dl>
-      <div className="learn-record-list" role="list">
-        {vectors.map((vector, index) => {
-          const key = vector.chunk_id || `vector-${index}`
-          const active = selected === vector
-          return (
-            <button
-              type="button"
-              role="listitem"
-              key={key}
-              className={classNames('learn-record', active && 'learn-record--active')}
-              aria-pressed={active}
-              onClick={() => setSelectedKey(key)}
-            >
-              <span className="learn-record__head">
-                <strong>Chunk {vector.ordinal ?? index + 1}</strong>
-                <span className="learn-record__meta">
-                  {vector.section || 'Whole document'}
-                  {vector.page !== null && vector.page !== undefined
-                    ? ` · p.${vector.page}`
-                    : ''}
-                </span>
-              </span>
-              <span className="learn-record__preview">
-                {vector.content_preview}
-                {vector.content_truncated ? '…' : ''}
-              </span>
-              <span className="learn-record__tags">
-                <span className="studio__tag">
-                  {formatNumber(vector.dimensions)} dims
-                </span>
-                {vector.vector_preview?.length ? (
-                  <span className="studio__tag">vector stored</span>
-                ) : null}
-              </span>
-            </button>
-          )
-        })}
-      </div>
-      {selected ? (
-        <SessionVectorDetail vector={selected} document={sessionDocument} />
+      {reportedVectors !== storedVectors ? (
+        <div className="learn-note learn-note--warn" role="status">
+          <strong>Vector count mismatch</strong>
+          <p>
+            Embedding metadata reports {formatNumber(reportedVectors)}{' '}
+            vector(s), but {formatNumber(storedVectors)} record(s) were returned
+            by the store. Both values are shown as reported.
+          </p>
+        </div>
       ) : null}
-      {busy ? <p className="studio__muted">Refreshing session vectors…</p> : null}
+      {activeChunks > storedVectors ? (
+        <div className="learn-note learn-note--warn" role="status">
+          <strong>Some chunks are not embedded yet</strong>
+          <p>
+            {formatNumber(activeChunks - storedVectors)} of{' '}
+            {formatNumber(activeChunks)} active chunk(s) have no stored vector.
+            They cannot be compared semantically until you embed them in Stage
+            3.
+          </p>
+        </div>
+      ) : null}
+
+      <div className="vector-record-layout">
+        <div className="learn-record-list" role="list">
+          {vectors.map((vector, index) => {
+            const key = vector.chunk_id || `vector-${index}`
+            const active = selected === vector
+            return (
+              <button
+                type="button"
+                role="listitem"
+                key={key}
+                className={classNames(
+                  'learn-record',
+                  active && 'learn-record--active',
+                )}
+                aria-pressed={active}
+                onClick={() => setSelectedKey(key)}
+              >
+                <span className="learn-record__head">
+                  <strong>Chunk {vector.ordinal ?? index + 1}</strong>
+                  <span className="learn-record__meta">
+                    {vector.section || 'Whole document'}
+                    {vector.page !== null && vector.page !== undefined
+                      ? ` · p.${vector.page}`
+                      : ''}
+                  </span>
+                </span>
+                <span className="learn-record__preview">
+                  {vector.content_preview}
+                  {vector.content_truncated ? '…' : ''}
+                </span>
+                <span className="learn-record__tags">
+                  <span className="studio__tag">
+                    {formatNumber(vector.dimensions)} dims
+                  </span>
+                  <span className="studio__tag">
+                    {vector.model || 'model not reported'}
+                  </span>
+                  {vector.vector_preview?.length ? (
+                    <span className="studio__tag">stored in session</span>
+                  ) : null}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+        {selected ? (
+          <SessionVectorDetail
+            vector={selected}
+            document={sessionDocument}
+            persistent={persistent}
+          />
+        ) : null}
+      </div>
+      {busy ? (
+        <p className="studio__muted">Refreshing session vectors…</p>
+      ) : null}
     </div>
   )
 }
@@ -496,7 +783,7 @@ export default function VectorStoreLab({
         <header className="learn-panel__head">
           <span className="learn-step-badge">1</span>
           <div>
-            <h3>Follow one stored record</h3>
+            <h3>How a chunk becomes a stored vector</h3>
             <p>
               A vector record is built in stages. Click a stage to see what it
               means.
@@ -536,10 +823,36 @@ export default function VectorStoreLab({
         <header className="learn-panel__head">
           <span className="learn-step-badge">2</span>
           <div>
-            <h3>Session vectors for this document</h3>
+            <h3>Vector storage at a glance</h3>
             <p>
-              Vectors generated in Stage 3 for the current document. They live
-              in this session only.
+              What was embedded and stored for this caller, and what the counts
+              mean.
+            </p>
+          </div>
+        </header>
+        <StorageConcepts />
+        {store ? (
+          <SessionSummary store={store} />
+        ) : busy ? (
+          <div className="studio__loading" role="status">
+            <span className="spinner" aria-hidden="true" />
+            Loading session vector summary…
+          </div>
+        ) : (
+          <EmptyState title="Session vector summary is unavailable.">
+            Refresh to load the vector store inspection.
+          </EmptyState>
+        )}
+      </section>
+
+      <section className="learn-panel">
+        <header className="learn-panel__head">
+          <span className="learn-step-badge">3</span>
+          <div>
+            <h3>Chunk records: text → vector</h3>
+            <p>
+              Select a chunk to see its original text, metadata, embedding
+              values, and storage status.
             </p>
           </div>
         </header>
@@ -556,13 +869,23 @@ export default function VectorStoreLab({
             session vectors here.
           </EmptyState>
         ) : !sessionDocument || !sessionDocument.vectors.length ? (
-          <EmptyState title="No session vectors for this document yet.">
+          <EmptyState
+            title={
+              store?.session?.persistent
+                ? 'No persisted vectors for this document yet.'
+                : 'No session vectors for this document yet.'
+            }
+          >
             Run Stage 2 chunking and Stage 3 embeddings for{' '}
             {document.filename || document.title || 'this document'} to store
             vectors in this session.
           </EmptyState>
         ) : (
-          <SessionVectors sessionDocument={sessionDocument} busy={busy} />
+          <SessionVectors
+            sessionDocument={sessionDocument}
+            busy={busy}
+            persistent={store?.session?.persistent === true}
+          />
         )}
         {store?.session?.note ? (
           <p className="studio__muted">{store.session.note}</p>
@@ -581,14 +904,18 @@ export default function VectorStoreLab({
 
       <details className="studio__details learn-reference">
         <summary>
-          Shared/system vector index reference (read-only, not part of this
-          workflow)
+          Shared FAISS / pgvector reference (read-only · separate from session
+          vectors)
         </summary>
         <div className="learn-stack">
-          <p className="studio__muted">
-            These records belong to the shared corpus and the system vector
-            backends. This workflow never writes to them.
-          </p>
+          <div className="learn-note learn-note--warn">
+            <strong>Separate storage, separate counts</strong>
+            <p>
+              These records belong to the shared corpus and the system vector
+              backends. Nothing generated in Stage 3 was written here, and
+              these counts are never combined with your session vectors.
+            </p>
+          </div>
           {store ? (
             <>
               <SharedFaissSection faiss={store.faiss} />

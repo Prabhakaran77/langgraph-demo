@@ -601,18 +601,29 @@ describe('VectorStoreLab', () => {
           },
           vectors: [
             {
-              chunk_id: 'session-vector-secret',
+              chunk_id: 'chk_session_1',
               ordinal: 2,
               page: 1,
               section: 'Reset VPN',
+              content:
+                'Open Settings and choose Reset VPN. This clears the saved profile.',
               content_preview: 'Open Settings and choose Reset VPN.',
               content_truncated: false,
+              char_count: 66,
               dimensions: 8,
               vector_preview: [0.5, -0.25, 0.125, 0, 0.75, -0.5, 0.25, 0.1],
+              vector_values: [0.5, -0.25, 0.125, 0, 0.75, -0.5, 0.25, 0.1],
               vector_norm: 1.02,
+              normalized: true,
               provider: 'fake',
+              provider_label: 'Offline hash probe',
               model: 'fake-hash-v1',
+              model_id: 'fake:fake-hash-v1',
               created_at: '2026-01-01T00:00:00Z',
+              provenance: {
+                stage: 'stage3_embedding_lab',
+                source_document_id: 'upload-doc-1',
+              },
             },
           ],
         },
@@ -620,7 +631,7 @@ describe('VectorStoreLab', () => {
     },
   }
 
-  it('shows this session’s vectors for the current document first', () => {
+  it('shows summary cards, count explanations, and interactive session records', () => {
     const html = renderToStaticMarkup(
       createElement(VectorStoreLab, {
         store: storeWithSession,
@@ -632,39 +643,92 @@ describe('VectorStoreLab', () => {
     )
     const visible = visibleText(html)
 
-    expect(visible).toContain('Follow one stored record')
+    expect(visible).toContain('How a chunk becomes a stored vector')
     for (const step of [
       'Document',
       'Text',
-      'Chunk',
-      'Embedding',
+      'Chunks',
+      'Embeddings',
       'Metadata',
-      'Stored record',
+      'Stored vectors',
     ]) {
       expect(visible).toContain(step)
     }
-    expect(visible).toContain('Session vectors for this document')
-    expect(visible).toContain('1 session vector(s)')
-    expect(visible).toContain('fake-hash-v1')
+    expect(visible).toContain('Vector storage at a glance')
+    for (const card of [
+      'Documents processed',
+      'Chunks created',
+      'Embeddings generated',
+      'Vector dimensions',
+      'Stored vector records',
+      'Storage backend',
+    ]) {
+      expect(visible).toContain(card)
+    }
+    expect(visible).toContain('These counts mean different things')
+    expect(visible).toContain('Why do we need vector storage?')
+    expect(visible).toContain('What is metadata?')
+    expect(visible).toContain('Chunk records: text → vector')
+    expect(visible).toContain('1 stored record(s)')
+    expect(visible).toContain('Active chunks')
+    expect(visible).toContain('Stored vectors')
     expect(visible).toContain('Chunk 2')
-    expect(visible).toContain('8-dimensional vector')
-    expect(visible).toContain('Open Settings and choose Reset VPN.')
-    expect(visible).toContain('0.5')
-    expect(visible).toContain('-0.25')
     expect(visible).toContain(
-      'The session store previews the first 8 of 8 dimensions.',
+      'Open Settings and choose Reset VPN. This clears the saved profile.',
+    )
+    expect(visible).toContain('chk_session_1')
+    expect(visible).toContain('Embedding model')
+    expect(visible).toContain('fake-hash-v1')
+    expect(visible).toContain('Dimensions')
+    expect(visible).toContain('Storage status')
+    expect(visible).toContain('Stored in temporary session memory')
+    expect(visible).toContain('Embedding values')
+    expect(visible).toContain('Preview of the first 8 of 8 numbers')
+    expect(html).toContain(
+      'Advanced details: full vector and storage metadata',
+    )
+    expect(html).toContain('Inspect all 8 vector values')
+    expect(visible).toContain(
+      'Temporary session record, not shared storage',
     )
     expect(visible).toContain('Session vectors live in process memory.')
-    expect(visible).not.toContain('session-vector-secret')
-    expect(visible).not.toContain(
-      'Your uploads are keyword-searchable, not vector-indexed',
-    )
 
     // Shared/system records are separated into a read-only disclosure.
-    expect(html).toContain('Shared/system vector index reference')
-    expect(html).toContain('Shared index record')
+    expect(html).toContain('Shared FAISS / pgvector reference')
+    expect(html).toContain('Separate storage, separate counts')
     expect(html).toContain('PostgreSQL vector store (pgvector)')
     expect(html).toContain('Technical record details')
+  })
+
+  it('labels persisted pgvector records as persistent, not process memory', () => {
+    const html = renderToStaticMarkup(
+      createElement(VectorStoreLab, {
+        store: {
+          ...storeWithSession,
+          session: {
+            ...storeWithSession.session!,
+            backend: 'pgvector',
+            persistent: true,
+            process_local: false,
+            note: 'Read from PostgreSQL + pgvector for your access scope.',
+          },
+        },
+        document: { ...UPLOAD, vector_count: 1 },
+        busy: false,
+        error: '',
+        onRefresh: () => undefined,
+      }),
+    )
+    const visible = visibleText(html)
+
+    expect(visible).toContain('PostgreSQL + pgvector')
+    expect(visible).toContain('Stored in PostgreSQL + pgvector')
+    expect(visible).toContain(
+      'Persisted upload record, not the shared corpus index',
+    )
+    expect(visible).toContain('Read from PostgreSQL + pgvector for your access scope.')
+    expect(visible).toContain('Stored chunks')
+    expect(visible).not.toContain('Stored in temporary session memory')
   })
 
   it('is honest when the current document has no session vectors', () => {
@@ -718,7 +782,7 @@ describe('VectorStoreLab', () => {
         onRefresh: () => undefined,
       }),
     )
-    expect(html).toContain('Shared/system vector index reference')
+    expect(html).toContain('Shared FAISS / pgvector reference')
     expect(html).toContain('No shared vector index is attached')
     expect(html).toContain(
       'No configured FAISS vector store is attached to this runtime.',

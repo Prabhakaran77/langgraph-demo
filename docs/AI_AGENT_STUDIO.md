@@ -140,15 +140,15 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 | POST | `/api/studio/rag/embedding/test` | Test one provider/model with a real embedding request |
 | POST | `/api/studio/rag/embedding/tokenize` | Inspect real tokenizer output where the provider exposes it |
 | POST | `/api/studio/rag/embedding/token-representations` | Inspect token-level hidden states where the model exposes them |
-| POST | `/api/studio/rag/embedding/generate` | Embed this document's active chunks, validate vectors, and persist session vectors |
+| POST | `/api/studio/rag/embedding/generate` | Embed this document's active chunks, validate vectors, and persist them in the caller's pgvector upload collection |
 | POST | `/api/studio/rag/embedding/compare-models` | Compare several models on one chunk without mixing vector spaces |
 | POST | `/api/studio/rag/embedding/similarity` | Real pairwise cosine similarity for one model |
 | POST | `/api/studio/rag/embedding/influence` | Removal-perturbation word influence for one model |
 | POST | `/api/studio/rag/embedding/ollama/pull` | Start an Ollama model pull job (optional local provider) |
 | GET | `/api/studio/rag/embedding/ollama/pull/{job_id}` | Poll real Ollama pull progress |
-| GET | `/api/studio/rag/vector-store` | Inspect this caller's session vectors plus read-only shared FAISS/pgvector state with ACL checks |
+| GET | `/api/studio/rag/vector-store` | Inspect the caller's persisted pgvector upload records plus read-only shared FAISS/pgvector state with ACL checks |
 | POST | `/api/studio/rag/retrieval/query` | Real retrieval query + advanced technique execution; `document_id` restricts results to one upload or shared-corpus document |
-| POST | `/api/studio/rag/session/clear` | Clear only this caller's RAG learning session; `DELETE /api/studio/rag/session` is an alias |
+| POST | `/api/studio/rag/session/clear` | Clear only this caller's RAG learning session (including persisted upload vectors); `DELETE /api/studio/rag/session` is an alias |
 | GET | `/api/studio/experiments` | Caller-scoped saved experiments; optional `kind` and `document_id` filters |
 | POST | `/api/studio/experiments` | Save an experiment configuration + measured metrics |
 | GET | `/api/studio/experiments/compare` | Compare two caller-owned experiments and flag stale stages |
@@ -196,8 +196,11 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   documents are read-only reference material and are rejected with 422. Stage 3
   (`embedding/generate` with `document_id`) requires a caller-owned upload with
   active chunks, embeds them with the selected provider and model, validates
-  every vector, and stores per-chunk session vectors with model identity and
-  dimensions. Shared FAISS and pgvector are never modified by the workflow.
+  every vector, and persists per-chunk upload vectors in PostgreSQL + pgvector
+  (`upload_vectors`) with model identity and dimensions when `DATABASE_URL` is
+  configured. The shared corpus FAISS/pgvector index is never modified by this
+  workflow. Without a configured database the UI explicitly labels vectors as
+  temporary process memory.
 - **RAG Studio layout** is a guided six-stage stepper: Upload → Chunking →
   Embeddings → Vector storage → Retrieval → Compare. Only the active stage is
   rendered; every stage shows only its own inputs, controls, and output. Each
@@ -268,24 +271,28 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   explanations are labelled as conceptual illustrations, not observed
   internals.
 - **Vector store inspection** returns a `session` section separate from the shared
-  `faiss`/`pgvector` sections: it is scoped to the caller's access fingerprint and
-  lists the current document's workflow embedding and per-chunk session vectors
-  (`document_count`, `vector_count`, `process_local`, `note`). Shared FAISS
-  metadata/docstore records are still filtered by document authorization; for up
-  to the first five authorized records the stored vector values are reconstructed
-  (12-value previews otherwise), and unauthorized records and vectors are never
-  returned. The learner view shows the educational chain and the current
-  document's session vectors first; shared/system FAISS and pgvector records live
-  in a clearly labelled, collapsed read-only reference disclosure. Index internals,
-  schema names, ACL/tenant metadata, IDs, and policy versions stay in closed
-  `<details>` disclosures.
+  `faiss`/`pgvector` sections: upload vectors are read from the caller's
+  `upload_vectors` pgvector records (scoped by access fingerprint, tenant, and
+  ACL) with document/chunk text, page, section, model, dimensions, owner,
+  session, and timestamps. When PostgreSQL is unavailable the payload explicitly
+  marks any process-memory records as temporary instead of pretending they are
+  persistent. Shared FAISS metadata/docstore records are still filtered by
+  document authorization; for up to the first five authorized records the
+  stored vector values are reconstructed (12-value previews otherwise), and
+  unauthorized records and vectors are never returned. The learner view shows
+  summary cards and the current document's persisted records first;
+  shared/system FAISS and pgvector corpus records live in a clearly labelled,
+  collapsed read-only reference disclosure. Index internals, schema names,
+  ACL/tenant metadata, IDs, and policy versions stay in closed `<details>`
+  disclosures.
 - **Retrieval Playground** searches either the current session document
   (`source=uploads` plus `document_id`) or the shared knowledge base
   (`source=configured`). The response always includes a `scope` object
   (`document_id`, `kind`, `title`, `restricted`) and results are filtered to that
-  scope. Upload-scoped retrieval uses the document's stored session vectors
+  scope. Upload-scoped retrieval uses the document's stored upload vectors
   when they exist: the query is embedded with the exact provider, model, and
-  dimensions recorded with those vectors (`uploads-semantic`), and any model or
+  dimensions recorded with those vectors (`pgvector-upload` for persisted
+  records, `uploads-semantic` for in-memory records), and any model or
   dimension mismatch fails closed instead of mixing vector spaces. Without
   stored real vectors it falls back to BM25 lexical search
   (`uploads-bm25`) with an honest note. The offline hash probe stays lexical.
@@ -309,9 +316,10 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   index/retrieval; retrieval-only changes → retrieval.
 - **Start fresh / clear session** calls `clear_session` for the caller's access
   fingerprint. It removes that caller's uploads, extracted documents, chunks,
-  embeddings, session vectors, owned temp files, retrieval-derived artifacts, and
-  saved experiments. Shared/system corpus documents (including seeded demo
-  documents) and other callers' uploads, vectors, and experiments are preserved.
+  embeddings, persisted upload vectors, owned temp files, retrieval-derived
+  artifacts, and saved experiments. Shared/system corpus documents (including
+  seeded demo documents) and other callers' uploads, vectors, and experiments are
+  preserved.
   The report is fail-closed: `cleared` is true only when every removal succeeded;
   on failure the API returns HTTP 500 with `cleared:false`, sanitized `errors`, and
   `removed`/`preserved` counts, and the UI shows the error instead of a success

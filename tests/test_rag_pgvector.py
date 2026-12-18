@@ -113,7 +113,7 @@ def _document(
 
 
 def test_migration_is_idempotent_and_health_reports_counts(store: PgVectorStore) -> None:
-    assert store.migrate() == ["001_initial"]
+    assert store.migrate() == ["001_initial", "002_upload_vectors"]
     assert store.migrate() == []
 
     status = store.status()
@@ -220,3 +220,103 @@ def test_ingestion_search_and_acl_filtering_round_trip(store: PgVectorStore) -> 
             access=EMPLOYEE_ACCESS,
             dimension=DIMENSION,
         )
+
+
+def test_upload_vector_persistence_update_delete_and_search(
+    store: PgVectorStore,
+) -> None:
+    store.migrate()
+    first = {
+        "chunk_id": "chk_upload_1",
+        "ordinal": 1,
+        "content": "Reset the VPN profile from Settings.",
+        "page": 2,
+        "section": "Reset",
+        "vector": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+        "metadata": {"version": "1.0"},
+    }
+    second = {
+        "chunk_id": "chk_upload_2",
+        "ordinal": 2,
+        "content": "Restart the VPN client after changing networks.",
+        "page": 3,
+        "section": "Troubleshooting",
+        "vector": [0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1],
+        "metadata": {"version": "1.0"},
+    }
+    report = store.upsert_upload_vectors(
+        EMPLOYEE_ACCESS,
+        upload_id="upload-1",
+        document_id="upload-1",
+        document_name="vpn-upload.pdf",
+        session_id="session-1",
+        model=MODEL,
+        provider="fake",
+        provider_label="Offline hash probe",
+        embeddings=[first, second],
+    )
+    assert report["persistent"] is True
+    assert report["stored_total"] == 2
+    assert report["dimensions"] == DIMENSION
+
+    documents = store.list_upload_documents(EMPLOYEE_ACCESS)
+    assert len(documents) == 1
+    assert documents[0]["document_id"] == "upload-1"
+    assert documents[0]["chunk_count"] == 2
+    assert documents[0]["vector_count"] == 2
+    assert documents[0]["embedding"]["backend"] == "pgvector"
+    records = documents[0]["vectors"]
+    assert {record["chunk_id"] for record in records} == {
+        "chk_upload_1",
+        "chk_upload_2",
+    }
+    assert all(len(record["vector_values"]) == DIMENSION for record in records)
+    assert records[0]["content"]
+
+    assert store.list_upload_documents(ADMIN_ACCESS) == []
+    assert store.get_upload_document(ADMIN_ACCESS, "upload-1") is None
+
+    hits = store.search_upload_vectors(
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+        access=EMPLOYEE_ACCESS,
+        k=2,
+        model=MODEL,
+        dimensions=DIMENSION,
+        document_id="upload-1",
+    )
+    assert len(hits) == 2
+    assert hits[0].backend == "pgvector-upload"
+    assert hits[0].chunk_id == "chk_upload_1"
+    assert hits[0].score is not None
+
+    updated = store.upsert_upload_vectors(
+        EMPLOYEE_ACCESS,
+        upload_id="upload-1",
+        document_id="upload-1",
+        document_name="vpn-upload.pdf",
+        session_id="session-1",
+        model=MODEL,
+        provider="fake",
+        provider_label="Offline hash probe",
+        embeddings=[{**first, "content": "Updated reset instructions."}],
+    )
+    assert updated["deleted_obsolete"] == 1
+    assert updated["stored_total"] == 1
+    remaining = store.list_upload_vectors(EMPLOYEE_ACCESS)
+    assert len(remaining) == 1
+    assert remaining[0]["chunk_id"] == "chk_upload_1"
+    assert remaining[0]["content"] == "Updated reset instructions."
+
+    with pytest.raises(StoreError, match="expected 8"):
+        store.upsert_upload_vectors(
+            EMPLOYEE_ACCESS,
+            upload_id="upload-1",
+            document_id="upload-1",
+            document_name="vpn-upload.pdf",
+            model=MODEL,
+            embeddings=[{**first, "vector": [0.1, 0.2]}],
+        )
+
+    assert store.delete_upload_vectors(ADMIN_ACCESS) == 0
+    assert store.delete_upload_vectors(EMPLOYEE_ACCESS, upload_id="upload-1") == 1
+    assert store.list_upload_documents(EMPLOYEE_ACCESS) == []

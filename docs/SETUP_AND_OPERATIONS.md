@@ -183,6 +183,22 @@ python ingest_corpus.py --stats
 pytest -o addopts='' -q tests/test_rag_pgvector.py
 ```
 
+RAG Studio persists upload embeddings in the same PostgreSQL instance under
+`upload_vectors` (migration `002_upload_vectors.sql`). Configure:
+
+```bash
+POSTGRES_PASSWORD=<local-password>
+DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus
+```
+
+`docker compose up -d postgres` starts the database; pending migrations are
+applied automatically on first RAG Studio vector access. Stored upload vectors
+survive restarts and back upload-scoped similarity search. The vector dimension
+is fixed by `EMBEDDING_DIM` (default 1536); incompatible dimensions are rejected
+rather than mixed. If PostgreSQL is configured but unreachable, storage fails
+with an error; if `DATABASE_URL` is unset, the UI labels vectors as temporary
+process memory.
+
 The fake provider is for plumbing/ACL tests only. Live Gemini ingestion and
 E-04/E-05/E-06 remain blocked until keys are rotated; use `--allow-live`
 deliberately only then.
