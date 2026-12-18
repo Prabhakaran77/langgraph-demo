@@ -2,7 +2,9 @@ import { useState } from 'react'
 
 import type { ConversationSummary } from '../hooks/useChat'
 import { classNames, relativeTime } from '../lib/format'
+import type { Theme } from '../lib/theme'
 import Icon from './Icon'
+import ThemeToggle from './ThemeToggle'
 
 interface SidebarProps {
   open: boolean
@@ -19,6 +21,10 @@ interface SidebarProps {
   onOpenPlatform: () => void
   studioActive: boolean
   onOpenStudio: () => void
+  theme: Theme
+  onChangeTheme: (theme: Theme) => void
+  collapsed: boolean
+  onToggleCollapsed: () => void
 }
 
 export default function Sidebar({
@@ -36,12 +42,26 @@ export default function Sidebar({
   onOpenPlatform,
   studioActive,
   onOpenStudio,
+  theme,
+  onChangeTheme,
+  collapsed,
+  onToggleCollapsed,
 }: SidebarProps) {
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
 
+  function handleToggleCollapsed(): void {
+    setConfirmingId(null)
+    onToggleCollapsed()
+  }
+
   return (
     <aside
-      className={classNames('sidebar', open && 'sidebar--open')}
+      id="nexus-main-sidebar"
+      className={classNames(
+        'sidebar',
+        collapsed && 'sidebar--collapsed',
+        open && 'sidebar--open',
+      )}
       aria-label="Conversation history"
     >
       <div className="sidebar__brand-row">
@@ -54,14 +74,32 @@ export default function Sidebar({
             <span className="brand__tag">AI learning playground</span>
           </span>
         </div>
-        <button
-          type="button"
-          className="icon-button sidebar__close"
-          onClick={onClose}
-          aria-label="Close sidebar"
-        >
-          <Icon name="close" size={18} />
-        </button>
+        <div className="sidebar__brand-actions">
+          <button
+            type="button"
+            className="icon-button sidebar__collapse"
+            onClick={handleToggleCollapsed}
+            aria-label={
+              collapsed ? 'Expand main sidebar' : 'Collapse main sidebar'
+            }
+            aria-expanded={!collapsed}
+            aria-controls="nexus-main-sidebar"
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            <Icon
+              name={collapsed ? 'chevron-right' : 'chevron-left'}
+              size={16}
+            />
+          </button>
+          <button
+            type="button"
+            className="icon-button sidebar__close"
+            onClick={onClose}
+            aria-label="Close sidebar"
+          >
+            <Icon name="close" size={18} />
+          </button>
+        </div>
       </div>
 
       <button
@@ -69,9 +107,11 @@ export default function Sidebar({
         className="new-chat"
         onClick={onNew}
         disabled={busy}
+        aria-label="New conversation"
+        title="New conversation (⌘K)"
       >
         <Icon name="plus" size={16} />
-        New conversation
+        <span className="new-chat__label">New conversation</span>
         <span className="new-chat__shortcut" aria-hidden="true">
           ⌘K
         </span>
@@ -86,7 +126,7 @@ export default function Sidebar({
           <ul>
             {conversations.map((conversation) => {
               const active = conversation.id === activeId
-              const confirming = confirmingId === conversation.id
+              const confirming = !collapsed && confirmingId === conversation.id
               if (confirming) {
                 return (
                   <li
@@ -135,6 +175,7 @@ export default function Sidebar({
                     }}
                     disabled={busy}
                     aria-current={active ? 'page' : undefined}
+                    aria-label={conversation.title}
                     title={conversation.title}
                   >
                     <Icon
@@ -166,7 +207,10 @@ export default function Sidebar({
             })}
           </ul>
         ) : (
-          <div className="sidebar__empty">
+          <div
+            className="sidebar__empty"
+            title="No conversations yet"
+          >
             <Icon name="chat" size={18} />
             <p>Your conversations will appear here.</p>
             <span>History stays in this browser and the local demo server.</span>
@@ -183,6 +227,8 @@ export default function Sidebar({
           )}
           onClick={onOpenStudio}
           aria-current={studioActive ? 'page' : undefined}
+          aria-label="NEXUS Studio"
+          title="NEXUS Studio — experiment with AI concepts"
         >
           <span className="sidebar__platform-icon" aria-hidden="true">
             <Icon name="spark" size={15} />
@@ -200,6 +246,8 @@ export default function Sidebar({
           type="button"
           className="sidebar__platform"
           onClick={onOpenPlatform}
+          aria-label="Platform console"
+          title="Platform console — models, approvals, audit, evaluation"
         >
           <span className="sidebar__platform-icon" aria-hidden="true">
             <Icon name="shield" size={15} />
@@ -221,6 +269,7 @@ export default function Sidebar({
           )}
           role="switch"
           aria-checked={demoMode}
+          aria-label="Self-correction demo"
           onClick={onToggleDemo}
           disabled={!demoAvailable || busy}
           title={
@@ -246,6 +295,12 @@ export default function Sidebar({
             <span className="switch__thumb" />
           </span>
         </button>
+
+        <ThemeToggle
+          theme={theme}
+          onChange={onChangeTheme}
+          variant="sidebar"
+        />
 
         <div className="sidebar__links">
           <span className="sidebar__privacy">

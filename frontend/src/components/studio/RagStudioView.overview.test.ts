@@ -4,11 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type {
   StudioDocumentDetail,
-  StudioExperimentList,
   StudioRagOverview,
+  StudioUploadDocument,
   StudioVectorStore,
 } from '../../api/studio'
 import RagStudioView from './RagStudioView'
+import { fallbackRagStage, resolveRagStages } from './ragStages'
+import type { RagStageInputs } from './ragStages'
 
 const resourceState = vi.hoisted(() => ({
   queue: [] as Array<{
@@ -71,6 +73,60 @@ function visibleText(html: string): string {
     .trim()
 }
 
+function uploadDocument(
+  overrides: Partial<StudioUploadDocument> = {},
+): StudioUploadDocument {
+  return {
+    id: 'doc-upload-1',
+    document_id: 'doc-upload-1',
+    filename: 'vpn-notes.md',
+    title: 'VPN Notes',
+    source_type: 'markdown',
+    version: 'v1',
+    tenant_id: 'tenant-upload-secret',
+    acl_tags: ['acl-upload-secret'],
+    tags: ['tag-upload-secret'],
+    synthetic: true,
+    language: 'en',
+    checksum: 'checksum-upload-secret',
+    size_bytes: 512,
+    uploaded_at: '2026-01-01T00:00:00Z',
+    block_count: 2,
+    extracted_chars: 120,
+    extracted_token_estimate: 30,
+    chunk_count: 0,
+    token_estimate: 0,
+    page_count: 1,
+    section_count: 1,
+    sections: ['VPN'],
+    chunking: {
+      status: 'not_run',
+      active_strategy: null,
+      chunk_count: 0,
+      updated_at: null,
+    },
+    vector_count: 0,
+    lifecycle: [],
+    embedding: {
+      status: 'not_run',
+      provider: null,
+      model: null,
+      dimensions: null,
+      reason: '',
+    },
+    indexing: {
+      status: 'not_indexed',
+      backend: 'none',
+      vector_store: 'none',
+      indexed_at: '',
+      reason: '',
+    },
+    durations: { parse_ms: 2, total_ms: 5 },
+    process_local: true,
+    ...overrides,
+  }
+}
+
 const VECTOR_STORE: StudioVectorStore = {
   available: true,
   read_only: true,
@@ -88,28 +144,131 @@ const VECTOR_STORE: StudioVectorStore = {
   },
   uploads: {
     available: true,
-    count: 1,
-    chunk_count: 2,
-    token_estimate: 60,
+    count: 0,
+    chunk_count: 0,
+    token_estimate: 0,
     process_local: true,
-    documents: [
-      {
-        document_id: 'doc-upload-1',
-        filename: 'my-vpn-notes.md',
-        source_type: 'markdown',
-        chunk_count: 2,
-        uploaded_at: '2026-01-01T00:00:00Z',
-      },
-    ],
+    documents: [],
+  },
+  session: {
+    available: true,
+    scope: 'access_fingerprint',
+    documents: [],
+    document_count: 0,
+    vector_count: 0,
+    process_local: true,
+    note: 'Session vectors are process-local.',
   },
   policy_version: 'rag-policy-secret-v7',
+}
+
+function overview(uploads: StudioUploadDocument[] = []): StudioRagOverview {
+  return {
+    available: true,
+    corpus: {
+      available: true,
+      reason: '',
+      manifest_version: 'corpus-manifest-secret',
+      document_count: 1,
+      policy_version: 'rag-policy-secret-v7',
+      note: 'corpus note secret',
+      documents: [
+        {
+          id: 'corpus-doc-secret',
+          document_id: 'corpus-doc-secret',
+          title: 'Corpus VPN Knowledge Base Secret',
+          source: 'corpus-secret-source',
+          source_type: 'markdown',
+          version: 'v1',
+          owner: 'owner-secret',
+          tenant_id: 'tenant-corpus-secret',
+          acl_tags: ['acl-corpus-secret'],
+          tags: ['corpus-tag-secret'],
+          synthetic: false,
+          language: 'en',
+          checksum: 'checksum-corpus-secret',
+          size_bytes: 1000,
+        },
+      ],
+    },
+    uploads: {
+      available: true,
+      count: uploads.length,
+      documents: uploads,
+      process_local: true,
+      note: 'upload note secret',
+    },
+    settings: {
+      secret_setting_key: 'secret_setting_value',
+      chunker: 'recursive',
+    },
+    retrieval: {
+      configured: false,
+      backend: 'faiss-secret-backend',
+      reason: 'configured retriever unavailable secret',
+    },
+    embeddings: {
+      offline: {
+        available: true,
+        model: 'fake-hash-v1',
+        dimensions: [128, 384],
+        note: 'Deterministic hashed vectors for plumbing checks, not meaning.',
+      },
+      live: {
+        available: false,
+        provider: 'gemini',
+        model: 'gemini-embedding-001',
+        reason: 'Live provider calls are disabled on this server.',
+      },
+      ollama: {
+        available: false,
+        configured: false,
+        model: 'nomic-embed-text',
+        reason: 'Set OLLAMA_EMBEDDING_MODEL to enable local embeddings.',
+      },
+    },
+    chunking: {
+      available: true,
+      fail_closed: ['semantic'],
+      strategies: [
+        {
+          strategy: 'fixed',
+          available: true,
+          reason: '',
+          default_chunk_size: 1200,
+          default_chunk_overlap: 0,
+          unit: 'characters',
+          supports_overlap: true,
+        },
+        {
+          strategy: 'recursive',
+          available: true,
+          reason: '',
+          default_chunk_size: 1600,
+          default_chunk_overlap: 200,
+          unit: 'characters',
+          supports_overlap: true,
+        },
+        {
+          strategy: 'semantic',
+          available: false,
+          reason: 'semantic chunking is not implemented',
+          default_chunk_size: null,
+          default_chunk_overlap: null,
+          unit: 'characters',
+          supports_overlap: false,
+        },
+      ],
+    },
+    vector_store: VECTOR_STORE,
+  }
 }
 
 const DOCUMENT_DETAIL: StudioDocumentDetail = {
   available: true,
   document: { document_id: 'doc-upload-1' },
   original: {
-    filename: 'my-vpn-notes.md',
+    filename: 'vpn-notes.md',
     source_type: 'markdown',
     size_bytes: 512,
     version: 'v3-secret',
@@ -120,7 +279,7 @@ const DOCUMENT_DETAIL: StudioDocumentDetail = {
   },
   extracted: {
     source_type: 'markdown',
-    block_count: 1,
+    block_count: 2,
     total_chars: 120,
     token_estimate: 30,
   },
@@ -140,18 +299,26 @@ const DOCUMENT_DETAIL: StudioDocumentDetail = {
   },
   blocks: [
     {
-      index: 0,
+      index: 1,
       page: 1,
       section: 'VPN',
-      char_count: 120,
-      token_estimate: 30,
+      char_count: 60,
+      token_estimate: 15,
       text: 'Connect through the corporate gateway.',
       text_truncated: false,
     },
+    {
+      index: 2,
+      page: 1,
+      section: 'VPN',
+      char_count: 60,
+      token_estimate: 15,
+      text: 'Then open the VPN client and sign in.',
+      text_truncated: false,
+    },
   ],
-  block_count: 1,
+  block_count: 2,
   blocks_truncated: false,
-  text_limit: 1200,
   chunks: [
     {
       chunk_id: 'chunk-upload-secret-1',
@@ -160,7 +327,7 @@ const DOCUMENT_DETAIL: StudioDocumentDetail = {
       section: 'VPN',
       char_count: 120,
       token_estimate: 30,
-      content: 'Connect through the corporate gateway using the VPN client.',
+      content: 'Stale chunk content that Stage 1 must not show.',
       content_truncated: false,
       metadata: { char_start: 0, overlap_with_previous: 0 },
     },
@@ -172,7 +339,7 @@ const DOCUMENT_DETAIL: StudioDocumentDetail = {
       stage: 'received',
       status: 'completed',
       started_at: '2026-01-01T00:00:00Z',
-      ended_at: '2026-01-01T00:00:00Z',
+      ended_at: null,
       duration_ms: 1,
       detail: '',
       warnings: [],
@@ -188,64 +355,22 @@ const DOCUMENT_DETAIL: StudioDocumentDetail = {
       warnings: [],
       error: null,
     },
-    {
-      stage: 'chunked',
-      status: 'completed',
-      started_at: null,
-      ended_at: null,
-      duration_ms: 2,
-      detail: '',
-      warnings: [],
-      error: null,
-    },
-    {
-      stage: 'stored',
-      status: 'completed',
-      started_at: null,
-      ended_at: null,
-      duration_ms: 1,
-      detail: '',
-      warnings: [],
-      error: null,
-    },
-    {
-      stage: 'embedded',
-      status: 'skipped',
-      started_at: null,
-      ended_at: null,
-      duration_ms: null,
-      detail: '',
-      warnings: [],
-      error: null,
-      reason: 'Uploads are not embedded during upload.',
-    },
-    {
-      stage: 'indexed',
-      status: 'skipped',
-      started_at: null,
-      ended_at: null,
-      duration_ms: null,
-      detail: '',
-      warnings: [],
-      error: null,
-      reason: 'Uploads are stored as text only.',
-    },
   ],
   embedding: {
     status: 'not_run',
     provider: null,
     model: null,
     dimensions: null,
-    reason: 'Uploads are searched with BM25 keyword matching only.',
+    reason: 'Uploads are not embedded during upload.',
   },
   indexing: {
     status: 'not_indexed',
-    backend: 'uploads-bm25',
+    backend: 'none',
     vector_store: 'none',
-    indexed_at: '2026-01-01T00:00:00Z',
-    reason: 'Uploaded chunks stay lexical in this session.',
+    indexed_at: '',
+    reason: 'Uploads are stored as text only.',
   },
-  durations: { parse_ms: 2, chunk_ms: 2, total_ms: 9 },
+  durations: { parse_ms: 2, chunk_ms: 0, total_ms: 4 },
   pdf_pages: [],
   pdf_pages_truncated: false,
   pdf_error: '',
@@ -253,178 +378,19 @@ const DOCUMENT_DETAIL: StudioDocumentDetail = {
   note: 'Process-local note secret.',
 }
 
-const EXPERIMENTS: StudioExperimentList = {
-  available: true,
-  experiments: [],
-  count: 0,
-  scope: 'own-experiments-secret',
-  durable: true,
-  backend: 'sqlite-secret',
-  note: 'experiments note secret',
-}
-
-const OVERVIEW: StudioRagOverview = {
-  available: true,
-  corpus: {
-    available: true,
-    reason: '',
-    manifest_version: 'corpus-manifest-secret',
-    document_count: 1,
-    policy_version: 'rag-policy-secret-v7',
-    note: 'corpus note secret',
-    documents: [
-      {
-        id: 'corpus-doc-secret',
-        document_id: 'corpus-doc-secret',
-        title: 'Corpus VPN Knowledge Base Secret',
-        source: 'corpus-secret-source',
-        source_type: 'markdown',
-        version: 'v1',
-        owner: 'owner-secret',
-        tenant_id: 'tenant-corpus-secret',
-        acl_tags: ['acl-corpus-secret'],
-        tags: ['corpus-tag-secret'],
-        synthetic: false,
-        language: 'en',
-        checksum: 'checksum-corpus-secret',
-        size_bytes: 1000,
-      },
-    ],
-  },
-  uploads: {
-    available: true,
-    count: 1,
-    process_local: true,
-    note: 'upload note secret',
-    documents: [
-      {
-        id: 'doc-upload-1',
-        document_id: 'doc-upload-1',
-        filename: 'my-vpn-notes.md',
-        title: 'My VPN Notes',
-        source_type: 'markdown',
-        version: 'v3-secret',
-        tenant_id: 'tenant-upload-secret',
-        acl_tags: ['acl-upload-secret'],
-        tags: ['tag-upload-secret'],
-        synthetic: false,
-        language: 'en',
-        checksum: 'checksum-upload-secret',
-        size_bytes: 512,
-        uploaded_at: '2026-01-01T00:00:00Z',
-        block_count: 1,
-        chunk_count: 1,
-        token_estimate: 30,
-        page_count: 1,
-        section_count: 1,
-        sections: ['VPN'],
-        lifecycle: DOCUMENT_DETAIL.lifecycle,
-        embedding: DOCUMENT_DETAIL.embedding!,
-        indexing: DOCUMENT_DETAIL.indexing!,
-        durations: DOCUMENT_DETAIL.durations!,
-        process_local: true,
-      },
-    ],
-  },
-  settings: {
-    secret_setting_key: 'secret_setting_value',
-    chunker: 'recursive',
-  },
-  retrieval: {
-    configured: false,
-    backend: 'faiss-secret-backend',
-    reason: 'configured retriever unavailable secret',
-  },
-  embeddings: {
-    offline: {
-      available: true,
-      model: 'fake-hash-v1',
-      dimensions: [128, 384],
-      note: 'Deterministic hashed vectors for plumbing checks, not meaning.',
-    },
-    live: {
-      available: false,
-      provider: 'gemini',
-      model: 'gemini-embedding-001',
-      reason: 'Live provider calls are disabled on this server.',
-    },
-    ollama: {
-      available: false,
-      configured: false,
-      model: 'nomic-embed-text',
-      reason: 'Set OLLAMA_EMBEDDING_MODEL on the server to enable local semantic embeddings.',
-    },
-  },
-  chunking: {
-    available: true,
-    fail_closed: ['semantic'],
-    strategies: [
-      {
-        strategy: 'fixed',
-        available: true,
-        reason: '',
-        default_chunk_size: 1200,
-        default_chunk_overlap: 0,
-        unit: 'characters',
-        supports_overlap: true,
-      },
-      {
-        strategy: 'recursive',
-        available: true,
-        reason: '',
-        default_chunk_size: 1600,
-        default_chunk_overlap: 200,
-        unit: 'characters',
-        supports_overlap: true,
-      },
-      {
-        strategy: 'sentence',
-        available: true,
-        reason: '',
-        default_chunk_size: 1200,
-        default_chunk_overlap: 0,
-        unit: 'characters',
-        supports_overlap: false,
-      },
-      {
-        strategy: 'heading',
-        available: true,
-        reason: '',
-        default_chunk_size: 1200,
-        default_chunk_overlap: 100,
-        unit: 'characters',
-        supports_overlap: true,
-      },
-      {
-        strategy: 'semantic',
-        available: false,
-        reason: 'semantic chunking is not implemented',
-        default_chunk_size: null,
-        default_chunk_overlap: null,
-        unit: 'characters',
-        supports_overlap: false,
-      },
-    ],
-  },
-  vector_store: VECTOR_STORE,
-}
-
 beforeEach(() => {
   resourceState.queue.length = 0
 })
 
-describe('RagStudioView overview and learning stages', () => {
-  it('shows only session uploads, hides RAG settings, and mounts all six staged panels', () => {
-    // Render order: RAG overview, vector store, document inspector detail,
-    // experiments list.
-    queueData(OVERVIEW, VECTOR_STORE, DOCUMENT_DETAIL, EXPERIMENTS)
+describe('RagStudioView workflow', () => {
+  it('renders the six-stage navigator and only the Stage 1 upload panel', () => {
+    queueData(overview(), VECTOR_STORE)
     const html = renderToStaticMarkup(createElement(RagStudioView))
     const visible = visibleText(html)
 
     expect(visible).toContain('RAG Studio')
     expect(visible).toContain('Learn by experimenting')
-    expect(visible).not.toContain('Loading RAG configuration')
-
+    expect(visible).toContain('Start fresh')
     for (const label of [
       'Upload',
       'Chunking',
@@ -435,45 +401,92 @@ describe('RagStudioView overview and learning stages', () => {
     ]) {
       expect(visible).toContain(label)
     }
-    expect(visible).toContain('Your documents this session')
-    expect(visible).toContain('Only files you upload here appear.')
-    expect(visible).toContain('my-vpn-notes.md')
-    expect(visible).toContain(
-      'Uploads are parsed, chunked, and searchable with BM25 keyword matching.',
-    )
+
+    expect(visible).toContain('Upload a document')
+    expect(visible).toContain('Choose files')
+    expect(visible).toContain('Choose a folder')
+    expect(visible).toContain('No document uploaded yet.')
+    expect(visible).toContain('Current')
+    expect(visible).toContain('Waiting')
+
+    // Strict stage separation: only the active stage is rendered.
+    expect(html.match(/class="studio__stage-panel"/g) ?? []).toHaveLength(1)
+    expect(visible).not.toContain('Select chunking strategy')
+    expect(visible).not.toContain('Choose vector size and query')
+    expect(visible).not.toContain('Ask a question')
+    expect(visible).not.toContain('Compare experiments')
+    expect(visible).not.toContain('Your documents this session')
 
     // Corpus inventory and RAG settings are absent from the learner UI.
     expect(html).not.toContain('Corpus VPN Knowledge Base Secret')
-    expect(html).not.toContain('corpus-doc-secret')
     expect(html).not.toContain('secret_setting_key')
     expect(html).not.toContain('secret_setting_value')
-    expect(visible).not.toContain('RAG settings')
-    expect(visible).not.toContain('RAG configuration')
+  })
 
-    // Raw upload metadata stays behind technical disclosures.
-    expect(visible).not.toContain('doc-upload-1')
-    expect(visible).not.toContain('tenant-upload-secret')
-    expect(visible).not.toContain('acl-upload-secret')
-    expect(visible).not.toContain('checksum-upload-secret')
-    expect(visible).not.toContain('2026-01-01T00:00:00Z')
-    expect(visible).not.toContain('uploads-bm25')
-    expect(visible).not.toContain('rag-policy-secret-v7')
-    expect(visible).not.toContain('Process-local note secret.')
-    expect(visible).not.toContain('experiments note secret')
-    expect(visible).not.toContain('sqlite-secret')
-    expect(visible).not.toContain('corpus-manifest-secret')
-    expect(visible).not.toContain('owner-secret')
+  it('shows extraction-only Stage 1 content and hides stored chunks', () => {
+    queueData(overview([uploadDocument()]), VECTOR_STORE, DOCUMENT_DETAIL)
+    const html = renderToStaticMarkup(createElement(RagStudioView))
+    const visible = visibleText(html)
 
-    // All six panels are mounted; only the Upload stage is visible.
-    const panels = html.match(/<div class="studio__stage-panel"[^>]*>/g) ?? []
-    expect(panels).toHaveLength(6)
-    expect(panels[0]).not.toContain('hidden')
-    expect(panels.filter((tag) => /\bhidden\b/.test(tag))).toHaveLength(5)
+    expect(visible).toContain('Selected document: vpn-notes.md')
+    expect(visible).toContain('Extracted text preview')
+    expect(visible).toContain('Extraction only')
+    expect(visible).toContain('Connect through the corporate gateway.')
+    expect(visible).toContain('Then open the VPN client and sign in.')
+    expect(visible).toContain('120 characters extracted')
 
-    // Technical disclosures exist for inspectable metadata.
-    expect(html).toContain('Technical upload details')
-    expect(html).toContain('Technical document details')
-    expect(html).toContain('doc-upload-1')
+    // Chunking, embeddings, vectors, and lifecycle details stay out of Stage 1.
+    expect(visible).not.toContain('Stale chunk content that Stage 1 must not show.')
+    expect(visible).not.toContain('Saved during upload')
+    expect(visible).not.toContain('Ingestion steps')
+    expect(visible).not.toContain('Received file')
+    expect(visible).not.toContain('Keyword search only')
+    expect(visible).not.toContain('Not embedded')
+    expect(html).not.toContain('Technical document details')
+    expect(html).not.toContain('chunk-upload-secret-1')
+  })
+
+  it('marks later stages available once chunks exist and waits for vectors', () => {
+    const chunked = uploadDocument({
+      chunk_count: 2,
+      token_estimate: 60,
+      chunking: {
+        status: 'completed',
+        active_strategy: 'recursive',
+        chunk_count: 2,
+        updated_at: '2026-01-01T00:01:00Z',
+      },
+    })
+    queueData(overview([chunked]), VECTOR_STORE, DOCUMENT_DETAIL)
+    const html = renderToStaticMarkup(createElement(RagStudioView))
+    const visible = visibleText(html)
+
+    expect(visible).toContain('Completed')
+    expect(visible).toContain('Available')
+    expect(visible).toContain('Generate embeddings in Stage 3 first.')
+  })
+
+  it('falls back to an earlier stage when the requested stage is blocked', () => {
+    queueData(overview(), VECTOR_STORE)
+    const html = renderToStaticMarkup(
+      createElement(RagStudioView, { initialStage: 'chunking' }),
+    )
+    const visible = visibleText(html)
+
+    expect(visible).toContain('Upload a document')
+    expect(visible).not.toContain('Select chunking strategy')
+  })
+
+  it('renders a requested stage directly when its inputs exist', () => {
+    queueData(overview([uploadDocument()]), VECTOR_STORE)
+    const html = renderToStaticMarkup(
+      createElement(RagStudioView, { initialStage: 'chunking' }),
+    )
+    const visible = visibleText(html)
+
+    expect(visible).toContain('Select chunking strategy')
+    expect(visible).toContain('Run chunking')
+    expect(visible).not.toContain('Choose files')
   })
 
   it('shows the staged loading shell when configuration is still loading', () => {
@@ -481,5 +494,115 @@ describe('RagStudioView overview and learning stages', () => {
     expect(html).toContain('RAG Studio')
     expect(html).toContain('Loading RAG configuration')
     expect(html).not.toContain('studio__stage-panel')
+  })
+})
+
+function stageInputs(overrides: Partial<RagStageInputs> = {}): RagStageInputs {
+  return {
+    activeStage: 'upload',
+    hasDocument: false,
+    hasChunks: false,
+    hasVectors: false,
+    hasRetrieval: false,
+    experimentCount: 0,
+    chunkingDirty: false,
+    embeddingDirty: false,
+    ...overrides,
+  }
+}
+
+describe('resolveRagStages', () => {
+  it('blocks every downstream stage until a document is uploaded', () => {
+    const stages = resolveRagStages(stageInputs())
+    const byId = Object.fromEntries(stages.map((stage) => [stage.id, stage]))
+
+    expect(byId.upload.status).toBe('current')
+    for (const id of ['chunking', 'embedding', 'vector', 'retrieval', 'experiments']) {
+      expect(byId[id].blocked).toBe(true)
+      expect(byId[id].status).toBe('waiting')
+      expect(byId[id].prerequisite).toContain('Upload a document')
+    }
+  })
+
+  it('marks chunking complete and unblocks retrieval once chunks exist', () => {
+    const stages = resolveRagStages(
+      stageInputs({ hasDocument: true, hasChunks: true }),
+    )
+    const byId = Object.fromEntries(stages.map((stage) => [stage.id, stage]))
+
+    expect(byId.upload.complete).toBe(true)
+    expect(byId.chunking.status).toBe('completed')
+    expect(byId.embedding.status).toBe('available')
+    expect(byId.retrieval.status).toBe('available')
+    expect(byId.vector.blocked).toBe(true)
+    expect(byId.vector.prerequisite).toContain('Generate embeddings')
+    expect(byId.experiments.status).toBe('available')
+  })
+
+  it('completes vector storage and retrieval when their results exist', () => {
+    const stages = resolveRagStages(
+      stageInputs({
+        activeStage: 'vector',
+        hasDocument: true,
+        hasChunks: true,
+        hasVectors: true,
+        hasRetrieval: true,
+        experimentCount: 2,
+      }),
+    )
+    const byId = Object.fromEntries(stages.map((stage) => [stage.id, stage]))
+
+    expect(byId.vector.status).toBe('current')
+    expect(byId.vector.complete).toBe(true)
+    expect(byId.embedding.status).toBe('completed')
+    expect(byId.retrieval.status).toBe('completed')
+    expect(byId.experiments.status).toBe('completed')
+  })
+
+  it('blocks embeddings, vectors, and retrieval after chunk settings change', () => {
+    const stages = resolveRagStages(
+      stageInputs({
+        activeStage: 'chunking',
+        hasDocument: true,
+        hasChunks: true,
+        hasVectors: true,
+        chunkingDirty: true,
+      }),
+    )
+    const byId = Object.fromEntries(stages.map((stage) => [stage.id, stage]))
+
+    expect(byId.chunking.status).toBe('current')
+    expect(byId.chunking.complete).toBe(false)
+    expect(byId.embedding.blocked).toBe(true)
+    expect(byId.embedding.prerequisite).toContain('Re-run Stage 2 chunking')
+    expect(byId.vector.blocked).toBe(true)
+    expect(byId.retrieval.blocked).toBe(true)
+  })
+
+  it('blocks only vector storage after the embedding size changes', () => {
+    const stages = resolveRagStages(
+      stageInputs({
+        hasDocument: true,
+        hasChunks: true,
+        hasVectors: true,
+        embeddingDirty: true,
+      }),
+    )
+    const byId = Object.fromEntries(stages.map((stage) => [stage.id, stage]))
+
+    expect(byId.embedding.status).toBe('available')
+    expect(byId.vector.blocked).toBe(true)
+    expect(byId.vector.prerequisite).toContain('Re-run Stage 3 embeddings')
+    expect(byId.retrieval.blocked).toBe(false)
+  })
+
+  it('falls back to the nearest earlier open stage', () => {
+    const stages = resolveRagStages(stageInputs({ activeStage: 'retrieval' }))
+    expect(fallbackRagStage(stages, 'retrieval')).toBe('upload')
+
+    const open = resolveRagStages(
+      stageInputs({ activeStage: 'retrieval', hasDocument: true, hasChunks: true }),
+    )
+    expect(fallbackRagStage(open, 'retrieval')).toBe('embedding')
   })
 })

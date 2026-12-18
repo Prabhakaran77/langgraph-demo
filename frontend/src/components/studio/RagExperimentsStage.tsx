@@ -1,11 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   compareStudioExperiments,
   deleteStudioExperiment,
   listStudioExperiments,
 } from '../../api/studio'
-import type { StudioExperimentCompare } from '../../api/studio'
+import type {
+  StudioExperimentCompare,
+  StudioExperimentList,
+} from '../../api/studio'
 import { classNames } from '../../lib/format'
 import { formatNumber, humanizeKey } from '../../lib/studio'
 import { useStudioResource } from './useStudioResource'
@@ -31,6 +34,22 @@ const STAGE_LABELS: Record<string, string> = {
   vector_store: 'Vector store',
   index: 'Vector index',
   retrieval: 'Retrieval',
+}
+
+const EMPTY_EXPERIMENTS: StudioExperimentList = {
+  available: true,
+  experiments: [],
+  count: 0,
+  scope: 'access_fingerprint',
+  durable: true,
+  backend: 'sqlite',
+  note: 'No document selected.',
+}
+
+interface RagExperimentsStageProps {
+  documentId: string
+  documentTitle: string
+  onExperimentCountChange?: (count: number) => void
 }
 
 function kindLabel(kind: string): string {
@@ -95,31 +114,75 @@ function MetricList({
   )
 }
 
-export default function RagExperimentsStage() {
-  const experiments = useStudioResource(() => listStudioExperiments())
+export default function RagExperimentsStage({
+  documentId,
+  documentTitle,
+  onExperimentCountChange,
+}: RagExperimentsStageProps) {
+  const experiments = useStudioResource(() =>
+    documentId
+      ? listStudioExperiments(undefined, documentId)
+      : Promise.resolve(EMPTY_EXPERIMENTS),
+  )
   const [selected, setSelected] = useState<string[]>([])
   const [comparison, setComparison] = useState<StudioExperimentCompare | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const onCountRef = useRef(onExperimentCountChange)
+
+  useEffect(() => {
+    onCountRef.current = onExperimentCountChange
+  }, [onExperimentCountChange])
 
   const items = experiments.data?.experiments ?? []
+  const count = experiments.data?.count ?? items.length
+  const itemIds = new Set(items.map((item) => item.id))
+  const visibleSelected = selected.filter((id) => itemIds.has(id))
+  const visibleComparison =
+    comparison &&
+    itemIds.has(comparison.left.id) &&
+    itemIds.has(comparison.right.id)
+      ? comparison
+      : null
+
+  useEffect(() => {
+    onCountRef.current?.(documentId ? count : 0)
+  }, [count, documentId])
+
+  if (!documentId) {
+    return (
+      <StudioCard
+        title="Compare experiments"
+        subtitle="Saved runs for the current document appear here."
+        wide
+      >
+        <EmptyState title="No document selected.">
+          Upload a document in Stage 1 to see and compare its saved
+          experiments. Experiments from other documents stay hidden.
+        </EmptyState>
+      </StudioCard>
+    )
+  }
 
   function toggle(id: string): void {
     setComparison(null)
     setSelected((current) => {
-      if (current.includes(id)) return current.filter((value) => value !== id)
-      if (current.length >= 2) return [current[1], id]
-      return [...current, id]
+      const pruned = current.filter((value) => itemIds.has(value))
+      if (pruned.includes(id)) return pruned.filter((value) => value !== id)
+      if (pruned.length >= 2) return [pruned[1], id]
+      return [...pruned, id]
     })
   }
 
   async function handleCompare(): Promise<void> {
-    if (selected.length !== 2) return
+    if (visibleSelected.length !== 2) return
     setBusy(true)
     setError('')
     setComparison(null)
     try {
-      setComparison(await compareStudioExperiments(selected[0], selected[1]))
+      setComparison(
+        await compareStudioExperiments(visibleSelected[0], visibleSelected[1]),
+      )
     } catch (caught) {
       setError(
         caught instanceof Error ? caught.message : 'Unable to compare experiments.',
@@ -149,7 +212,7 @@ export default function RagExperimentsStage() {
   return (
     <StudioCard
       title="Compare experiments"
-      subtitle="Pick two saved runs to see what changed and which later results may be stale. Only your saved runs appear here."
+      subtitle={`Saved runs for ${documentTitle || 'the current document'} only. Pick two to see what changed and which later results may be stale.`}
       wide
       actions={
         <button
@@ -170,10 +233,19 @@ export default function RagExperimentsStage() {
       ) : null}
       {experiments.data ? (
         <>
+          <div className="learn-note learn-note--info">
+            <strong>Filtered to this document</strong>
+            <p>
+              Only experiments saved for{' '}
+              {documentTitle || 'the current document'} are listed. Runs from
+              other documents and earlier sessions stay hidden.
+            </p>
+          </div>
           {!items.length ? (
-            <EmptyState title="No saved experiments yet.">
-              Run chunking, embeddings, or retrieval above and use “Save this
-              experiment” to keep the configuration and measured results.
+            <EmptyState title="No saved experiments for this document yet.">
+              Run chunking, embeddings, or retrieval for this document and use
+              “Save this experiment” to keep the configuration and measured
+              results.
             </EmptyState>
           ) : (
             <>
@@ -183,7 +255,7 @@ export default function RagExperimentsStage() {
               </p>
               <div className="studio__experiment-list">
                 {items.map((item) => {
-                  const active = selected.includes(item.id)
+                  const active = visibleSelected.includes(item.id)
                   const status = statusLabel(item.status)
                   return (
                     <article
@@ -244,19 +316,19 @@ export default function RagExperimentsStage() {
                 <button
                   type="button"
                   className="studio__button"
-                  disabled={busy || selected.length !== 2}
+                  disabled={busy || visibleSelected.length !== 2}
                   onClick={() => void handleCompare()}
                 >
                   {busy
                     ? 'Comparing…'
-                    : `Compare selected (${selected.length}/2)`}
+                    : `Compare selected (${visibleSelected.length}/2)`}
                 </button>
               </div>
             </>
           )}
           {error ? <InlineError message={error} /> : null}
-          {comparison ? (
-            <ComparisonPanel comparison={comparison} />
+          {visibleComparison ? (
+            <ComparisonPanel comparison={visibleComparison} />
           ) : null}
         </>
       ) : null}

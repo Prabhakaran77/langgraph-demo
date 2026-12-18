@@ -9,6 +9,26 @@
       content="NEXUS is an enterprise AI support workspace for VPN and IT requests, with verified answers and tool activity."
     />
     <meta name="theme-color" content="#070b12" />
+    <script>
+      ;(function () {
+        var theme = 'dark'
+        try {
+          var stored = window.localStorage.getItem('nexus.theme')
+          if (stored === 'light' || stored === 'dark') theme = stored
+        } catch (error) {
+          theme = 'dark'
+        }
+        document.documentElement.setAttribute('data-theme', theme)
+        document.documentElement.style.colorScheme = theme
+        var meta = document.querySelector('meta[name="theme-color"]')
+        if (meta) {
+          meta.setAttribute(
+            'content',
+            theme === 'light' ? '#f2f5fa' : '#070b12',
+          )
+        }
+      })()
+    </script>
     <title>NEXUS · Enterprise support</title>
   </head>
   <body>

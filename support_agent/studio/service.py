@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import FastAPI, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..db import PROJECT_ROOT
@@ -70,6 +71,7 @@ class RetrievalQueryRequest(BaseModel):
     k: int = Field(default=4, ge=1, le=20)
     source: str = "configured"
     technique: str = "basic"
+    document_id: Optional[str] = None
 
 
 class SecurityInspectRequest(BaseModel):
@@ -141,6 +143,42 @@ class StudioService:
                 settings=settings,
                 manifest_path=manifest_path,
             )
+
+    # -- RAG session clearing ---------------------------------------------
+    def clear_rag_session(self, access: RetrievalAccess) -> Dict[str, Any]:
+        """Clear only this caller's RAG learning session artifacts."""
+
+        rag_report = self.rag.clear_session(access)
+        removed = dict(rag_report.get("removed") or {})
+        errors = list(rag_report.get("errors") or [])
+        experiments_removed = 0
+        try:
+            experiments_removed = self.experiments.delete_all_for_access(
+                access.fingerprint()
+            )
+        except Exception:  # noqa: BLE001 - fail closed; never leak details
+            errors.append("Saved experiments could not be cleared.")
+        removed["experiments"] = int(experiments_removed or 0)
+        cleared = bool(rag_report.get("cleared")) and not errors
+        return {
+            "cleared": cleared,
+            "scope": "access_fingerprint",
+            "removed": removed,
+            "preserved": dict(rag_report.get("preserved") or {}),
+            "errors": errors,
+            "note": (
+                "Cleared this caller's RAG learning session only: uploads, "
+                "extracted content, chunks, embeddings, session vectors, and "
+                "saved experiments. Shared corpus documents and other callers' "
+                "data are preserved."
+                if cleared
+                else (
+                    "The session was not fully cleared; review the errors and "
+                    "try again. Shared corpus documents and other callers' "
+                    "data are never removed."
+                )
+            ),
+        }
 
     # -- chat tracing ------------------------------------------------------
     def begin_chat_trace(
@@ -312,6 +350,23 @@ def register_studio_routes(
             [item.model_dump() for item in payload.documents],
         )
 
+    @app.post("/api/studio/rag/session/clear")
+    @app.delete("/api/studio/rag/session")
+    def studio_rag_clear_session(http_request: Request) -> Any:
+        access = context(http_request)
+        payload = service.clear_rag_session(access)
+        if not payload.get("cleared"):
+            content = dict(payload)
+            content.setdefault(
+                "detail",
+                (
+                    "The learning session could not be fully cleared. Some "
+                    "session data may remain; refresh and try again."
+                ),
+            )
+            return JSONResponse(status_code=500, content=content)
+        return payload
+
     @app.post("/api/studio/rag/chunking/run")
     def studio_rag_chunking(
         payload: ChunkingRunRequest, http_request: Request
@@ -372,6 +427,7 @@ def register_studio_routes(
             k=payload.k,
             source=payload.source,
             technique=payload.technique,
+            document_id=payload.document_id,
         )
 
     # -- Workflow / Tools / LLM -------------------------------------------
@@ -519,10 +575,14 @@ def register_studio_routes(
         http_request: Request,
         limit: int = Query(default=50, ge=1, le=200),
         kind: Optional[str] = None,
+        document_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         access = context(http_request)
         items = service.experiments.list_for_access(
-            access.fingerprint(), limit=limit, kind=kind
+            access.fingerprint(),
+            limit=limit,
+            kind=kind,
+            document_id=document_id,
         )
         return {
             "available": True,

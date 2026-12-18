@@ -20,10 +20,9 @@ import SaveExperimentForm from './SaveExperimentForm'
 import { scoreExplanation } from './retrievalExplanation'
 
 interface RetrievalLabProps {
-  uploads: StudioUploadDocument[]
+  document?: StudioUploadDocument
   configuredAvailable: boolean
-  documentId?: string
-  documentTitle?: string
+  onResultChange?: (hasResult: boolean) => void
 }
 
 const TECHNIQUES = [
@@ -352,6 +351,20 @@ export function RetrievalResults({
         ) : null}
       </div>
 
+      {result.scope?.restricted ? (
+        <div className="learn-note learn-note--info">
+          <strong>Search scope</strong>
+          <p>
+            Results are restricted to{' '}
+            {result.scope.title || result.scope.document_id || 'one document'} (
+            {result.scope.kind === 'upload'
+              ? 'your uploaded document'
+              : 'shared corpus document'}
+            ).
+          </p>
+        </div>
+      ) : null}
+
       <QueryEmbeddingNote result={result} />
 
       <div className="learn-note learn-note--info">
@@ -433,14 +446,17 @@ export function RetrievalResults({
         <summary>Save this retrieval experiment</summary>
         <SaveExperimentForm
           kind="retrieval"
-          documentId={documentId}
-          documentTitle={documentTitle || 'Retrieval experiment'}
+          documentId={result.scope?.document_id || documentId}
+          documentTitle={
+            result.scope?.title || documentTitle || 'Retrieval experiment'
+          }
           defaultName={`Retrieval · ${result.technique}`}
           config={{
             retrieval: {
               k: result.k ?? Math.max(1, Math.min(20, Number(k) || 4)),
               source: result.source,
               technique: result.technique,
+              scope: result.scope?.kind ?? '',
             },
           }}
           metrics={{
@@ -465,6 +481,7 @@ export function RetrievalResults({
             primary_error_category: result.primary_error_category || '',
             top_score: result.top_score ?? null,
             policy_version: result.policy_version,
+            scope: result.scope ?? null,
             corpus: result.corpus ?? null,
             authorization: result.authorization ?? null,
             score_summary: result.score_summary ?? null,
@@ -488,30 +505,56 @@ export function RetrievalResults({
 }
 
 export default function RetrievalLab({
-  uploads,
+  document,
   configuredAvailable,
-  documentId = '',
-  documentTitle = '',
+  onResultChange,
 }: RetrievalLabProps) {
-  const hasUploads = uploads.length > 0
+  const documentId = document?.document_id || ''
+  const documentTitle = document?.filename || document?.title || ''
+  const hasChunks = Boolean(document && (document.chunk_count ?? 0) > 0)
   const [query, setQuery] = useState('How do I install the VPN client?')
   const [k, setK] = useState('4')
-  const [source, setSource] = useState<'configured' | 'uploads' | 'both'>(
-    hasUploads ? 'uploads' : 'configured',
-  )
+  const [scope, setScope] = useState<'document' | 'corpus'>('document')
   const [technique, setTechnique] = useState('basic')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<StudioRetrievalResponse | null>(null)
   const [selectedHit, setSelectedHit] = useState(0)
-  const previousHasUploads = useRef(hasUploads)
+  const requestRef = useRef(0)
+  const onResultChangeRef = useRef(onResultChange)
 
   useEffect(() => {
-    if (!previousHasUploads.current && hasUploads) {
-      setSource('uploads')
-    }
-    previousHasUploads.current = hasUploads
-  }, [hasUploads])
+    onResultChangeRef.current = onResultChange
+  }, [onResultChange])
+
+  function invalidate(): void {
+    requestRef.current += 1
+    setResult(null)
+    setError('')
+    setSelectedHit(0)
+    onResultChangeRef.current?.(false)
+  }
+
+  function changeScope(value: 'document' | 'corpus'): void {
+    if (value === scope) return
+    invalidate()
+    setScope(value)
+  }
+
+  function changeQuery(value: string): void {
+    invalidate()
+    setQuery(value)
+  }
+
+  function changeK(value: string): void {
+    invalidate()
+    setK(value)
+  }
+
+  function changeTechnique(value: string): void {
+    invalidate()
+    setTechnique(value)
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
@@ -521,26 +564,76 @@ export default function RetrievalLab({
       setError('Type a question to search for.')
       return
     }
+    if (scope === 'document' && !documentId) {
+      setError('Upload a document in Stage 1 first.')
+      return
+    }
+    if (scope === 'document' && !hasChunks) {
+      setError('Run Stage 2 chunking for this document first.')
+      return
+    }
     const topK = Math.max(1, Math.min(20, Number(k) || 4))
+    const requestId = requestRef.current + 1
+    requestRef.current = requestId
     setBusy(true)
     setResult(null)
     setSelectedHit(0)
+    onResultChangeRef.current?.(false)
     try {
-      const response = await queryStudioRetrieval({
-        query: cleaned,
-        k: topK,
-        source,
-        technique,
-      })
+      const response = await queryStudioRetrieval(
+        scope === 'document'
+          ? {
+              query: cleaned,
+              k: topK,
+              source: 'uploads',
+              technique,
+              document_id: documentId,
+            }
+          : {
+              query: cleaned,
+              k: topK,
+              source: 'configured',
+              technique,
+            },
+      )
+      if (requestRef.current !== requestId) return
       setResult(response)
       setSelectedHit(0)
+      onResultChangeRef.current?.(Boolean(response.available))
     } catch (caught) {
+      if (requestRef.current !== requestId) return
       setError(
         caught instanceof Error ? caught.message : 'Retrieval query failed.',
       )
     } finally {
-      setBusy(false)
+      if (requestRef.current === requestId) setBusy(false)
     }
+  }
+
+  if (!document) {
+    return (
+      <div className="learn-lab">
+        <section className="learn-panel">
+          <EmptyState title="No document selected.">
+            Upload a document in Stage 1 to search it here. Retrieval is scoped
+            to the current session document or the shared knowledge base.
+          </EmptyState>
+        </section>
+      </div>
+    )
+  }
+
+  if (!hasChunks) {
+    return (
+      <div className="learn-lab">
+        <section className="learn-panel">
+          <EmptyState title="This document has no active chunks yet.">
+            Go back to Stage 2 and run chunking for{' '}
+            {documentTitle || 'this document'} before searching it.
+          </EmptyState>
+        </section>
+      </div>
+    )
   }
 
   return (
@@ -551,8 +644,8 @@ export default function RetrievalLab({
           <div>
             <h3>Ask a question</h3>
             <p>
-              Search your uploaded documents, the shared knowledge base, or
-              both. Only searches that really run are reported.
+              Search the current document or the shared knowledge base. Only
+              searches that really run are reported.
             </p>
           </div>
         </header>
@@ -563,7 +656,7 @@ export default function RetrievalLab({
               type="text"
               value={query}
               maxLength={2000}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => changeQuery(event.target.value)}
               placeholder="What do you want to find?"
             />
           </label>
@@ -571,22 +664,18 @@ export default function RetrievalLab({
             <label className="studio__field">
               <span>Search in</span>
               <select
-                value={source}
+                value={scope}
                 onChange={(event) =>
-                  setSource(
-                    event.target.value as 'configured' | 'uploads' | 'both',
-                  )
+                  changeScope(event.target.value as 'document' | 'corpus')
                 }
               >
-                <option value="uploads">
-                  My uploaded documents (keyword search)
-                  {!hasUploads ? ' — none yet' : ''}
+                <option value="document">
+                  This document only — {documentTitle || 'current upload'}
                 </option>
-                <option value="configured">
-                  Shared knowledge base
+                <option value="corpus">
+                  Shared knowledge base (demo corpus)
                   {!configuredAvailable ? ' — unavailable here' : ''}
                 </option>
-                <option value="both">Both sources</option>
               </select>
             </label>
             <label className="studio__field studio__field--narrow">
@@ -596,18 +685,16 @@ export default function RetrievalLab({
                 min={1}
                 max={20}
                 value={k}
-                onChange={(event) => setK(event.target.value)}
+                onChange={(event) => changeK(event.target.value)}
               />
             </label>
           </div>
           <p className="studio__muted">
-            {source === 'uploads'
-              ? 'Uploads are searched with keyword matching (BM25). They are not embedded or vector-indexed.'
-              : source === 'configured'
-                ? configuredAvailable
-                  ? 'Searches the shared knowledge base with the configured retriever.'
-                  : 'No configured retriever is attached on this runtime, so the result will explain that it is unavailable.'
-                : 'Searches both sources. Uploaded documents still use keyword matching only.'}
+            {scope === 'document'
+              ? 'Searches only the active chunks of this document with keyword matching (BM25). It is not embedded or vector-indexed here.'
+              : configuredAvailable
+                ? 'Searches the shared knowledge base with the configured retriever. Shared corpus documents are read-only reference material.'
+                : 'No configured retriever is attached on this runtime, so the result will explain that it is unavailable.'}
           </p>
           <details className="studio__details learn-advanced">
             <summary>Advanced options: retrieval technique</summary>
@@ -615,7 +702,7 @@ export default function RetrievalLab({
               <span>Technique</span>
               <select
                 value={technique}
-                onChange={(event) => setTechnique(event.target.value)}
+                onChange={(event) => changeTechnique(event.target.value)}
               >
                 {TECHNIQUES.map((item) => (
                   <option value={item.value} key={item.value}>
@@ -625,16 +712,20 @@ export default function RetrievalLab({
               </select>
             </label>
             <p className="studio__muted">{techniqueDescription(technique)}</p>
-            {source === 'uploads' &&
+            {scope === 'document' &&
             (technique === 'hybrid' || technique === 'advanced') ? (
               <p className="learn-note learn-note--warn">
-                Over uploaded documents there are no vectors, so hybrid fusion
-                combines two keyword-ranked lists only.
+                Over this document there are no vectors involved, so hybrid
+                fusion combines two keyword-ranked lists only.
               </p>
             ) : null}
           </details>
           <div className="learn-run-summary">
-            <span>{friendlySource(source)}</span>
+            <span>
+              {scope === 'document'
+                ? `Scoped to ${documentTitle || 'this document'}`
+                : 'Shared knowledge base'}
+            </span>
             <span>Top {Math.max(1, Math.min(20, Number(k) || 4))}</span>
             <span>
               {TECHNIQUES.find((item) => item.value === technique)?.label ||
@@ -642,7 +733,11 @@ export default function RetrievalLab({
             </span>
           </div>
           <div className="studio__form-actions">
-            <button type="submit" className="studio__button" disabled={busy}>
+            <button
+              type="submit"
+              className="studio__button"
+              disabled={busy || (scope === 'document' && !hasChunks)}
+            >
               {busy ? 'Searching…' : 'Search'}
             </button>
           </div>
@@ -664,7 +759,7 @@ export default function RetrievalLab({
         {!result ? (
           <EmptyState title="No search yet.">
             Ask a question above and choose “Search” to see real matches from
-            the selected source.
+            the selected scope.
           </EmptyState>
         ) : !result.available ? (
           <UnavailableNotice
@@ -685,3 +780,4 @@ export default function RetrievalLab({
     </div>
   )
 }
+

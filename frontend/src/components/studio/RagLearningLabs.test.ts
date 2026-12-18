@@ -303,73 +303,71 @@ describe('EmbeddingLab', () => {
     dimensions: [128, 384, 1536],
     note: 'Deterministic hashed vectors for plumbing checks, not meaning.',
   }
+  const live: StudioRagOverview['embeddings']['live'] = {
+    available: false,
+    provider: 'gemini',
+    model: 'gemini-embedding-001',
+    reason: 'Live provider calls are disabled on this server.',
+  }
+  const ollama: StudioRagOverview['embeddings']['ollama'] = {
+    available: false,
+    configured: false,
+    model: 'nomic-embed-text',
+    reason: 'Set OLLAMA_EMBEDDING_MODEL on the server to enable local semantic embeddings.',
+  }
 
-  it('shows model availability cards and honest offline-probe messaging', () => {
+  it('asks for a document when none is selected', () => {
     const html = renderToStaticMarkup(
-      createElement(EmbeddingLab, {
-        offline,
-        live: {
-          available: false,
-          provider: 'gemini',
-          model: 'gemini-embedding-001',
-          reason: 'Live provider calls are disabled on this server.',
-        },
-        ollama: {
-          available: false,
-          configured: false,
-          model: 'nomic-embed-text',
-          reason: 'Set OLLAMA_EMBEDDING_MODEL on the server to enable local semantic embeddings.',
-        },
-        uploads: [],
-      }),
+      createElement(EmbeddingLab, { offline, live, ollama }),
     )
     const visible = visibleText(html)
 
-    expect(visible).toContain('Choose models')
-    expect(visible).toContain('Offline hash probe')
-    expect(visible).toContain('Always ready')
-    expect(visible).toContain('Deterministic hashed vectors for plumbing checks, not meaning.')
-    expect(visible).toContain('Google Gemini')
-    expect(visible).toContain('Unavailable')
-    expect(visible).toContain('Live provider calls are disabled on this server.')
-    expect(visible).toContain('Local Ollama')
-    expect(visible).toContain('Not configured')
-    expect(visible).toContain('Set OLLAMA_EMBEDDING_MODEL on the server to enable local semantic embeddings.')
-    expect(visible).toContain('Offline hash probes are limited to hashing')
-    expect(visible).toContain('Gemini and local Ollama return real semantic vectors when available.')
-    expect(visible).toContain('128 dimensions')
-    expect(visible).toContain('384 dimensions')
-    expect(visible).toContain('Select text or chunks')
-    expect(visible).toContain('Type samples')
-    expect(visible).toContain('Use my document chunks')
-    expect(html).toContain('What do you want to compare the samples with?')
-    expect(visible).toContain('Generate & compare embeddings')
-    expect(visible).toContain('Inspect vectors & similarity')
-    expect(visible).toContain('No embeddings generated yet.')
+    expect(visible).toContain('No document selected.')
+    expect(visible).toContain(
+      'Embeddings always describe the current session document.',
+    )
+    expect(visible).not.toContain('Generate & compare embeddings')
   })
 
-  it('shows ready status for reachable semantic providers', () => {
+  it('requires Stage 2 chunks before embeddings can run', () => {
     const html = renderToStaticMarkup(
       createElement(EmbeddingLab, {
         offline,
-        live: {
-          available: true,
-          provider: 'gemini',
-          model: 'gemini-embedding-001',
-          reason: '',
-        },
-        ollama: {
-          available: true,
-          configured: true,
-          model: 'nomic-embed-text',
-          reason: '',
-        },
-        uploads: [],
+        live,
+        ollama,
+        document: { ...UPLOAD, chunk_count: 0 },
       }),
     )
     const visible = visibleText(html)
-    expect(visible).toContain('Live calls are enabled for gemini-embedding-001. Included automatically when you generate.')
-    expect(visible).toContain('nomic-embed-text is running on this machine. Included automatically when you generate.')
+
+    expect(visible).toContain('This document has no active chunks yet.')
+    expect(visible).toContain('Go back to Stage 2 and run chunking')
+    expect(visible).not.toContain('Generate & compare embeddings')
+  })
+
+  it('embeds only the current document chunks and shows vector controls', () => {
+    const html = renderToStaticMarkup(
+      createElement(EmbeddingLab, {
+        offline,
+        live,
+        ollama,
+        document: { ...UPLOAD, chunk_count: 2 },
+        documentTitle: 'VPN Guide',
+      }),
+    )
+    const visible = visibleText(html)
+
+    expect(visible).toContain('Embed vpn-guide.md')
+    expect(visible).toContain('These are the active chunks saved in Stage 2.')
+    expect(visible).toContain('Choose vector size and query')
+    expect(visible).toContain('Offline hash probe · fake-hash-v1')
+    expect(visible).toContain('Google Gemini · Unavailable')
+    expect(visible).toContain('Local Ollama · Not configured')
+    expect(visible).toContain('128 dimensions')
+    expect(visible).toContain('Generate & compare embeddings')
+    expect(visible).toContain('No embeddings generated yet.')
+    // The chunk list loads in an effect, which does not run during SSR.
+    expect(visible).toContain('Loading active chunks…')
   })
 })
 
@@ -568,11 +566,54 @@ const VECTOR_STORE: StudioVectorStore = {
 }
 
 describe('VectorStoreLab', () => {
-  it('shows the storage chain, upload warning, and authorized stored record', () => {
+  const storeWithSession: StudioVectorStore = {
+    ...VECTOR_STORE,
+    session: {
+      available: true,
+      scope: 'access_fingerprint',
+      document_count: 1,
+      vector_count: 1,
+      process_local: true,
+      note: 'Session vectors live in process memory.',
+      documents: [
+        {
+          document_id: 'upload-doc-1',
+          filename: 'vpn-guide.md',
+          title: 'VPN Guide',
+          chunk_count: 2,
+          vector_count: 1,
+          embedding: { status: 'completed', provider: 'fake' },
+          workflow_embedding: {
+            provider: 'fake',
+            model: 'fake-hash-v1',
+            dimensions: 8,
+          },
+          vectors: [
+            {
+              chunk_id: 'session-vector-secret',
+              ordinal: 2,
+              page: 1,
+              section: 'Reset VPN',
+              content_preview: 'Open Settings and choose Reset VPN.',
+              content_truncated: false,
+              dimensions: 8,
+              vector_preview: [0.5, -0.25, 0.125, 0, 0.75, -0.5, 0.25, 0.1],
+              vector_norm: 1.02,
+              provider: 'fake',
+              model: 'fake-hash-v1',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+        },
+      ],
+    },
+  }
+
+  it('shows this session’s vectors for the current document first', () => {
     const html = renderToStaticMarkup(
       createElement(VectorStoreLab, {
-        store: VECTOR_STORE,
-        uploads: [UPLOAD],
+        store: storeWithSession,
+        document: { ...UPLOAD, vector_count: 1 },
         busy: false,
         error: '',
         onRefresh: () => undefined,
@@ -581,44 +622,74 @@ describe('VectorStoreLab', () => {
     const visible = visibleText(html)
 
     expect(visible).toContain('Follow one stored record')
-    for (const step of ['Document', 'Text', 'Chunk', 'Embedding', 'Metadata', 'Stored record']) {
+    for (const step of [
+      'Document',
+      'Text',
+      'Chunk',
+      'Embedding',
+      'Metadata',
+      'Stored record',
+    ]) {
       expect(visible).toContain(step)
     }
-    expect(visible).toContain('The vector and its metadata are stored together in an index.')
-    expect(visible).toContain('Your uploads are keyword-searchable, not vector-indexed')
-    expect(visible).toContain('No embedding model is called during upload')
-    expect(visible).toContain('not written to FAISS or pgvector')
-    expect(visible).toContain('Keyword-searchable in this session: vpn-guide.md')
-    expect(visible).toContain('Shared vector index records')
-    expect(visible).toContain('Only records your account is allowed to see are listed.')
-    expect(visible).toContain('VPN Guide')
-    expect(visible).toContain('Reset VPN')
-    expect(visible).toContain('8 dims')
-    expect(visible).toContain('Selected stored record')
+    expect(visible).toContain('Session vectors for this document')
+    expect(visible).toContain('1 session vector(s)')
+    expect(visible).toContain('fake-hash-v1')
+    expect(visible).toContain('Chunk 2')
     expect(visible).toContain('8-dimensional vector')
-    expect(visible).toContain('Open Settings and choose Reset VPN to clear the saved profile.')
-    expect(visible).toContain('Visible to you because this record passed the permission check.')
+    expect(visible).toContain('Open Settings and choose Reset VPN.')
     expect(visible).toContain('0.5')
     expect(visible).toContain('-0.25')
-    expect(visible).toContain('PostgreSQL vector store (pgvector)')
-    expect(visible).toContain('Not available')
-    expect(visible).toContain('PostgreSQL is not configured on this runtime.')
+    expect(visible).toContain(
+      'The session store previews the first 8 of 8 dimensions.',
+    )
+    expect(visible).toContain('Session vectors live in process memory.')
+    expect(visible).not.toContain('session-vector-secret')
+    expect(visible).not.toContain(
+      'Your uploads are keyword-searchable, not vector-indexed',
+    )
 
-    // Raw IDs, tenant, ACL, schema, policy, and timestamps stay behind details.
-    expect(visible).not.toContain('faiss-chunk-secret')
-    expect(visible).not.toContain('faiss-doc-secret')
-    expect(visible).not.toContain('tenant-secret')
-    expect(visible).not.toContain('acl-secret')
-    expect(visible).not.toContain('secret_schema')
-    expect(visible).not.toContain('policy-secret-v7')
-    expect(visible).not.toContain('embed-model-secret')
-    expect(visible).not.toContain('2026-01-01T00:00:00Z')
-    expect(html).toContain('Technical index details')
+    // Shared/system records are separated into a read-only disclosure.
+    expect(html).toContain('Shared/system vector index reference')
+    expect(html).toContain('Shared index record')
+    expect(html).toContain('PostgreSQL vector store (pgvector)')
     expect(html).toContain('Technical record details')
-    expect(html).toContain('Technical pgvector details')
   })
 
-  it('is honest when no shared vector index is attached', () => {
+  it('is honest when the current document has no session vectors', () => {
+    const html = renderToStaticMarkup(
+      createElement(VectorStoreLab, {
+        store: {
+          ...storeWithSession,
+          session: {
+            ...storeWithSession.session!,
+            documents: [],
+            vector_count: 0,
+            document_count: 0,
+          },
+        },
+        document: { ...UPLOAD, vector_count: 0 },
+        busy: false,
+        error: '',
+        onRefresh: () => undefined,
+      }),
+    )
+    const visible = visibleText(html)
+    expect(visible).toContain('No session vectors for this document yet.')
+    expect(visible).toContain('Run Stage 2 chunking and Stage 3 embeddings')
+
+    const empty = renderToStaticMarkup(
+      createElement(VectorStoreLab, {
+        store: VECTOR_STORE,
+        busy: false,
+        error: '',
+        onRefresh: () => undefined,
+      }),
+    )
+    expect(visibleText(empty)).toContain('No document selected.')
+  })
+
+  it('keeps shared index unavailability inside the reference disclosure', () => {
     const html = renderToStaticMarkup(
       createElement(VectorStoreLab, {
         store: {
@@ -626,20 +697,21 @@ describe('VectorStoreLab', () => {
           faiss: {
             available: false,
             backend: 'faiss',
-            reason: 'No configured FAISS vector store is attached to this runtime.',
+            reason:
+              'No configured FAISS vector store is attached to this runtime.',
           },
         },
-        uploads: [],
+        document: { ...UPLOAD, vector_count: 0 },
         busy: false,
         error: '',
         onRefresh: () => undefined,
       }),
     )
-    const visible = visibleText(html)
-    expect(visible).toContain('No shared vector index is attached')
-    expect(visible).toContain('No configured FAISS vector store is attached to this runtime.')
-    expect(visible).not.toContain('Shared vector index records')
-    expect(visible).toContain('You have not uploaded a document yet.')
+    expect(html).toContain('Shared/system vector index reference')
+    expect(html).toContain('No shared vector index is attached')
+    expect(html).toContain(
+      'No configured FAISS vector store is attached to this runtime.',
+    )
   })
 })
 
@@ -721,10 +793,10 @@ function renderResults(
 }
 
 describe('RetrievalLab', () => {
-  it('renders the friendly search form with advanced technique in details', () => {
+  it('scopes searches to the current document or the shared corpus', () => {
     const html = renderToStaticMarkup(
       createElement(RetrievalLab, {
-        uploads: [UPLOAD],
+        document: { ...UPLOAD, chunk_count: 2 },
         configuredAvailable: false,
       }),
     )
@@ -733,17 +805,30 @@ describe('RetrievalLab', () => {
     expect(visible).toContain('Your question')
     expect(html).toContain('What do you want to find?')
     expect(visible).toContain('Search in')
-    expect(visible).toContain('My uploaded documents (keyword search)')
-    expect(visible).toContain('Shared knowledge base — unavailable here')
-    expect(visible).toContain('Uploads are searched with keyword matching (BM25). They are not embedded or vector-indexed.')
+    expect(visible).toContain('This document only — vpn-guide.md')
+    expect(visible).toContain('Shared knowledge base (demo corpus)')
+    expect(visible).toContain('unavailable here')
+    expect(visible).toContain(
+      'Searches only the active chunks of this document',
+    )
     expect(visible).toContain('Top results')
     expect(visible).toContain('Search')
     expect(visible).toContain('Inspect matches & scores')
     expect(visible).toContain('No search yet.')
+    expect(visible).not.toContain('Both sources')
     // Technique choices are progressive disclosure under <details>.
     expect(visible).not.toContain('Query rewrite')
     expect(html).toContain('Advanced options: retrieval technique')
     expect(html).toContain('Query rewrite')
+  })
+
+  it('asks for an uploaded document first', () => {
+    const html = renderToStaticMarkup(
+      createElement(RetrievalLab, { configuredAvailable: true }),
+    )
+    const visible = visibleText(html)
+    expect(visible).toContain('No document selected.')
+    expect(visible).not.toContain('Ask a question')
   })
 
   it('renders BM25 retrieval results with honest scores and query-embedding explanation', () => {
@@ -1170,81 +1255,39 @@ const DOCUMENT_DETAIL: StudioDocumentDetail = {
 }
 
 describe('RagDocumentInspector', () => {
-  it('renders the document detail with lifecycle, stored chunks, and technical disclosure', () => {
+  it('renders an extraction-only preview without chunks or lifecycle data', () => {
     const html = renderToStaticMarkup(
       createElement(DocumentDetail, { detail: DOCUMENT_DETAIL }),
     )
     const visible = visibleText(html)
 
-    expect(visible).toContain('Uploaded document')
+    expect(visible).toContain('Extracted text')
     expect(visible).toContain('vpn-guide.md')
-    expect(visible).toContain('Markdown · 2.0 KB')
-    expect(visible).toContain('Keyword search only')
-    expect(visible).toContain('Not embedded')
-    expect(visible).toContain('Structured blocks')
-    expect(visible).toContain('Pages')
-    expect(visible).toContain('Sections')
-    expect(visible).toContain('Extracted characters')
-    expect(visible).toContain('Token estimate')
-
-    expect(visible).toContain('What happened during upload')
-    expect(visible).toContain('Ingestion steps')
-    expect(visible).toContain('Received file')
-    expect(visible).toContain('Parsed & normalized')
-    expect(visible).toContain('Split into chunks')
-    expect(visible).toContain('Saved for this session')
-    expect(visible).toContain('Generated embeddings')
-    expect(visible).toContain('Added to an index')
-    expect(visible).toContain('Not run')
-    expect(visible).toContain('Uploads are not embedded during upload.')
-    expect(visible).toContain('Uploads are stored as text only.')
-    expect(visible).toContain('Searchable by keywords, not embedded')
-    expect(visible).toContain('No embedding was generated during upload.')
-
-    expect(visible).toContain('Saved during upload')
-    expect(visible).toContain('2 stored chunk(s)')
-    expect(visible).toContain('Chunk 1')
-    expect(visible).toContain('Chunk 2')
-    expect(visible).toContain('↺ 20 overlap')
-    expect(visible).toContain('Chunk 1 · Stored on upload')
-    expect(visible).toContain('Reset VPN')
+    expect(visible).toContain('Markdown · 1 page(s) · 200 characters extracted')
+    expect(visible).toContain('Extraction only')
+    expect(visible).toContain('Install the client from the portal.')
+    expect(visible).toContain('Open Settings and choose Reset VPN.')
+    expect(visible).toContain('Install')
     expect(visible).toContain('Page 1')
-    expect(visible).toContain('120 characters')
-    expect(visible).toContain(
-      'Created during upload by the default recursive splitter (tries paragraph, line, sentence, then word boundaries), repeating the last 20 characters of the previous chunk as overlap. It starts at character 100.',
-    )
-    expect(visible).toContain('Then sign in again with your corporate account.')
-    expect(visible).toContain('Overlap with the previous chunk')
-    expect(visible).toContain('The first 20 characters are repeated from the end of the previous chunk:')
-    expect(visible).toContain('vpn-guide.md')
-    expect(visible).toContain('Extracted text blocks (2)')
 
-    expect(visible).not.toContain('doc-secret-1')
-    expect(visible).not.toContain('chunk-secret-1')
-    expect(visible).not.toContain('tenant-secret')
-    expect(visible).not.toContain('acl-secret')
-    expect(visible).not.toContain('checksum-secret')
-    expect(visible).not.toContain('v3-secret')
-    expect(visible).not.toContain('chunk-meta-secret')
-    expect(visible).not.toContain('uploads-bm25')
-    expect(visible).not.toContain('2026-01-01T00:00:00Z')
-    expect(visible).not.toContain('Process-local test note.')
-
-    expect(html).toContain('How parsing normalized this document')
-    expect(html).toContain('Document structure and sections')
-    expect(html).toContain('PDF page diagnostics (1 page)')
-    expect(html).toContain('Technical metadata for this chunk')
-    expect(html).toContain('Technical document details')
-    expect(html).toContain('doc-secret-1')
+    expect(visible).not.toContain('Saved during upload')
+    expect(visible).not.toContain('2 stored chunk(s)')
+    expect(visible).not.toContain('Ingestion steps')
+    expect(visible).not.toContain('Received file')
+    expect(visible).not.toContain('Keyword search only')
+    expect(visible).not.toContain('Not embedded')
+    expect(visible).not.toContain('To reset the VPN client')
+    expect(html).not.toContain('Technical document details')
+    expect(html).not.toContain('chunk-secret-1')
+    expect(html).not.toContain('chunk-meta-secret')
   })
 
   it('renders the loading shell before the document arrives', () => {
     const html = renderToStaticMarkup(
       createElement(RagDocumentInspector, { documentId: 'doc-secret-1' }),
     )
-    expect(html).toContain('Document inspector')
-    expect(html).toContain('Load full text')
-    expect(html).toContain('Loading and parsing the document…')
+    expect(html).toContain('Extracted text preview')
+    expect(html).toContain('Loading extracted text…')
   })
 })
 

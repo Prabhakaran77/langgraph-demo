@@ -10,11 +10,24 @@ import PlatformConsole from './components/PlatformConsole'
 import Sidebar from './components/Sidebar'
 import StudioShell from './components/studio/StudioShell'
 import { useChat } from './hooks/useChat'
+import { usePersistentFlag } from './hooks/usePersistentFlag'
+import { useTheme } from './hooks/useTheme'
 import { classNames, titleFromMessage } from './lib/format'
+import {
+  MAIN_SIDEBAR_COLLAPSED_KEY,
+  STUDIO_NAV_COLLAPSED_KEY,
+} from './lib/layout'
 import type { StudioModuleId } from './lib/studio'
 
 export default function App() {
   const chat = useChat()
+  const { theme, setTheme } = useTheme()
+  const [sidebarCollapsed, toggleSidebarCollapsed] = usePersistentFlag(
+    MAIN_SIDEBAR_COLLAPSED_KEY,
+  )
+  const [studioNavCollapsed, toggleStudioNavCollapsed] = usePersistentFlag(
+    STUDIO_NAV_COLLAPSED_KEY,
+  )
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [platformOpen, setPlatformOpen] = useState(false)
   const [view, setView] = useState<'chat' | 'studio'>('chat')
@@ -109,6 +122,10 @@ export default function App() {
         onOpenPlatform={() => setPlatformOpen(true)}
         studioActive={view === 'studio'}
         onOpenStudio={handleOpenStudio}
+        theme={theme}
+        onChangeTheme={setTheme}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={toggleSidebarCollapsed}
       />
 
       <button
@@ -131,6 +148,8 @@ export default function App() {
           onToggleExecution={() => setExecutionOpen((value) => !value)}
           onMenu={() => setSidebarOpen(true)}
           onNew={handleNewConversation}
+          theme={theme}
+          onChangeTheme={setTheme}
         />
 
         <div className="workspace__split">
@@ -193,6 +212,10 @@ export default function App() {
           onSelectModule={setStudioModule}
           onBackToChat={() => setView('chat')}
           onOpenSidebar={() => setSidebarOpen(true)}
+          theme={theme}
+          onChangeTheme={setTheme}
+          navCollapsed={studioNavCollapsed}
+          onToggleNav={toggleStudioNavCollapsed}
         />
       ) : null}
 

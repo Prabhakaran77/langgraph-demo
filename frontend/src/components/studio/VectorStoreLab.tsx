@@ -2,11 +2,17 @@ import { useState } from 'react'
 
 import type {
   StudioFaissStatus,
+  StudioSessionVector,
+  StudioSessionVectorDocument,
   StudioUploadDocument,
   StudioVectorStore,
 } from '../../api/studio'
 import { classNames } from '../../lib/format'
-import { asRecord, formatNumber } from '../../lib/studio'
+import {
+  asRecord,
+  formatNumber,
+  valueText,
+} from '../../lib/studio'
 import {
   EmptyState,
   InlineError,
@@ -17,7 +23,7 @@ import {
 
 interface VectorStoreLabProps {
   store: StudioVectorStore | null
-  uploads: StudioUploadDocument[]
+  document?: StudioUploadDocument
   busy: boolean
   error: string
   onRefresh: () => void
@@ -27,7 +33,7 @@ const CHAIN_STEPS = [
   {
     id: 'document',
     title: 'Document',
-    text: 'The original file or knowledge-base article. It is the source everything else is built from.',
+    text: 'The original file. It is the source everything else is built from.',
   },
   {
     id: 'text',
@@ -37,22 +43,22 @@ const CHAIN_STEPS = [
   {
     id: 'chunk',
     title: 'Chunk',
-    text: 'The normalized text is split into smaller passages so a search can return a focused piece instead of a whole document.',
+    text: 'Stage 2 splits the text into smaller passages so a search can return a focused piece instead of a whole document.',
   },
   {
     id: 'embedding',
     title: 'Embedding',
-    text: 'A model turns each chunk into a list of numbers (a vector). Chunks with related meaning end up pointing in similar directions.',
+    text: 'Stage 3 turns each chunk into a list of numbers (a vector). Chunks with related meaning end up pointing in similar directions.',
   },
   {
     id: 'metadata',
     title: 'Metadata',
-    text: 'The chunk is paired with provenance such as title, page, section, and access tags so it can be cited and permission-checked.',
+    text: 'The chunk is paired with provenance such as page, section, and its position so a result can be explained.',
   },
   {
     id: 'stored',
     title: 'Stored record',
-    text: 'The vector and its metadata are stored together in an index. A search compares the query vector with these stored vectors.',
+    text: 'The vector and its metadata are stored together for this session. A search compares the query vector with these stored vectors.',
   },
 ] as const
 
@@ -104,6 +110,174 @@ function VectorBars({ values }: { values: number[] }) {
   )
 }
 
+function SessionVectorDetail({
+  vector,
+  document,
+}: {
+  vector: StudioSessionVector
+  document: StudioSessionVectorDocument
+}) {
+  const preview = vector.vector_preview ?? []
+  return (
+    <article className="learn-record-detail" aria-live="polite">
+      <header className="learn-record-detail__head">
+        <div>
+          <p className="learn-kicker">Session vector</p>
+          <h4>
+            Chunk {vector.ordinal ?? '?'} · {document.filename || document.title}
+          </h4>
+          <p className="studio__muted">
+            {vector.section || 'Whole document'}
+            {vector.page !== null && vector.page !== undefined
+              ? ` · page ${vector.page}`
+              : ''}
+          </p>
+        </div>
+        <StudioPill tone="info">
+          {formatNumber(vector.dimensions)}-dimensional vector
+        </StudioPill>
+      </header>
+
+      <div className="learn-record-chain">
+        <div className="learn-record-chain__item">
+          <span>Chunk</span>
+          <p>
+            {vector.content_preview}
+            {vector.content_truncated ? '…' : ''}
+          </p>
+        </div>
+        <div className="learn-record-chain__item">
+          <span>Embedding</span>
+          {preview.length ? (
+            <>
+              <VectorBars values={preview} />
+              <p className="studio__muted">
+                The session store previews the first {preview.length} of{' '}
+                {formatNumber(vector.dimensions)} dimensions.
+              </p>
+            </>
+          ) : (
+            <p className="learn-note learn-note--warn">
+              No vector preview was returned for this record.
+            </p>
+          )}
+        </div>
+        <div className="learn-record-chain__item">
+          <span>Stored record</span>
+          <p>
+            This vector is stored for the current session only, scoped to your
+            access fingerprint. Shared FAISS and pgvector are never modified by
+            this workflow.
+          </p>
+          <details className="studio__details">
+            <summary>Technical record details</summary>
+            <KeyValueList
+              data={{
+                chunk_id: vector.chunk_id,
+                dimensions: vector.dimensions,
+                vector_norm: vector.vector_norm ?? null,
+                provider: vector.provider || '',
+                model: vector.model || '',
+                char_count: vector.char_count ?? null,
+                created_at: vector.created_at || '',
+              }}
+            />
+          </details>
+        </div>
+      </div>
+    </article>
+  )
+}
+
+function SessionVectors({
+  sessionDocument,
+  busy,
+}: {
+  sessionDocument: StudioSessionVectorDocument
+  busy: boolean
+}) {
+  const [selectedKey, setSelectedKey] = useState('')
+  const vectors = sessionDocument.vectors ?? []
+  const selected =
+    vectors.find(
+      (vector, index) => (vector.chunk_id || `vector-${index}`) === selectedKey,
+    ) ?? vectors[0]
+  const workflow = asRecord(sessionDocument.workflow_embedding)
+  return (
+    <div className="learn-stack">
+      <div className="learn-result-head">
+        <div>
+          <p className="learn-kicker">Your workflow data</p>
+          <h4>{sessionDocument.filename || sessionDocument.title}</h4>
+        </div>
+        <StudioPill tone="ok">
+          {formatNumber(sessionDocument.vector_count)} session vector(s)
+        </StudioPill>
+      </div>
+      <dl className="learn-facts">
+        <div>
+          <dt>Embedding model</dt>
+          <dd>{valueText(workflow.model, 'Not reported')}</dd>
+        </div>
+        <div>
+          <dt>Dimensions</dt>
+          <dd>{formatNumber(workflow.dimensions)}</dd>
+        </div>
+        <div>
+          <dt>Active chunks</dt>
+          <dd>{formatNumber(sessionDocument.chunk_count)}</dd>
+        </div>
+        <div>
+          <dt>Stored vectors</dt>
+          <dd>{formatNumber(sessionDocument.vector_count)}</dd>
+        </div>
+      </dl>
+      <div className="learn-record-list" role="list">
+        {vectors.map((vector, index) => {
+          const key = vector.chunk_id || `vector-${index}`
+          const active = selected === vector
+          return (
+            <button
+              type="button"
+              role="listitem"
+              key={key}
+              className={classNames('learn-record', active && 'learn-record--active')}
+              aria-pressed={active}
+              onClick={() => setSelectedKey(key)}
+            >
+              <span className="learn-record__head">
+                <strong>Chunk {vector.ordinal ?? index + 1}</strong>
+                <span className="learn-record__meta">
+                  {vector.section || 'Whole document'}
+                  {vector.page !== null && vector.page !== undefined
+                    ? ` · p.${vector.page}`
+                    : ''}
+                </span>
+              </span>
+              <span className="learn-record__preview">
+                {vector.content_preview}
+                {vector.content_truncated ? '…' : ''}
+              </span>
+              <span className="learn-record__tags">
+                <span className="studio__tag">
+                  {formatNumber(vector.dimensions)} dims
+                </span>
+                {vector.vector_preview?.length ? (
+                  <span className="studio__tag">vector stored</span>
+                ) : null}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      {selected ? (
+        <SessionVectorDetail vector={selected} document={sessionDocument} />
+      ) : null}
+      {busy ? <p className="studio__muted">Refreshing session vectors…</p> : null}
+    </div>
+  )
+}
+
 function FaissRecordDetail({
   chunk,
   faiss,
@@ -121,14 +295,14 @@ function FaissRecordDetail({
     <article className="learn-record-detail" aria-live="polite">
       <header className="learn-record-detail__head">
         <div>
-          <p className="learn-kicker">Selected stored record</p>
+          <p className="learn-kicker">Shared index record</p>
           <h4>{chunk.title || 'Untitled document'}</h4>
           <p className="studio__muted">
             {chunk.section || 'Whole document'}
             {chunk.page !== null ? ` · page ${chunk.page}` : ''}
           </p>
         </div>
-        <StudioPill tone="info">
+        <StudioPill tone="muted">
           {formatNumber(dimension)}-dimensional vector
         </StudioPill>
       </header>
@@ -144,11 +318,6 @@ function FaissRecordDetail({
             {chunk.content_preview}
             {chunk.content_truncated ? '…' : ''}
           </p>
-          {chunk.content_truncated ? (
-            <small className="studio__muted">
-              The Studio returns a 240-character preview of this stored chunk.
-            </small>
-          ) : null}
         </div>
         <div className="learn-record-chain__item">
           <span>Embedding</span>
@@ -162,16 +331,16 @@ function FaissRecordDetail({
                 />
               ) : null}
               {!fullValues.length && previewValues.length ? (
-                <p className="learn-note learn-note--info">
+                <p className="studio__muted">
                   {vectorsAvailable
-                    ? 'Full vector values are reconstructed for the first five records only; this record shows its first dimensions.'
+                    ? 'Full vector values are reconstructed for a bounded number of records; this record shows its first dimensions.'
                     : faiss.vectors?.reason ||
                       'Only a short vector preview is available for this index.'}
                 </p>
               ) : null}
             </>
           ) : (
-            <p className="learn-note learn-note--warn">
+            <p className="studio__muted">
               {vectorsAvailable
                 ? 'No reconstructed vector was returned for this record.'
                 : faiss.vectors?.reason ||
@@ -192,17 +361,9 @@ function FaissRecordDetail({
             </div>
             <div>
               <dt>Access</dt>
-              <dd>Visible to you because this record passed the permission check.</dd>
+              <dd>Visible because this record passed the permission check.</dd>
             </div>
           </dl>
-        </div>
-        <div className="learn-record-chain__item">
-          <span>Stored record</span>
-          <p>
-            This passage, its vector, and its metadata are one record in the
-            shared vector index. Searching compares your query with records like
-            this one.
-          </p>
           <details className="studio__details">
             <summary>Technical record details</summary>
             <KeyValueList
@@ -223,15 +384,7 @@ function FaissRecordDetail({
   )
 }
 
-function FaissSection({
-  faiss,
-  onRefresh,
-  busy,
-}: {
-  faiss: StudioFaissStatus
-  onRefresh: () => void
-  busy: boolean
-}) {
+function SharedFaissSection({ faiss }: { faiss: StudioFaissStatus }) {
   const [selectedKey, setSelectedKey] = useState('')
   if (!faiss.available) {
     return (
@@ -252,24 +405,10 @@ function FaissSection({
     ) ?? chunks[0]
   return (
     <div className="learn-stack">
-      <div className="learn-result-head">
-        <div>
-          <p className="learn-kicker">Read-only inspection</p>
-          <h4>Shared vector index records</h4>
-        </div>
-        <button
-          type="button"
-          className="studio__button studio__button--ghost studio__button--small"
-          onClick={onRefresh}
-          disabled={busy}
-        >
-          {busy ? 'Refreshing…' : 'Refresh records'}
-        </button>
-      </div>
       <p className="studio__muted">
-        These are real chunks stored with their vectors. Only records your
-        account is allowed to see are listed. Click a record to follow it from
-        document to stored vector.
+        These are real chunks from the shared corpus stored with their vectors.
+        Only records your account is allowed to see are listed. They are
+        reference material and are not created or changed by this workflow.
       </p>
       {chunks.length ? (
         <>
@@ -330,40 +469,26 @@ function FaissSection({
           empty.
         </EmptyState>
       )}
-      <details className="studio__details">
-        <summary>Technical index details</summary>
-        <KeyValueList
-          data={{
-            backend: faiss.backend,
-            read_only: faiss.read_only ?? true,
-            total_vectors: faiss.index?.total_vectors ?? null,
-            dimension: faiss.index?.dimension ?? null,
-            accessible_documents: faiss.accessible_document_count ?? null,
-            accessible_chunks: faiss.accessible_chunk_count ?? null,
-            denied_chunks: faiss.denied_chunk_count ?? null,
-            scanned_chunks: faiss.scanned_chunks ?? null,
-            embedding_model: faiss.embedding?.model || '',
-            embedding_available: faiss.embedding?.available ?? false,
-            vector_reconstruction: faiss.vectors ?? null,
-            documents: faiss.documents ?? [],
-            note: faiss.note || '',
-          }}
-        />
-      </details>
     </div>
   )
 }
 
 export default function VectorStoreLab({
   store,
-  uploads,
+  document,
   busy,
   error,
   onRefresh,
 }: VectorStoreLabProps) {
   const [chainStep, setChainStep] = useState<string>('stored')
   const activeChainStep =
-    CHAIN_STEPS.find((step) => step.id === chainStep) ?? CHAIN_STEPS[CHAIN_STEPS.length - 1]
+    CHAIN_STEPS.find((step) => step.id === chainStep) ??
+    CHAIN_STEPS[CHAIN_STEPS.length - 1]
+  const documentId = document?.document_id || ''
+  const sessionDocument = documentId
+    ? store?.session?.documents.find((item) => item.document_id === documentId) ??
+      null
+    : null
 
   return (
     <div className="learn-lab">
@@ -374,7 +499,7 @@ export default function VectorStoreLab({
             <h3>Follow one stored record</h3>
             <p>
               A vector record is built in stages. Click a stage to see what it
-              means, then inspect real records below.
+              means.
             </p>
           </div>
         </header>
@@ -411,54 +536,10 @@ export default function VectorStoreLab({
         <header className="learn-panel__head">
           <span className="learn-step-badge">2</span>
           <div>
-            <h3>Your uploads are keyword-searchable, not vector-indexed</h3>
+            <h3>Session vectors for this document</h3>
             <p>
-              Uploads take a different, simpler path than the shared vector
-              index.
-            </p>
-          </div>
-        </header>
-        <div className="learn-note learn-note--warn">
-          When you upload a document in this session, it is parsed, split into
-          chunks, and searched with BM25 keyword matching. No embedding model is
-          called during upload, and your uploaded chunks are not written to
-          FAISS or pgvector. Search for them in the Retrieval step using “My
-          uploaded documents”.
-        </div>
-        {uploads.length ? (
-          <p className="studio__muted">
-            Keyword-searchable in this session:{' '}
-            {uploads
-              .map((item) => item.filename || item.title || 'Uploaded document')
-              .join(', ')}
-            . Each chunk is stored as text only, with no vector attached.
-          </p>
-        ) : (
-          <p className="studio__muted">
-            You have not uploaded a document yet. Upload one in the Upload step
-            to try keyword search.
-          </p>
-        )}
-        <details className="studio__details">
-          <summary>Why uploads are not embedded automatically</summary>
-          <p className="studio__muted">
-            Embedding every upload would call a provider model and require
-            choosing a vector store. To keep uploads fast, private to the
-            current session, and honest about what ran, uploads stay lexical.
-            You can generate real embeddings for individual chunks in the
-            Embeddings step.
-          </p>
-        </details>
-      </section>
-
-      <section className="learn-panel">
-        <header className="learn-panel__head">
-          <span className="learn-step-badge">3</span>
-          <div>
-            <h3>Inspect the shared vector store</h3>
-            <p>
-              The shared knowledge index stores real vectors. Inspect authorized
-              records and the available backends.
+              Vectors generated in Stage 3 for the current document. They live
+              in this session only.
             </p>
           </div>
         </header>
@@ -466,17 +547,51 @@ export default function VectorStoreLab({
         {busy && !store ? (
           <div className="studio__loading" role="status">
             <span className="spinner" aria-hidden="true" />
-            Inspecting stored vector records…
+            Inspecting session vectors…
           </div>
         ) : null}
-        {store ? (
-          <>
-            <FaissSection
-              faiss={store.faiss}
-              onRefresh={onRefresh}
-              busy={busy}
-            />
-            <div className="learn-status-grid">
+        {!document ? (
+          <EmptyState title="No document selected.">
+            Upload a document in Stage 1, then chunk and embed it to see
+            session vectors here.
+          </EmptyState>
+        ) : !sessionDocument || !sessionDocument.vectors.length ? (
+          <EmptyState title="No session vectors for this document yet.">
+            Run Stage 2 chunking and Stage 3 embeddings for{' '}
+            {document.filename || document.title || 'this document'} to store
+            vectors in this session.
+          </EmptyState>
+        ) : (
+          <SessionVectors sessionDocument={sessionDocument} busy={busy} />
+        )}
+        {store?.session?.note ? (
+          <p className="studio__muted">{store.session.note}</p>
+        ) : null}
+        <div className="learn-form-actions">
+          <button
+            type="button"
+            className="studio__button studio__button--ghost studio__button--small"
+            onClick={onRefresh}
+            disabled={busy}
+          >
+            {busy ? 'Refreshing…' : 'Refresh vectors'}
+          </button>
+        </div>
+      </section>
+
+      <details className="studio__details learn-reference">
+        <summary>
+          Shared/system vector index reference (read-only, not part of this
+          workflow)
+        </summary>
+        <div className="learn-stack">
+          <p className="studio__muted">
+            These records belong to the shared corpus and the system vector
+            backends. This workflow never writes to them.
+          </p>
+          {store ? (
+            <>
+              <SharedFaissSection faiss={store.faiss} />
               <article
                 className={classNames(
                   'learn-status-card',
@@ -493,7 +608,7 @@ export default function VectorStoreLab({
                 </header>
                 <p>
                   {store.pgvector.available
-                    ? 'pgvector is initialized and available as a vector store backend.'
+                    ? 'pgvector is initialized and available as a shared vector backend.'
                     : store.pgvector.reason ||
                       'pgvector is not configured on this runtime.'}
                 </p>
@@ -506,46 +621,18 @@ export default function VectorStoreLab({
                       schema: store.pgvector.schema,
                       reason: store.pgvector.reason,
                       status: asRecord(store.pgvector.status),
-                    }}
-                  />
-                </details>
-              </article>
-              <article className="learn-status-card learn-status-card--info">
-                <header className="learn-status-card__head">
-                  <strong>How to read this page</strong>
-                  <StudioPill tone="info">Read-only</StudioPill>
-                </header>
-                <p>
-                  Stored records are never modified here. The inspector only
-                  reads authorized records, so nothing outside your permissions
-                  can appear.
-                </p>
-                <p className="studio__muted">
-                  Policy version and upload storage details are available in the
-                  technical disclosure below.
-                </p>
-                <details className="studio__details">
-                  <summary>Technical store metadata</summary>
-                  <KeyValueList
-                    data={{
                       read_only: store.read_only,
                       policy_version: store.policy_version,
-                      upload_chunks_lexical_only: store.uploads.documents.map(
-                        (item) => ({
-                          filename: item.filename,
-                          chunk_count: item.chunk_count,
-                          source_type: item.source_type,
-                          uploaded_at: item.uploaded_at,
-                        }),
-                      ),
                     }}
                   />
                 </details>
               </article>
-            </div>
-          </>
-        ) : null}
-      </section>
+            </>
+          ) : (
+            <p className="studio__muted">Shared vector data is still loading.</p>
+          )}
+        </div>
+      </details>
     </div>
   )
 }

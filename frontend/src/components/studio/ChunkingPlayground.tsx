@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
 import { runStudioChunking } from '../../api/studio'
@@ -7,6 +7,7 @@ import type {
   StudioChunkingRun,
   StudioChunkingStrategy,
   StudioChunkingStrategyResult,
+  StudioUploadDocument,
 } from '../../api/studio'
 import { classNames, truncate } from '../../lib/format'
 import {
@@ -31,20 +32,23 @@ import {
   strategyTagline,
 } from './chunkingExplanation'
 
-interface DocumentOption {
+export interface DocumentOption {
   id: string
   label: string
 }
 
-interface ChunkingPlaygroundProps {
+export interface ChunkingPlaygroundProps {
   strategies: StudioChunkingStrategy[]
   documentOptions: DocumentOption[]
   failClosed: string[]
   documentId: string
   onDocumentIdChange: (value: string) => void
   documentTitle?: string
+  document?: StudioUploadDocument
+  dirty?: boolean
+  onChunkingDirtyChange?: (dirty: boolean) => void
+  onChunkingPersisted?: (result: StudioChunkingRun) => void
 }
-
 
 function numberMeta(metadata: Record<string, unknown>, key: string): number | null {
   const value = metadata[key]
@@ -57,8 +61,6 @@ function pagesMeta(metadata: Record<string, unknown>): number[] {
     ? value.filter((item): item is number => typeof item === 'number')
     : []
 }
-
-
 
 function chunkCreationNote(
   strategy: string,
@@ -78,7 +80,10 @@ function chunkCreationNote(
       boundaryPolicy === 'page_aware' || meta.boundary_policy === 'page_aware'
         ? 'restarted at this page/section boundary'
         : 'cut continuously across the document without restarting at page or section boundaries'
-    const overlapNote = overlap > 0 ? `, repeating the last ${overlap} characters of the previous chunk` : ''
+    const overlapNote =
+      overlap > 0
+        ? `, repeating the last ${overlap} characters of the previous chunk`
+        : ''
     return `This chunk is ${range}, ${mode}${overlapNote}.`
   }
   if (strategy === 'recursive') {
@@ -174,7 +179,9 @@ function ChunkBoundaryMap({ result }: { result: StudioChunkingStrategyResult }) 
                 ) : null}
               </div>
             </div>
-            <span className="studio__chunk-map-value">{formatNumber(end - start)}</span>
+            <span className="studio__chunk-map-value">
+              {formatNumber(end - start)}
+            </span>
           </div>
         )
       })}
@@ -243,7 +250,9 @@ export function ChunkDetail({
           {chunk.page !== null ? (
             <StudioPill tone="info">Page {chunk.page}</StudioPill>
           ) : null}
-          <StudioPill tone="muted">{formatNumber(chunk.char_count)} characters</StudioPill>
+          <StudioPill tone="muted">
+            {formatNumber(chunk.char_count)} characters
+          </StudioPill>
         </div>
       </header>
 
@@ -252,7 +261,10 @@ export function ChunkDetail({
       </p>
 
       <div className="learn-chunk-detail__text">
-        <pre>{text}{chunk.content_truncated ? '…' : ''}</pre>
+        <pre>
+          {text}
+          {chunk.content_truncated ? '…' : ''}
+        </pre>
       </div>
       {chunk.content_truncated ? (
         <p className="studio__muted">
@@ -275,7 +287,9 @@ export function ChunkDetail({
       <dl className="learn-facts">
         <div>
           <dt>Source</dt>
-          <dd>{documentTitle || chunk.metadata.source?.toString() || 'Uploaded document'}</dd>
+          <dd>
+            {documentTitle || chunk.metadata.source?.toString() || 'Uploaded document'}
+          </dd>
         </div>
         {pages.length ? (
           <div>
@@ -322,6 +336,20 @@ function ResultSummary({ result }: { result: StudioChunkingStrategyResult }) {
   return <p className="learn-result-summary">{parts.join(' · ')}</p>
 }
 
+function initialStrategyFor(
+  strategies: StudioChunkingStrategy[],
+  document?: StudioUploadDocument,
+): string {
+  const available = strategies.filter((item) => item.available)
+  const persisted = document?.chunking?.active_strategy
+  if (persisted && available.some((item) => item.strategy === persisted)) {
+    return persisted
+  }
+  return available.some((item) => item.strategy === 'recursive')
+    ? 'recursive'
+    : (available[0]?.strategy ?? 'recursive')
+}
+
 export default function ChunkingPlayground({
   strategies,
   documentOptions,
@@ -329,13 +357,21 @@ export default function ChunkingPlayground({
   documentId,
   onDocumentIdChange,
   documentTitle = '',
+  document,
+  dirty = false,
+  onChunkingDirtyChange,
+  onChunkingPersisted,
 }: ChunkingPlaygroundProps) {
-  const availableStrategies = strategies.filter((item) => item.available)
-  const initialStrategy = availableStrategies.some((item) => item.strategy === 'recursive')
-    ? 'recursive'
-    : availableStrategies[0]?.strategy ?? 'recursive'
-  const [focusedStrategy, setFocusedStrategy] = useState(initialStrategy)
-  const [runStrategies, setRunStrategies] = useState<string[]>([initialStrategy])
+  const availableStrategies = useMemo(
+    () => strategies.filter((item) => item.available),
+    [strategies],
+  )
+  const [focusedStrategy, setFocusedStrategy] = useState(() =>
+    initialStrategyFor(strategies, document),
+  )
+  const [runStrategies, setRunStrategies] = useState<string[]>([
+    initialStrategyFor(strategies, document),
+  ])
   const [chunkSize, setChunkSize] = useState('')
   const [chunkOverlap, setChunkOverlap] = useState('')
   const [boundaryPolicy, setBoundaryPolicy] = useState<'continuous' | 'page_aware'>(
@@ -346,7 +382,6 @@ export default function ChunkingPlayground({
   const [error, setError] = useState('')
   const [run, setRun] = useState<StudioChunkingRun | null>(null)
   const [selectedChunkKey, setSelectedChunkKey] = useState('')
-  const [hasRun, setHasRun] = useState(false)
   const requestRef = useRef(0)
 
   const focusedDefinition = useMemo(
@@ -359,16 +394,18 @@ export default function ChunkingPlayground({
   const sizeDefault = focusedDefinition?.default_chunk_size ?? null
   const overlapDefault = focusedDefinition?.default_chunk_overlap ?? null
   const size = resolveChunkParameter(chunkSize, sizeDefault)
-  const overlap = resolveChunkParameter(chunkOverlap, overlapDefault)
+  const overlapResolved = resolveChunkParameter(chunkOverlap, overlapDefault ?? 0)
   const usesOverlap = Boolean(focusedDefinition?.supports_overlap)
+  const overlapValue = usesOverlap ? overlapResolved.value : 0
   const includesFixed = focusedStrategy === 'fixed'
   const documentLabel =
-    documentOptions.find((item) => item.id === documentId)?.label ?? documentTitle
+    documentOptions.find((item) => item.id === documentId)?.label ??
+    (document?.filename || document?.title || documentTitle)
 
   const explanation = strategyExplanation(
     focusedStrategy,
     size.value,
-    overlap.value,
+    overlapValue ?? 0,
     boundaryPolicy,
   )
 
@@ -396,12 +433,50 @@ export default function ChunkingPlayground({
     if (!activeResult) return null
     return (
       activeResult.chunks.find(
-        (chunk) => `${activeResult.strategy}:${chunk.chunk_id}` === selectedChunkKey,
+        (chunk) =>
+          `${activeResult.strategy}:${chunk.chunk_id}` === selectedChunkKey,
       ) ??
       activeChunks[0] ??
       null
     )
   }, [activeResult, activeChunks, selectedChunkKey])
+
+  function markConfigChanged(): void {
+    const hadPersistedChunks =
+      Boolean(run?.persisted?.active_strategy) ||
+      Boolean(document && (document.chunk_count ?? 0) > 0)
+    if (run) {
+      setRun(null)
+      setSelectedChunkKey('')
+      setChunkQuery('')
+    }
+    setError('')
+    if (hadPersistedChunks) {
+      onChunkingDirtyChange?.(true)
+    }
+  }
+
+  function chooseStrategy(strategy: string): void {
+    if (strategy === focusedStrategy) return
+    markConfigChanged()
+    setFocusedStrategy(strategy)
+    setRunStrategies([strategy])
+  }
+
+  function changeChunkSize(value: string): void {
+    markConfigChanged()
+    setChunkSize(value)
+  }
+
+  function changeChunkOverlap(value: string): void {
+    markConfigChanged()
+    setChunkOverlap(value)
+  }
+
+  function changeBoundaryPolicy(value: 'continuous' | 'page_aware'): void {
+    markConfigChanged()
+    setBoundaryPolicy(value)
+  }
 
   async function execute(strategyList: string[]): Promise<void> {
     if (!documentId) {
@@ -412,20 +487,53 @@ export default function ChunkingPlayground({
       setError('Choose a chunking strategy first.')
       return
     }
-    const focused =
-      strategies.find((item) => item.strategy === strategyList[0]) ?? focusedDefinition
-    const focusedSizeDefault = focused?.default_chunk_size ?? null
-    const focusedOverlapDefault = focused?.default_chunk_overlap ?? null
-    const effectiveSize = resolveChunkParameter(chunkSize, focusedSizeDefault)
-    const effectiveOverlap = resolveChunkParameter(chunkOverlap, focusedOverlapDefault)
+    const effectiveSize = resolveChunkParameter(
+      chunkSize,
+      focusedDefinition?.default_chunk_size ?? null,
+    )
     if (effectiveSize.source === 'none' && chunkSize.trim()) {
       setError('Chunk size must be a number.')
       return
     }
-    if (effectiveOverlap.source === 'none' && chunkOverlap.trim()) {
+    if (effectiveSize.value === null) {
+      setError('Chunk size is required for this strategy.')
+      return
+    }
+    if (effectiveSize.value <= 0) {
+      setError('Chunk size must be greater than 0.')
+      return
+    }
+    if (effectiveSize.value > 20000) {
+      setError('Chunk size must be at most 20,000 characters.')
+      return
+    }
+    const effectiveOverlap = usesOverlap
+      ? resolveChunkParameter(
+          chunkOverlap,
+          focusedDefinition?.default_chunk_overlap ?? 0,
+        )
+      : { value: 0, source: 'default' as const }
+    if (usesOverlap && effectiveOverlap.source === 'none' && chunkOverlap.trim()) {
       setError('Overlap must be a number.')
       return
     }
+    if (effectiveOverlap.value === null) {
+      setError('Overlap must be a number.')
+      return
+    }
+    if (effectiveOverlap.value < 0) {
+      setError('Overlap must be 0 or greater.')
+      return
+    }
+    if (effectiveOverlap.value > 20000) {
+      setError('Overlap must be at most 20,000 characters.')
+      return
+    }
+    if (effectiveOverlap.value >= effectiveSize.value) {
+      setError('Overlap must be smaller than chunk size.')
+      return
+    }
+
     const requestId = requestRef.current + 1
     requestRef.current = requestId
     setBusy(true)
@@ -434,56 +542,33 @@ export default function ChunkingPlayground({
       const result = await runStudioChunking({
         document_id: documentId,
         strategies: strategyList,
-        chunk_size: effectiveSize.value ?? undefined,
-        chunk_overlap: focused?.supports_overlap
-          ? effectiveOverlap.value ?? undefined
+        chunk_size: effectiveSize.value,
+        chunk_overlap: effectiveOverlap.value,
+        boundary_policy: strategyList.includes('fixed')
+          ? boundaryPolicy
           : undefined,
-        boundary_policy: strategyList.includes('fixed') ? boundaryPolicy : undefined,
       })
       if (requestRef.current !== requestId) return
       setRun(result)
-      setHasRun(true)
       setSelectedChunkKey('')
-      const firstResult = result.strategies[0]
-      if (firstResult && !result.strategies.some((item) => item.strategy === focusedStrategy)) {
-        setFocusedStrategy(firstResult.strategy)
+      setChunkQuery('')
+      if (
+        !result.strategies.some((item) => item.strategy === focusedStrategy)
+      ) {
+        const firstResult = result.strategies[0]
+        if (firstResult) setFocusedStrategy(firstResult.strategy)
+      }
+      if (result.persisted?.active_strategy) {
+        onChunkingDirtyChange?.(false)
+        onChunkingPersisted?.(result)
       }
     } catch (caught) {
       if (requestRef.current !== requestId) return
-      setError(caught instanceof Error ? caught.message : 'Chunking run failed.')
+      setError(
+        caught instanceof Error ? caught.message : 'Chunking run failed.',
+      )
     } finally {
       if (requestRef.current === requestId) setBusy(false)
-    }
-  }
-
-  // Once a preview exists, changing the strategy or configuration re-runs the
-  // real chunker (debounced) so the visible chunks never disagree with the
-  // selected settings.
-  const configKey = [
-    focusedStrategy,
-    chunkSize,
-    chunkOverlap,
-    boundaryPolicy,
-    documentId,
-  ].join('|')
-  const previousConfigRef = useRef(configKey)
-  useEffect(() => {
-    if (previousConfigRef.current === configKey) return
-    previousConfigRef.current = configKey
-    if (!hasRun || !documentId) return
-    const timer = setTimeout(() => {
-      void execute([focusedStrategy])
-    }, 550)
-    return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [configKey])
-
-  function chooseStrategy(strategy: string): void {
-    setFocusedStrategy(strategy)
-    setRunStrategies([strategy])
-    setSelectedChunkKey('')
-    if (hasRun && documentId) {
-      void execute([strategy])
     }
   }
 
@@ -503,18 +588,58 @@ export default function ChunkingPlayground({
     setSelectedChunkKey(key)
   }
 
+  if (!documentOptions.length) {
+    return (
+      <div className="learn-lab">
+        <section className="learn-panel">
+          <EmptyState title="No uploaded documents yet.">
+            Upload a document in Stage 1 first. Chunking runs only on documents
+            uploaded in this session.
+          </EmptyState>
+        </section>
+      </div>
+    )
+  }
+
   return (
     <div className="studio__chunker learn-chunker">
+      {dirty ? (
+        <div className="learn-note learn-note--warn" role="status">
+          <strong>Chunk settings changed</strong>
+          <p>
+            Run chunking again to save the updated active chunks for this
+            document. Later stages wait for the updated chunks.
+          </p>
+        </div>
+      ) : null}
+
+      {document?.chunking?.active_strategy && !run ? (
+        <div className="learn-note learn-note--info">
+          <strong>Active chunks saved for this document</strong>
+          <p>
+            {strategyLabel(document.chunking.active_strategy)} ·{' '}
+            {formatNumber(
+              document.chunking.chunk_count ?? document.chunk_count,
+            )}{' '}
+            chunk(s) from Stage 2. Running chunking again replaces them and
+            clears downstream embeddings and session vectors.
+          </p>
+        </div>
+      ) : null}
+
       <section className="learn-panel">
         <header className="learn-panel__head">
           <span className="learn-step-badge">1</span>
           <div>
             <h3>Select document</h3>
-            <p>Pick the document you want to split into chunks.</p>
+            <p>
+              Pick a document uploaded in this session. Only this
+              document&apos;s chunks will be shown and saved.
+            </p>
           </div>
         </header>
         <label className="studio__field">
-          <span>Document</span>
+          <span>Uploaded document</span>
           <select
             value={documentId}
             onChange={(event) => onDocumentIdChange(event.target.value)}
@@ -528,10 +653,12 @@ export default function ChunkingPlayground({
           </select>
         </label>
         {documentId ? (
-          <p className="studio__muted">Working with: {documentLabel || documentId}</p>
+          <p className="studio__muted">
+            Current document: <strong>{documentLabel || documentId}</strong>
+          </p>
         ) : (
           <p className="studio__muted">
-            Upload a document in the Upload step if the one you want is not listed.
+            Choose one of your uploaded documents to continue.
           </p>
         )}
       </section>
@@ -541,10 +668,17 @@ export default function ChunkingPlayground({
           <span className="learn-step-badge">2</span>
           <div>
             <h3>Select chunking strategy</h3>
-            <p>Choose one strategy to understand it, or compare all available ones.</p>
+            <p>
+              Choose one strategy to understand it, or compare all available
+              ones.
+            </p>
           </div>
         </header>
-        <div className="learn-strategy-grid" role="group" aria-label="Chunking strategies">
+        <div
+          className="learn-strategy-grid"
+          role="group"
+          aria-label="Chunking strategies"
+        >
           {strategies.map((strategy) => {
             const active = strategy.strategy === focusedStrategy
             return (
@@ -559,7 +693,7 @@ export default function ChunkingPlayground({
                 )}
                 onClick={() => strategy.available && chooseStrategy(strategy.strategy)}
                 aria-pressed={active}
-                disabled={!strategy.available}
+                disabled={!strategy.available || busy}
                 title={strategy.reason || strategyTagline(strategy.strategy)}
               >
                 <span className="learn-strategy__title">
@@ -602,7 +736,7 @@ export default function ChunkingPlayground({
                 min={1}
                 max={20000}
                 value={chunkSize}
-                onChange={(event) => setChunkSize(event.target.value)}
+                onChange={(event) => changeChunkSize(event.target.value)}
                 placeholder={sizeDefault !== null ? String(sizeDefault) : 'per strategy'}
               />
             </label>
@@ -614,9 +748,9 @@ export default function ChunkingPlayground({
                   min={0}
                   max={20000}
                   value={chunkOverlap}
-                  onChange={(event) => setChunkOverlap(event.target.value)}
+                  onChange={(event) => changeChunkOverlap(event.target.value)}
                   placeholder={
-                    overlapDefault !== null ? String(overlapDefault) : 'per strategy'
+                    overlapDefault !== null ? String(overlapDefault) : '0'
                   }
                 />
               </label>
@@ -635,8 +769,8 @@ export default function ChunkingPlayground({
             {usesOverlap ? (
               <span>
                 Effective overlap:{' '}
-                <strong>{overlap.value ?? 0} characters</strong>{' '}
-                {overlap.source === 'default' ? '(resolved default)' : null}
+                <strong>{overlapResolved.value ?? 0} characters</strong>{' '}
+                {overlapResolved.source === 'default' ? '(resolved default)' : null}
               </span>
             ) : null}
           </div>
@@ -646,7 +780,9 @@ export default function ChunkingPlayground({
               <select
                 value={boundaryPolicy}
                 onChange={(event) =>
-                  setBoundaryPolicy(event.target.value as 'continuous' | 'page_aware')
+                  changeBoundaryPolicy(
+                    event.target.value as 'continuous' | 'page_aware',
+                  )
                 }
               >
                 <option value="continuous">Continuous across pages</option>
@@ -680,7 +816,10 @@ export default function ChunkingPlayground({
           <span className="learn-step-badge">4</span>
           <div>
             <h3>Preview and execute</h3>
-            <p>Run the real chunker with the settings above.</p>
+            <p>
+              Run the real chunker for {documentLabel || 'this document'} with
+              the settings above. Results are saved only when you run them.
+            </p>
           </div>
         </header>
         <form onSubmit={handleSubmit}>
@@ -688,7 +827,7 @@ export default function ChunkingPlayground({
             <span>{documentLabel || 'No document selected'}</span>
             <span>{strategyLabel(focusedStrategy)}</span>
             <span>{size.value ?? 'default'} chars</span>
-            {usesOverlap ? <span>{overlap.value ?? 0} overlap</span> : null}
+            {usesOverlap ? <span>{overlapResolved.value ?? 0} overlap</span> : null}
             {includesFixed ? (
               <span>
                 {boundaryPolicy === 'continuous' ? 'continuous' : 'page-aware'}
@@ -696,8 +835,12 @@ export default function ChunkingPlayground({
             ) : null}
           </div>
           <div className="studio__form-actions">
-            <button type="submit" className="studio__button" disabled={busy || !documentId}>
-              {busy ? 'Splitting…' : 'Preview chunks'}
+            <button
+              type="submit"
+              className="studio__button"
+              disabled={busy || !documentId}
+            >
+              {busy ? 'Chunking…' : 'Run chunking'}
             </button>
             <button
               type="button"
@@ -717,13 +860,43 @@ export default function ChunkingPlayground({
           <span className="learn-step-badge">5</span>
           <div>
             <h3>Inspect generated chunks</h3>
-            <p>Click any chunk box to see its actual text and provenance.</p>
+            <p>
+              Click any chunk box to see its actual text and provenance for the
+              current document.
+            </p>
           </div>
         </header>
+        {run?.persisted ? (
+          run.persisted.active_strategy ? (
+            <div className="learn-note learn-note--info" role="status">
+              <strong>Active chunks saved for this document</strong>
+              <p>
+                {strategyLabel(run.persisted.active_strategy)} persisted{' '}
+                {formatNumber(run.persisted.chunk_count)} chunk(s) for{' '}
+                {documentLabel || 'this document'}.
+                {run.persisted.downstream_invalidated
+                  ? ' Embeddings and session vectors from the previous chunks were cleared. Generate new embeddings in Stage 3.'
+                  : ' Continue to Stage 3 to generate embeddings from these chunks.'}
+              </p>
+            </div>
+          ) : (
+            <div className="learn-note learn-note--warn" role="status">
+              <strong>No chunks were persisted</strong>
+              <p>
+                No requested strategy succeeded, so this document&apos;s active
+                chunks were left unchanged.
+              </p>
+            </div>
+          )
+        ) : null}
         {run ? (
           <>
             {run.strategies.length > 1 ? (
-              <div className="learn-tabs" role="tablist" aria-label="Chunking results">
+              <div
+                className="learn-tabs"
+                role="tablist"
+                aria-label="Chunking results"
+              >
                 {run.strategies.map((result) => (
                   <button
                     type="button"
@@ -734,7 +907,10 @@ export default function ChunkingPlayground({
                       'learn-tab',
                       focusedStrategy === result.strategy && 'learn-tab--active',
                     )}
-                    onClick={() => setFocusedStrategy(result.strategy)}
+                    onClick={() => {
+                      setFocusedStrategy(result.strategy)
+                      setSelectedChunkKey('')
+                    }}
                   >
                     {strategyLabel(result.strategy)}
                     {result.available ? (
@@ -799,7 +975,11 @@ export default function ChunkingPlayground({
                               chunk={selectedChunk}
                               strategy={activeResult.strategy}
                               documentTitle={documentTitle || documentLabel}
-                              boundaryPolicy={boundaryPolicy}
+                              boundaryPolicy={
+                                activeResult.strategy === 'fixed'
+                                  ? boundaryPolicy
+                                  : 'continuous'
+                              }
                             />
                           ) : null}
                         </div>
@@ -814,12 +994,6 @@ export default function ChunkingPlayground({
                           {formatNumber(activeResult.chunk_count)} chunks.
                         </p>
                       ) : null}
-                      {activeChunks.length < activeResult.chunks.length ? null : (
-                        <p className="studio__muted">
-                          Matching {activeChunks.length} of {activeResult.chunks.length}{' '}
-                          loaded chunks.
-                        </p>
-                      )}
                       <details className="studio__details">
                         <summary>Show chunk boundaries on the document</summary>
                         <ChunkBoundaryMap result={activeResult} />
@@ -847,7 +1021,7 @@ export default function ChunkingPlayground({
                 <SaveExperimentForm
                   kind="chunking"
                   documentId={documentId}
-                  documentTitle={documentTitle}
+                  documentTitle={documentTitle || documentLabel}
                   defaultName={`Chunking · ${run.requested.strategies.join(', ')}`}
                   config={{
                     chunking: {
@@ -880,8 +1054,8 @@ export default function ChunkingPlayground({
           </>
         ) : (
           <EmptyState title="No chunks yet.">
-            Select a strategy above, then choose “Preview chunks” to see the
-            actual split. Each chunk box will be clickable.
+            Choose a strategy, set the parameters, and select “Run chunking” to
+            see the actual split for the current document.
           </EmptyState>
         )}
       </section>

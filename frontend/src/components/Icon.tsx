@@ -8,6 +8,8 @@ export type IconName =
   | 'chat'
   | 'check'
   | 'chevron-down'
+  | 'chevron-left'
+  | 'chevron-right'
   | 'clock'
   | 'close'
   | 'external'
@@ -15,6 +17,7 @@ export type IconName =
   | 'lock'
   | 'logo'
   | 'menu'
+  | 'moon'
   | 'plus'
   | 'refresh'
   | 'search'
@@ -22,6 +25,7 @@ export type IconName =
   | 'shield'
   | 'spark'
   | 'stop'
+  | 'sun'
   | 'ticket'
   | 'trash'
   | 'user'
@@ -51,6 +55,8 @@ const ICONS: Record<IconName, ReactNode> = {
   ),
   check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
   'chevron-down': <path d="m6 9 6 6 6-6" />,
+  'chevron-left': <path d="m14.5 6-6 6 6 6" />,
+  'chevron-right': <path d="m9.5 6 6 6-6 6" />,
   clock: (
     <>
       <circle cx="12" cy="12" r="8.5" />
@@ -85,6 +91,9 @@ const ICONS: Record<IconName, ReactNode> = {
     </>
   ),
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
+  moon: (
+    <path d="M20.5 14.2A8.8 8.8 0 0 1 9.8 3.5a8.8 8.8 0 1 0 10.7 10.7Z" />
+  ),
   plus: <path d="M12 5v14M5 12h14" />,
   refresh: (
     <>
@@ -111,6 +120,12 @@ const ICONS: Record<IconName, ReactNode> = {
     <path d="m12 3 1.7 4.8L18.5 9.5l-4.8 1.7L12 16l-1.7-4.8L5.5 9.5l4.8-1.7L12 3Z" />
   ),
   stop: <rect x="7" y="7" width="10" height="10" rx="1.5" />,
+  sun: (
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4" />
+    </>
+  ),
   ticket: (
     <>
       <path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2a2.5 2.5 0 0 0 0 5v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2.5 2.5 0 0 0 0-5V7Z" />

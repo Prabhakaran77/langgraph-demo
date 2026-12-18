@@ -266,9 +266,17 @@ class UploadedDocument:
     indexing: Dict[str, Any] = field(default_factory=dict)
     durations: Dict[str, Any] = field(default_factory=dict)
     raw_text_sample: str = ""
+    chunk_config: Dict[str, Any] = field(default_factory=dict)
+    chunks_updated_at: str = ""
+    workflow_embedding: Dict[str, Any] = field(default_factory=dict)
+    session_vectors: List[Dict[str, Any]] = field(default_factory=list)
 
     def public(self) -> Dict[str, Any]:
         sections = list(self.sections)
+        extracted_chars = sum(len(block.text) for block in self.loaded.blocks)
+        extracted_tokens = sum(
+            max(1, len(block.text) // 4) for block in self.loaded.blocks
+        )
         return {
             "id": self.document_id,
             "document_id": self.document_id,
@@ -285,8 +293,21 @@ class UploadedDocument:
             "size_bytes": self.size_bytes,
             "uploaded_at": self.uploaded_at,
             "block_count": len(self.loaded.blocks),
+            "extracted_chars": extracted_chars,
+            "extracted_token_estimate": extracted_tokens,
             "chunk_count": len(self.chunks),
             "token_estimate": sum(chunk.token_estimate for chunk in self.chunks),
+            "chunking": (
+                dict(self.chunk_config)
+                if self.chunk_config
+                else {
+                    "status": "not_run",
+                    "active_strategy": None,
+                    "chunk_count": 0,
+                    "updated_at": None,
+                }
+            ),
+            "vector_count": len(self.session_vectors),
             "page_count": self.page_count,
             "section_count": len(sections),
             "sections": sections[:50],
@@ -305,6 +326,7 @@ class UploadStore:
         self.max_documents_per_access = max(1, int(max_documents_per_access))
         self.max_total = max(1, int(max_total))
         self._documents: Dict[str, List[UploadedDocument]] = {}
+        self._temp_paths: Dict[str, set[Path]] = {}
         self._lock = threading.RLock()
         self._temp_dir: Optional[Path] = None
 
@@ -315,6 +337,41 @@ class UploadStore:
                     tempfile.mkdtemp(prefix="nexus-studio-uploads-")
                 )
             return self._temp_dir
+
+    def _owned_temp_path(self, document: UploadedDocument) -> Optional[Path]:
+        spec = getattr(document.loaded, "spec", None)
+        raw_path = getattr(spec, "path", None)
+        if raw_path is None:
+            return None
+        path = Path(raw_path)
+        try:
+            path.resolve().relative_to(self.temp_dir().resolve())
+        except (OSError, ValueError):
+            return None
+        return path
+
+    def _register_temp_path_locked(
+        self, fingerprint: str, document: UploadedDocument
+    ) -> None:
+        path = self._owned_temp_path(document)
+        if path is not None:
+            self._temp_paths.setdefault(fingerprint, set()).add(path)
+
+    def _discard_temp_path_locked(
+        self, fingerprint: str, document: UploadedDocument
+    ) -> None:
+        path = self._owned_temp_path(document)
+        if path is None:
+            return
+        paths = self._temp_paths.get(fingerprint)
+        if paths is not None:
+            paths.discard(path)
+            if not paths:
+                self._temp_paths.pop(fingerprint, None)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def add(
         self,
@@ -328,7 +385,12 @@ class UploadStore:
         with self._lock:
             items = self._documents.setdefault(fingerprint, [])
             items.insert(0, document)
+            self._register_temp_path_locked(fingerprint, document)
+            for evicted in items[self.max_documents_per_access :]:
+                self._discard_temp_path_locked(fingerprint, evicted)
             del items[self.max_documents_per_access :]
+            if not items:
+                self._documents.pop(fingerprint, None)
             total = sum(len(value) for value in self._documents.values())
             while total > self.max_total:
                 oldest_key = next(
@@ -344,7 +406,10 @@ class UploadStore:
                     break
                 if oldest_key == fingerprint and len(victims) <= 1:
                     break
-                victims.pop()
+                evicted = victims.pop()
+                self._discard_temp_path_locked(oldest_key, evicted)
+                if not victims:
+                    self._documents.pop(oldest_key, None)
                 total -= 1
         return document
 
@@ -363,9 +428,63 @@ class UploadStore:
                 return document
         return None
 
+    def delete_for_access(self, access_fingerprint: str) -> Dict[str, Any]:
+        """Remove every upload and derived artifact owned by one fingerprint."""
+
+        fingerprint = str(access_fingerprint or "").strip()
+        removed = {
+            "documents": 0,
+            "extracted_documents": 0,
+            "chunks": 0,
+            "embeddings": 0,
+            "vectors": 0,
+            "temp_files_removed": 0,
+        }
+        errors: List[str] = []
+        if not fingerprint:
+            return {"cleared": True, "removed": removed, "errors": errors}
+        with self._lock:
+            documents = list(self._documents.pop(fingerprint, []) or [])
+            paths = set(self._temp_paths.pop(fingerprint, set()) or set())
+            for document in documents:
+                owned = self._owned_temp_path(document)
+                if owned is not None:
+                    paths.add(owned)
+            removed["documents"] = len(documents)
+            removed["extracted_documents"] = len(documents)
+            removed["chunks"] = sum(len(item.chunks) for item in documents)
+            removed["embeddings"] = sum(
+                1 for item in documents if item.workflow_embedding
+            )
+            removed["vectors"] = sum(
+                len(item.session_vectors) for item in documents
+            )
+        for path in sorted(paths, key=str):
+            try:
+                existed = path.exists()
+                path.unlink(missing_ok=True)
+                if existed:
+                    removed["temp_files_removed"] += 1
+            except OSError:
+                errors.append("A temporary uploaded file could not be removed.")
+        if len(errors) > 1:
+            errors = [errors[0]]
+        return {"cleared": not errors, "removed": removed, "errors": errors}
+
     def clear(self) -> None:
         with self._lock:
+            paths = {
+                path
+                for values in self._temp_paths.values()
+                for path in values
+            }
             self._documents.clear()
+            self._temp_paths.clear()
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 class _UploadRetriever:
@@ -837,16 +956,8 @@ class StudioRagLab:
                     f"{source_type} loader; text normalized (NFKC, whitespace)"
                 )
             )
-            lifecycle.start("chunked")
-            try:
-                chunks = chunk_document(loaded, strategy="recursive")
-            except ChunkingError as exc:
-                raise StudioRequestError(str(exc)) from exc
-            if not chunks:
-                raise StudioRequestError("Uploaded document produced no chunks.")
-            lifecycle.complete(
-                detail=f"{len(chunks)} chunk(s) with the recursive strategy"
-            )
+            if not loaded.blocks:
+                raise StudioRequestError("Uploaded document has no readable text.")
         except StudioRequestError as exc:
             lifecycle.fail(str(exc))
             if spec_path is not None:
@@ -878,18 +989,18 @@ class StudioRagLab:
             "model": None,
             "dimensions": None,
             "reason": (
-                "Uploads are retrieved with BM25 lexical search; no embedding "
-                "provider is invoked during upload."
+                "No workflow embeddings have been generated for this upload "
+                "yet; generate them in Stage 3 from active Stage 2 chunks."
             ),
         }
         indexing = {
-            "status": "lexical",
-            "backend": "uploads-bm25",
+            "status": "not_indexed",
+            "backend": "none",
             "vector_store": "none",
-            "indexed_at": "retrieval",
             "reason": (
-                "Uploaded chunks are indexed in memory by the uploads BM25 "
-                "retriever; they are not written to FAISS or pgvector."
+                "Uploaded documents are parsed on upload and chunked only in "
+                "Stage 2; nothing is written to the shared FAISS index or "
+                "pgvector."
             ),
         }
 
@@ -899,7 +1010,7 @@ class StudioRagLab:
             title=clean_name,
             source_type=source_type,
             loaded=loaded,
-            chunks=chunks,
+            chunks=[],
             uploaded_at=_now_iso(),
             size_bytes=len(raw),
             access_fingerprint=fingerprint,
@@ -918,7 +1029,7 @@ class StudioRagLab:
         lifecycle.complete(
             detail=(
                 "Registered in the process-local upload store for this access "
-                "fingerprint (bounded, caller-scoped)."
+                "fingerprint (bounded, caller-scoped); no chunks generated yet."
             )
         )
         uploaded.lifecycle = lifecycle.snapshot()
@@ -929,7 +1040,10 @@ class StudioRagLab:
                 "available": True,
                 "uploaded": True,
                 "process_local": True,
-                "note": "Uploaded documents are stored in this process only.",
+                "note": (
+                    "Uploaded and extracted in this process only; chunks are "
+                    "generated explicitly in Stage 2."
+                ),
             }
         )
         return payload
@@ -1164,9 +1278,28 @@ class StudioRagLab:
                 "boundary_policy must be continuous or page_aware."
             )
 
-        loaded, document = self._resolve_document(access, document_id)
+        upload = self.uploads.get_for_access(access.fingerprint(), document_id)
+        if upload is None:
+            shared = next(
+                (
+                    spec
+                    for spec in self.corpus_documents(access)
+                    if spec.id == document_id
+                ),
+                None,
+            )
+            if shared is not None:
+                raise StudioRequestError(
+                    "Chunking runs only on documents uploaded in this session; "
+                    "shared corpus documents are read-only reference material."
+                )
+            raise StudioNotFoundError("Document not found.")
+        loaded = upload.loaded
+        document = upload.public()
         started = time.perf_counter()
         results: List[Dict[str, Any]] = []
+        active_chunks: Optional[List[Chunk]] = None
+        active_strategy = ""
         for strategy in ordered:
             strategy_started = time.perf_counter()
             try:
@@ -1193,6 +1326,9 @@ class StudioRagLab:
                     }
                 )
                 continue
+            if active_chunks is None:
+                active_chunks = list(chunks)
+                active_strategy = strategy
             latency_ms = round((time.perf_counter() - strategy_started) * 1000, 2)
             previews: List[Dict[str, Any]] = []
             for chunk in chunks[:MAX_CHUNK_PREVIEWS]:
@@ -1280,6 +1416,77 @@ class StudioRagLab:
                     "chunks": previews,
                 }
             )
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        persisted: Dict[str, Any]
+        if active_chunks:
+            had_downstream = bool(
+                upload.workflow_embedding or upload.session_vectors
+            )
+            upload.chunks = active_chunks
+            upload.chunks_updated_at = _now_iso()
+            upload.chunk_config = {
+                "status": "completed",
+                "active_strategy": active_strategy,
+                "strategies": ordered,
+                "chunk_size": chunk_size,
+                "chunk_overlap": chunk_overlap,
+                "boundary_policy": policy,
+                "chunk_count": len(active_chunks),
+                "total_chars": sum(
+                    len(chunk.content) for chunk in active_chunks
+                ),
+                "total_tokens": sum(
+                    chunk.token_estimate for chunk in active_chunks
+                ),
+                "updated_at": upload.chunks_updated_at,
+            }
+            upload.workflow_embedding = {}
+            upload.session_vectors = []
+            upload.embedding = {
+                "status": "not_run",
+                "provider": None,
+                "model": None,
+                "dimensions": None,
+                "reason": (
+                    "Stage 2 chunking changed the active chunks; regenerate "
+                    "Stage 3 embeddings."
+                ),
+            }
+            upload.indexing = {
+                "status": "not_indexed",
+                "backend": "none",
+                "vector_store": "none",
+                "reason": (
+                    "Stage 2 chunking changed the active chunks; regenerate "
+                    "Stage 3 embeddings before session vectors exist."
+                ),
+            }
+            upload.durations = {
+                **dict(upload.durations),
+                "chunk_ms": latency_ms,
+            }
+            document = upload.public()
+            persisted = {
+                "document_id": upload.document_id,
+                "active_strategy": active_strategy,
+                "chunk_count": len(active_chunks),
+                "chunk_config": dict(upload.chunk_config),
+                "chunks_updated_at": upload.chunks_updated_at,
+                "downstream_invalidated": had_downstream,
+            }
+        else:
+            persisted = {
+                "document_id": upload.document_id,
+                "active_strategy": None,
+                "chunk_count": len(upload.chunks),
+                "chunk_config": dict(upload.chunk_config),
+                "chunks_updated_at": upload.chunks_updated_at or None,
+                "downstream_invalidated": False,
+                "note": (
+                    "No requested strategy succeeded; active chunks are "
+                    "unchanged."
+                ),
+            }
         return {
             "available": True,
             "document": document,
@@ -1290,7 +1497,8 @@ class StudioRagLab:
                 "boundary_policy": policy,
             },
             "strategies": results,
-            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "persisted": persisted,
+            "latency_ms": latency_ms,
             "measurement": {
                 "source": "real chunk_document execution",
                 "process_local": True,
@@ -1419,18 +1627,39 @@ class StudioRagLab:
         samples = [str(text) for text in (texts or []) if str(text).strip()]
         source = "request"
         document: Optional[Dict[str, Any]] = None
+        upload: Optional[UploadedDocument] = None
         if not samples:
             if not document_id:
                 raise StudioRequestError(
                     "Provide sample texts or document_id for embedding comparison."
                 )
-            loaded, document = self._resolve_document(access, document_id)
+            upload = self.uploads.get_for_access(
+                access.fingerprint(), document_id
+            )
+            if upload is None:
+                shared = next(
+                    (
+                        spec
+                        for spec in self.corpus_documents(access)
+                        if spec.id == document_id
+                    ),
+                    None,
+                )
+                if shared is not None:
+                    raise StudioRequestError(
+                        "Embeddings use the active chunks of a document "
+                        "uploaded in this session; shared corpus documents are "
+                        "reference material only."
+                    )
+                raise StudioNotFoundError("Document not found.")
+            if not upload.chunks:
+                raise StudioRequestError(
+                    "The selected document has no active chunks. Run Stage 2 "
+                    "chunking for this document before generating embeddings."
+                )
             source = "document"
-            try:
-                chunks = chunk_document(loaded, strategy="recursive")
-            except ChunkingError as exc:
-                raise StudioRequestError(str(exc)) from exc
-            samples = [chunk.content[:2000] for chunk in chunks[:8]]
+            document = upload.public()
+            samples = [chunk.content[:2000] for chunk in upload.chunks[:8]]
             if not samples:
                 raise StudioRequestError("Document has no chunks to embed.")
         if len(samples) > 8:
@@ -1444,11 +1673,16 @@ class StudioRagLab:
             raise StudioRequestError("query must be at most 8000 characters.")
 
         candidates: List[Dict[str, Any]] = []
+        primary_vectors: Optional[List[List[float]]] = None
+        primary_model = ""
         for dim in requested_dimensions:
             provider = FakeEmbeddingProvider(dimensions=dim)
             started = time.perf_counter()
             vectors = provider.embed_documents(samples)
             document_latency = round((time.perf_counter() - started) * 1000, 3)
+            if dim == requested_dimensions[0]:
+                primary_vectors = list(vectors)
+                primary_model = provider.model
             query_started = time.perf_counter()
             query_vector = provider.embed_query(query_text)
             query_latency = round((time.perf_counter() - query_started) * 1000, 3)
@@ -1714,10 +1948,90 @@ class StudioRagLab:
                         }
                     )
             candidates.append(ollama_candidate)
+        persisted: Optional[Dict[str, Any]] = None
+        vector_count = 0
+        if upload is not None and primary_vectors:
+            had_downstream = bool(
+                upload.workflow_embedding or upload.session_vectors
+            )
+            created_at = _now_iso()
+            records: List[Dict[str, Any]] = []
+            sampled_chunks = upload.chunks[: len(primary_vectors)]
+            for chunk, sample, vector in zip(
+                sampled_chunks, samples, primary_vectors
+            ):
+                rounded = [round(value, 6) for value in vector]
+                records.append(
+                    {
+                        "chunk_id": chunk.chunk_id,
+                        "ordinal": chunk.ordinal,
+                        "page": chunk.page,
+                        "section": chunk.section,
+                        "content_preview": sample[:240],
+                        "content_truncated": len(chunk.content) > 240,
+                        "char_count": len(chunk.content),
+                        "dimensions": len(rounded),
+                        "vector_preview": rounded[:12],
+                        "vector_norm": _vector_norm(rounded),
+                        "provider": "fake",
+                        "model": primary_model,
+                        "created_at": created_at,
+                    }
+                )
+            dimensions = len(primary_vectors[0]) if primary_vectors else 0
+            workflow = {
+                "status": "completed",
+                "provider": "fake",
+                "model": primary_model,
+                "dimensions": dimensions,
+                "sample_count": len(records),
+                "chunk_count": len(upload.chunks),
+                "document_id": upload.document_id,
+                "created_at": created_at,
+                "note": (
+                    "Offline fake-hash workflow embeddings generated from "
+                    "this document's active Stage 2 chunks for the current "
+                    "session; not written to shared FAISS or pgvector."
+                ),
+            }
+            upload.workflow_embedding = workflow
+            upload.embedding = {
+                "status": "completed",
+                "provider": "fake",
+                "model": primary_model,
+                "dimensions": dimensions,
+                "reason": "",
+                "sample_count": len(records),
+                "vector_count": len(records),
+                "created_at": created_at,
+            }
+            upload.session_vectors = records
+            upload.indexing = {
+                "status": "session_stored",
+                "backend": "session-vector-store",
+                "vector_store": "session",
+                "vector_count": len(records),
+                "indexed_at": created_at,
+                "reason": (
+                    "Workflow vectors are held in process memory for this "
+                    "caller and document only; shared FAISS and pgvector are "
+                    "not modified."
+                ),
+            }
+            document = upload.public()
+            vector_count = len(records)
+            persisted = {
+                "document_id": upload.document_id,
+                "workflow_embedding": dict(workflow),
+                "vector_count": vector_count,
+                "downstream_invalidated": had_downstream,
+            }
         return {
             "available": True,
             "source": source,
             "document": document,
+            "persisted": persisted,
+            "vector_count": vector_count,
             "sample_count": len(samples),
             "query": query_text[:200],
             "candidates": candidates,
@@ -2011,11 +2325,44 @@ class StudioRagLab:
                     "filename": item.filename,
                     "source_type": item.source_type,
                     "chunk_count": len(item.chunks),
+                    "vector_count": len(item.session_vectors),
                     "uploaded_at": item.uploaded_at,
                 }
                 for item in uploads
             ],
             "process_local": True,
+        }
+        session_documents: List[Dict[str, Any]] = []
+        session_vector_total = 0
+        for item in uploads:
+            vectors = [dict(record) for record in item.session_vectors]
+            session_vector_total += len(vectors)
+            if not vectors and not item.workflow_embedding:
+                continue
+            session_documents.append(
+                {
+                    "document_id": item.document_id,
+                    "filename": item.filename,
+                    "title": item.title,
+                    "chunk_count": len(item.chunks),
+                    "vector_count": len(vectors),
+                    "embedding": dict(item.embedding),
+                    "workflow_embedding": dict(item.workflow_embedding),
+                    "vectors": vectors,
+                }
+            )
+        session_payload = {
+            "available": True,
+            "scope": "access_fingerprint",
+            "documents": session_documents,
+            "document_count": len(session_documents),
+            "vector_count": session_vector_total,
+            "process_local": True,
+            "note": (
+                "Workflow embeddings produced in Stage 3 for your uploaded "
+                "documents this session; stored in process memory separately "
+                "from the shared FAISS index and pgvector."
+            ),
         }
         return {
             "available": True,
@@ -2023,6 +2370,7 @@ class StudioRagLab:
             "faiss": faiss_payload,
             "pgvector": pgvector_payload,
             "uploads": upload_payload,
+            "session": session_payload,
             "policy_version": RETRIEVAL_POLICY_VERSION,
         }
 
@@ -2094,9 +2442,13 @@ class StudioRagLab:
             ),
         }
 
-    def _upload_hits(self, access: RetrievalAccess) -> List[RetrievalHit]:
+    def _upload_hits(
+        self, access: RetrievalAccess, *, document_id: Optional[str] = None
+    ) -> List[RetrievalHit]:
         hits: List[RetrievalHit] = []
         for upload in self.uploads.list_for_access(access.fingerprint()):
+            if document_id and upload.document_id != document_id:
+                continue
             document_access = DocumentAccess(
                 tenant_id=upload.tenant_id, acl_tags=upload.acl_tags
             )
@@ -2161,16 +2513,76 @@ class StudioRagLab:
         k: int = 4,
         source: str = "configured",
         technique: str = "basic",
+        document_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         settings = self._settings_or_default()
+        if technique not in {
+            "basic",
+            "rewrite",
+            "decompose",
+            "hybrid",
+            "rerank",
+            "advanced",
+        }:
+            raise StudioRequestError(
+                "technique must be basic, rewrite, decompose, hybrid, rerank, or advanced."
+            )
         configured = self.retriever if hasattr(self.retriever, "search") else None
-        upload_hits = self._upload_hits(access)
+        notes: List[str] = []
+        sources_used: List[str] = []
+        scope_id = str(document_id or "").strip()
+        scope_kind = ""
+        scope_title = ""
+        upload_scope: Optional[UploadedDocument] = None
+        if scope_id:
+            upload_scope = self.uploads.get_for_access(
+                access.fingerprint(), scope_id
+            )
+            if upload_scope is not None:
+                scope_kind = "upload"
+                scope_title = upload_scope.title
+                if source == "configured":
+                    raise StudioRequestError(
+                        "The selected document is an uploaded document; choose "
+                        "source='uploads' or 'both' for document-scoped "
+                        "retrieval."
+                    )
+            else:
+                spec = next(
+                    (
+                        item
+                        for item in self.corpus_documents(access)
+                        if item.id == scope_id
+                    ),
+                    None,
+                )
+                if spec is None:
+                    raise StudioNotFoundError("Document not found.")
+                scope_kind = "shared_corpus"
+                scope_title = spec.title
+        scope_payload = (
+            {
+                "document_id": scope_id,
+                "kind": scope_kind,
+                "title": scope_title,
+                "restricted": True,
+            }
+            if scope_id
+            else {
+                "document_id": None,
+                "kind": "all_visible",
+                "title": "",
+                "restricted": False,
+            }
+        )
+        upload_hits = self._upload_hits(
+            access,
+            document_id=scope_id if scope_kind == "upload" else None,
+        )
         upload_retriever: Optional[SearchRetriever] = (
             _UploadRetriever(upload_hits) if upload_hits else None
         )
-        notes: List[str] = []
-        sources_used: List[str] = []
         base: Optional[SearchRetriever] = None
 
         if source == "configured":
@@ -2185,31 +2597,106 @@ class StudioRagLab:
                     ),
                     "hits": [],
                     "policy_version": RETRIEVAL_POLICY_VERSION,
+                    "scope": scope_payload,
                 }
             base = configured
             sources_used = ["configured"]
+            if scope_kind == "shared_corpus":
+                notes.append(
+                    "Document scope restricts configured retrieval results to "
+                    "the selected shared-corpus document."
+                )
         elif source == "uploads":
-            if upload_retriever is None:
+            if scope_kind == "shared_corpus":
                 return {
                     "available": False,
                     "source": source,
                     "technique": technique,
                     "query": query,
-                    "reason": "No uploaded documents are available for this caller.",
+                    "reason": (
+                        "The selected shared-corpus document is not one of "
+                        "your uploads."
+                    ),
                     "hits": [],
                     "policy_version": RETRIEVAL_POLICY_VERSION,
+                    "scope": scope_payload,
+                }
+            if upload_retriever is None:
+                if upload_scope is not None:
+                    reason = (
+                        "The selected uploaded document has no active chunks. "
+                        "Run Stage 2 chunking first."
+                    )
+                else:
+                    reason = (
+                        "No uploaded documents with active chunks are "
+                        "available for this caller. Upload a document and run "
+                        "Stage 2 chunking first."
+                    )
+                return {
+                    "available": False,
+                    "source": source,
+                    "technique": technique,
+                    "query": query,
+                    "reason": reason,
+                    "hits": [],
+                    "policy_version": RETRIEVAL_POLICY_VERSION,
+                    "scope": scope_payload,
                 }
             base = upload_retriever
             sources_used = ["uploads"]
         elif source == "both":
-            if configured is not None and upload_retriever is not None:
+            if scope_kind == "upload":
+                if upload_retriever is None:
+                    return {
+                        "available": False,
+                        "source": source,
+                        "technique": technique,
+                        "query": query,
+                        "reason": (
+                            "The selected uploaded document has no active "
+                            "chunks. Run Stage 2 chunking first."
+                        ),
+                        "hits": [],
+                        "policy_version": RETRIEVAL_POLICY_VERSION,
+                        "scope": scope_payload,
+                    }
+                base = upload_retriever
+                sources_used = ["uploads"]
+                notes.append(
+                    "Document scope restricts retrieval to the selected "
+                    "upload; shared corpus sources are excluded."
+                )
+            elif scope_kind == "shared_corpus":
+                if configured is None:
+                    return {
+                        "available": False,
+                        "source": source,
+                        "technique": technique,
+                        "query": query,
+                        "reason": (
+                            "Configured retriever is not available on this "
+                            "runtime."
+                        ),
+                        "hits": [],
+                        "policy_version": RETRIEVAL_POLICY_VERSION,
+                        "scope": scope_payload,
+                    }
+                base = configured
+                sources_used = ["configured"]
+                notes.append(
+                    "Document scope restricts retrieval to the selected "
+                    "shared-corpus document; uploads are excluded."
+                )
+            elif configured is not None and upload_retriever is not None:
                 base = _CombinedRetriever(configured, upload_retriever)
                 sources_used = ["configured", "uploads"]
             elif configured is not None:
                 base = configured
                 sources_used = ["configured"]
                 notes.append(
-                    "No uploaded documents; searched the configured retriever only."
+                    "No uploaded documents with active chunks; searched the "
+                    "configured retriever only."
                 )
             elif upload_retriever is not None:
                 base = upload_retriever
@@ -2224,31 +2711,24 @@ class StudioRagLab:
                     "technique": technique,
                     "query": query,
                     "reason": (
-                        "Neither a configured retriever nor caller uploads are available."
+                        "Neither a configured retriever nor uploaded documents "
+                        "with active chunks are available. Upload and run "
+                        "Stage 2 chunking, or configure a retriever."
                     ),
                     "hits": [],
                     "policy_version": RETRIEVAL_POLICY_VERSION,
+                    "scope": scope_payload,
                 }
         else:
             raise StudioRequestError(
                 "source must be configured, uploads, or both."
             )
 
-        if technique not in {
-            "basic",
-            "rewrite",
-            "decompose",
-            "hybrid",
-            "rerank",
-            "advanced",
-        }:
-            raise StudioRequestError(
-                "technique must be basic, rewrite, decompose, hybrid, rerank, or advanced."
-            )
-
         corpus: Optional[List[RetrievalHit]] = None
         if technique in {"hybrid", "advanced"}:
-            if source == "uploads":
+            if source == "uploads" or (
+                scope_kind == "upload" and source == "both"
+            ):
                 corpus = upload_hits
             else:
                 records, _denied, _scanned = self._faiss_docstore_records(access)
@@ -2271,12 +2751,18 @@ class StudioRagLab:
                             backend="faiss-docstore",
                         )
                         for document_access, metadata, content in records
+                        if not scope_id
+                        or str(metadata.get("document_id") or "") == scope_id
                     ]
                 if not corpus:
                     candidate_result, _latency = timed_search(
                         base, query, access=access, k=min(20, max(k * 3, 10))
                     )
-                    corpus = list(candidate_result.hits)
+                    corpus = [
+                        hit
+                        for hit in candidate_result.hits
+                        if not scope_id or hit.document_id == scope_id
+                    ]
                     notes.append(
                         "BM25 corpus built from vector candidates because no "
                         "authorized docstore/metadata corpus was available."
@@ -2392,21 +2878,27 @@ class StudioRagLab:
                 f"Retrieval failed: {str(exc) or exc.code}"
             ) from exc
 
+        result_hits = list(result.hits)
+        if scope_id:
+            result_hits = [
+                hit for hit in result_hits if hit.document_id == scope_id
+            ]
         hits = [
             {
                 **hit.citation(snippet_chars=240),
-                "rank": hit.rank,
+                "rank": index,
                 "backend": hit.backend or result.backend or backend,
             }
-            for hit in result.hits
+            for index, hit in enumerate(result_hits, start=1)
         ]
         scores = [
-            float(hit.score) for hit in result.hits if hit.score is not None
+            float(hit.score) for hit in result_hits if hit.score is not None
         ]
         return {
             "available": True,
             "source": source,
             "sources_used": sources_used,
+            "scope": scope_payload,
             "technique": technique,
             "query": query,
             "rewritten_query": rewritten_query,
@@ -2418,8 +2910,8 @@ class StudioRagLab:
             "hit_count": len(hits),
             "zero_hit": not hits,
             "top_score": (
-                round(float(result.hits[0].score), 4)
-                if result.hits and result.hits[0].score is not None
+                round(float(result_hits[0].score), 4)
+                if result_hits and result_hits[0].score is not None
                 else None
             ),
             "candidate_count": result.candidate_count,
@@ -2456,4 +2948,45 @@ class StudioRagLab:
             },
             "notes": notes,
             "process_local": True,
+        }
+
+    # -- session clearing --------------------------------------------------
+    def clear_session(self, access: RetrievalAccess) -> Dict[str, Any]:
+        """Remove every upload and derived artifact owned by this caller."""
+
+        access = ensure_retrieval_access(access)
+        fingerprint = access.fingerprint()
+        report = self.uploads.delete_for_access(fingerprint)
+        removed = dict(report.get("removed") or {})
+        errors = list(report.get("errors") or [])
+        preserved_documents = len(self.corpus_documents(access))
+        return {
+            "cleared": bool(report.get("cleared")) and not errors,
+            "scope": "access_fingerprint",
+            "removed": {
+                "uploaded_documents": int(removed.get("documents") or 0),
+                "extracted_documents": int(
+                    removed.get("extracted_documents") or 0
+                ),
+                "chunks": int(removed.get("chunks") or 0),
+                "embeddings": int(removed.get("embeddings") or 0),
+                "vectors": int(removed.get("vectors") or 0),
+                "temp_files": int(removed.get("temp_files_removed") or 0),
+            },
+            "preserved": {
+                "shared_corpus_documents": preserved_documents,
+                "other_callers": True,
+                "note": (
+                    "Shared/system corpus documents (including demo corpus "
+                    "documents) and other callers' uploads and experiments "
+                    "are preserved."
+                ),
+            },
+            "errors": errors,
+            "note": (
+                "Removed this caller's uploads, extracted content, chunks, "
+                "embeddings, and session vector records."
+                if bool(report.get("cleared"))
+                else "Some session data could not be removed."
+            ),
         }

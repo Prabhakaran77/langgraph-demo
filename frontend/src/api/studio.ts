@@ -124,8 +124,21 @@ export interface StudioUploadDocument {
   size_bytes: number | null
   uploaded_at: string
   block_count: number
+  extracted_chars?: number
+  extracted_token_estimate?: number
   chunk_count: number
   token_estimate: number
+  chunking?: {
+    status?: string
+    active_strategy?: string | null
+    chunk_count?: number
+    chunk_size?: number | null
+    chunk_overlap?: number | null
+    boundary_policy?: string | null
+    updated_at?: string | null
+    [key: string]: unknown
+  }
+  vector_count?: number
   page_count?: number
   section_count?: number
   sections?: string[]
@@ -191,6 +204,33 @@ export interface StudioFaissStatus {
   note?: string
 }
 
+export interface StudioSessionVector {
+  chunk_id: string
+  ordinal?: number
+  page?: number | null
+  section?: string
+  content_preview?: string
+  content_truncated?: boolean
+  char_count?: number
+  dimensions: number
+  vector_preview?: number[]
+  vector_norm?: number
+  provider?: string
+  model?: string
+  created_at?: string
+}
+
+export interface StudioSessionVectorDocument {
+  document_id: string
+  filename: string
+  title: string
+  chunk_count: number
+  vector_count: number
+  embedding: Record<string, unknown>
+  workflow_embedding: Record<string, unknown>
+  vectors: StudioSessionVector[]
+}
+
 export interface StudioVectorStore {
   available: boolean
   read_only: boolean
@@ -213,9 +253,19 @@ export interface StudioVectorStore {
       filename: string
       source_type: string
       chunk_count: number
+      vector_count?: number
       uploaded_at: string
     }>
     process_local?: boolean
+  }
+  session?: {
+    available: boolean
+    scope: string
+    documents: StudioSessionVectorDocument[]
+    document_count: number
+    vector_count: number
+    process_local: boolean
+    note: string
   }
   policy_version: string
 }
@@ -288,14 +338,42 @@ export interface StudioUploadBatchItem {
   available: boolean
   uploaded: boolean
   filename: string
+  title?: string
   document_id?: string
   error?: { message: string; stage: string }
   lifecycle?: StudioIngestionStage[]
+  extracted_chars?: number
+  extracted_token_estimate?: number
+  page_count?: number
   chunk_count?: number
   size_bytes?: number | null
   durations?: StudioUploadDocument['durations']
   embedding?: StudioEmbeddingStatus
   indexing?: StudioIndexingStatus
+}
+
+export interface StudioRagClearSessionRemoved {
+  uploaded_documents: number
+  extracted_documents: number
+  chunks: number
+  embeddings: number
+  vectors: number
+  temp_files: number
+  experiments?: number
+}
+
+export interface StudioRagClearSessionResponse {
+  cleared: boolean
+  scope: string
+  removed: StudioRagClearSessionRemoved
+  preserved: {
+    shared_corpus_documents: number
+    other_callers: boolean
+    note: string
+  }
+  errors: string[]
+  note: string
+  detail?: string
 }
 
 export interface StudioUploadBatchResponse {
@@ -485,6 +563,16 @@ export interface StudioChunkingStrategyResult {
   chunks: StudioChunkPreview[]
 }
 
+export interface StudioChunkingPersisted {
+  document_id: string
+  active_strategy: string | null
+  chunk_count: number
+  chunk_config: Record<string, unknown>
+  chunks_updated_at: string | null
+  downstream_invalidated: boolean
+  note?: string
+}
+
 export interface StudioChunkingRun {
   available: boolean
   document: Record<string, unknown>
@@ -495,6 +583,7 @@ export interface StudioChunkingRun {
     boundary_policy?: string
   }
   strategies: StudioChunkingStrategyResult[]
+  persisted?: StudioChunkingPersisted
   latency_ms: number
   measurement: { source: string; process_local: boolean }
 }
@@ -525,10 +614,19 @@ export interface StudioEmbeddingCandidate {
   note?: string
 }
 
+export interface StudioEmbeddingPersisted {
+  document_id: string
+  workflow_embedding: Record<string, unknown>
+  vector_count: number
+  downstream_invalidated: boolean
+}
+
 export interface StudioEmbeddingCompare {
   available: boolean
   source: string
   document: Record<string, unknown> | null
+  persisted?: StudioEmbeddingPersisted
+  vector_count?: number
   sample_count: number
   query: string
   candidates: StudioEmbeddingCandidate[]
@@ -552,9 +650,17 @@ export interface StudioRetrievalHit {
   backend?: string
 }
 
+export interface StudioRetrievalScope {
+  document_id: string | null
+  kind: string
+  title: string
+  restricted: boolean
+}
+
 export interface StudioRetrievalResponse {
   available: boolean
   source: string
+  scope?: StudioRetrievalScope
   sources_used?: string[]
   technique: string
   query: string
@@ -1131,6 +1237,7 @@ export interface StudioRetrievalRequest {
   k?: number
   source?: 'configured' | 'uploads' | 'both'
   technique?: string
+  document_id?: string
 }
 
 function withQuery(
@@ -1222,6 +1329,55 @@ export async function compareStudioEmbeddings(
 
 export async function getStudioVectorStore(): Promise<StudioVectorStore> {
   return readJson<StudioVectorStore>(await fetch('/api/studio/rag/vector-store'))
+}
+
+export async function clearStudioRagSession(): Promise<StudioRagClearSessionResponse> {
+  const response = await fetch('/api/studio/rag/session/clear', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+  })
+  if (!response.ok) {
+    let message = ''
+    try {
+      const payload = (await response.json()) as {
+        detail?: unknown
+        errors?: unknown
+      }
+      if (typeof payload.detail === 'string' && payload.detail.trim()) {
+        message = payload.detail
+      } else if (
+        Array.isArray(payload.errors) &&
+        payload.errors.length > 0
+      ) {
+        message = payload.errors.map((item) => String(item)).join(' ')
+      }
+    } catch {
+      // Fall through to the status-based message.
+    }
+    if (!message) {
+      if (response.status === 401) {
+        message = 'Sign in to use AI Agent Studio.'
+      } else if (response.status === 403) {
+        message = 'You do not have access to this Studio session.'
+      } else if (response.status >= 500) {
+        message =
+          'The learning session could not be fully cleared. Refresh and try again.'
+      } else {
+        message = 'The learning session could not be cleared.'
+      }
+    }
+    throw new Error(message)
+  }
+  const payload = await readJson<StudioRagClearSessionResponse>(response)
+  if (!payload.cleared) {
+    const errors = Array.isArray(payload.errors) ? payload.errors : []
+    throw new Error(
+      payload.detail ||
+        errors.join(' ') ||
+        'The learning session could not be fully cleared.',
+    )
+  }
+  return payload
 }
 
 export async function queryStudioRetrieval(
@@ -1374,9 +1530,16 @@ export async function getStudioAnalytics(): Promise<StudioAnalyticsResponse> {
 
 export async function listStudioExperiments(
   kind?: string,
+  documentId?: string,
 ): Promise<StudioExperimentList> {
   return readJson<StudioExperimentList>(
-    await fetch(withQuery('/api/studio/experiments', { limit: 50, kind })),
+    await fetch(
+      withQuery('/api/studio/experiments', {
+        limit: 50,
+        kind,
+        document_id: documentId,
+      }),
+    ),
   )
 }
 

@@ -178,6 +178,7 @@ class ExperimentStore:
         *,
         limit: int = 50,
         kind: Optional[str] = None,
+        document_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         fingerprint = str(access_fingerprint or "").strip()
         if not fingerprint:
@@ -189,6 +190,10 @@ class ExperimentStore:
         if kind:
             sql += " AND kind = ?"
             params.append(str(kind))
+        clean_document_id = str(document_id or "").strip()
+        if clean_document_id:
+            sql += " AND document_id = ?"
+            params.append(clean_document_id)
         sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
         params.append(limit)
         with db_connection(self.db_path) as conn:
@@ -222,6 +227,20 @@ class ExperimentStore:
                 (str(experiment_id), fingerprint),
             )
         return cursor.rowcount > 0
+
+    def delete_all_for_access(self, access_fingerprint: str) -> int:
+        """Delete every saved experiment belonging to one caller fingerprint."""
+
+        fingerprint = str(access_fingerprint or "").strip()
+        if not fingerprint:
+            return 0
+        self._ensure()
+        with db_connection(self.db_path) as conn:
+            cursor = conn.execute(
+                "DELETE FROM studio_experiments WHERE access_fingerprint = ?",
+                (fingerprint,),
+            )
+        return int(cursor.rowcount or 0)
 
     def count_for_access(self, access_fingerprint: str) -> int:
         fingerprint = str(access_fingerprint or "").strip()

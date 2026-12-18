@@ -1,6 +1,8 @@
 import { classNames } from '../lib/format'
+import type { Theme } from '../lib/theme'
 import Icon from './Icon'
 import StatusBadge from './StatusBadge'
+import ThemeToggle from './ThemeToggle'
 
 interface ChatHeaderProps {
   title: string
@@ -10,6 +12,8 @@ interface ChatHeaderProps {
   onToggleExecution: () => void
   onMenu: () => void
   onNew: () => void
+  theme: Theme
+  onChangeTheme: (theme: Theme) => void
 }
 
 export default function ChatHeader({
@@ -20,6 +24,8 @@ export default function ChatHeader({
   onToggleExecution,
   onMenu,
   onNew,
+  theme,
+  onChangeTheme,
 }: ChatHeaderProps) {
   return (
     <header className="chat-header">
@@ -50,6 +56,7 @@ export default function ChatHeader({
             Demo
           </StatusBadge>
         ) : null}
+        <ThemeToggle theme={theme} onChange={onChangeTheme} />
         <button
           type="button"
           className={classNames(

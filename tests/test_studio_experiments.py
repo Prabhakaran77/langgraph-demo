@@ -277,6 +277,73 @@ def test_list_can_filter_by_kind(temp_db) -> None:
     assert bad_limit.status_code == 422
 
 
+def test_list_can_filter_by_document_and_kind(temp_db) -> None:
+    client = _client(EMPLOYEE)
+    first = _save(client, name="first", document_id="upload-one")
+    _save(client, name="second", document_id="upload-two")
+    _save(client, name="first retrieval", kind="retrieval", document_id="upload-one")
+
+    by_document = client.get(
+        "/api/studio/experiments", params={"document_id": "upload-one"}
+    ).json()
+    assert by_document["count"] == 2
+    assert {
+        item["document_id"] for item in by_document["experiments"]
+    } == {"upload-one"}
+
+    combined = client.get(
+        "/api/studio/experiments",
+        params={"document_id": "upload-one", "kind": "retrieval"},
+    ).json()
+    assert combined["count"] == 1
+    assert combined["experiments"][0]["kind"] == "retrieval"
+
+    missing = client.get(
+        "/api/studio/experiments", params={"document_id": "upload-missing"}
+    ).json()
+    assert missing["count"] == 0
+
+    # Filters never cross the access boundary.
+    other = _client(OTHER)
+    assert (
+        other.get(
+            "/api/studio/experiments", params={"document_id": "upload-one"}
+        ).json()["count"]
+        == 0
+    )
+    assert _client(EMPLOYEE).get(
+        f"/api/studio/experiments/{first['id']}"
+    ).status_code == 200
+
+
+def test_delete_all_for_access_removes_only_that_callers_experiments(
+    temp_db,
+) -> None:
+    from support_agent.studio.experiments import ExperimentStore
+
+    store = ExperimentStore()
+    alice_one = store.save(
+        EMPLOYEE, name="alice one", kind="chunking", document_id="upload-a"
+    )
+    alice_two = store.save(
+        EMPLOYEE, name="alice two", kind="retrieval", document_id="upload-b"
+    )
+    bob = store.save(
+        OTHER, name="bob one", kind="embedding", document_id="upload-c"
+    )
+
+    assert store.delete_all_for_access(EMPLOYEE.fingerprint()) == 2
+    assert store.count_for_access(EMPLOYEE.fingerprint()) == 0
+    assert store.count_for_access(OTHER.fingerprint()) == 1
+    assert store.get_for_access(alice_one["id"], EMPLOYEE.fingerprint()) is None
+    assert store.get_for_access(alice_two["id"], EMPLOYEE.fingerprint()) is None
+    assert (
+        store.get_for_access(bob["id"], OTHER.fingerprint()) is not None
+    )
+    assert store.delete_all_for_access(EMPLOYEE.fingerprint()) == 0
+    assert store.delete_all_for_access("") == 0
+
+
 def test_compare_experiments_is_a_pure_function() -> None:
     left = {
         "id": "exp_a",

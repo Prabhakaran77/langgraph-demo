@@ -60,6 +60,41 @@ permission metadata, timestamps, timings, and internal IDs from the default view
 keeps its existing behavior, and the Chat header exposes a "Trace" toggle for the
 execution panel.
 
+### Appearance themes
+
+The shell supports explicit **Light** and **Dark** themes. An accessible two-option
+toggle is available in the sidebar footer ("Appearance"), the Chat header, and the
+Studio header so the theme can be changed from either view. The active theme is applied
+as `data-theme` plus `color-scheme` on the document root, persisted in
+`localStorage` (`nexus.theme`), and synchronized across tabs. An early inline script in
+`index.html` applies the stored theme before first paint to avoid a flash; dark remains
+the default when no preference is stored. Palette and structural surface tokens live
+in `src/index.css`, including the light overrides.
+
+### Collapsible navigation
+
+Both left navigation panels collapse independently into compact icon rails on
+desktop, freeing workspace width while preserving the active conversation, selected
+module, and all navigation actions:
+
+- **Main sidebar** (`Sidebar.tsx`) uses a chevron control in its header. Expanded
+  content is unchanged; when collapsed it becomes a `76px` rail that keeps new
+  conversation, conversation icons, AI Agent Studio, Platform console, demo toggle,
+  and a stacked Light/Dark theme toggle, with labels hidden until expanded.
+- **Studio module navigation** (`StudioNav.tsx`) uses a chevron control next to the
+  "Modules" heading. Expanded content is unchanged; when collapsed it becomes a `68px`
+  rail with icons, active-module highlighting, and tooltips.
+- Collapse states are owned by `App.tsx` through `usePersistentFlag` and stored
+  independently under `nexus.sidebar.collapsed.v1` and
+  `nexus.studio.nav.collapsed.v1`, surviving view switches and reloads.
+- Controls expose `aria-label`, `aria-expanded`, `aria-controls`, `title` tooltips,
+  and keyboard activation. Panel widths transition with the shared easing token;
+  reduced-motion preferences disable motion.
+- Collapsing is desktop-only: the main sidebar is an off-canvas drawer at
+  `max-width: 1023px`, and the Studio nav switches to a horizontal scrollable strip
+  at `max-width: 860px`, where the rail controls and collapsing are disabled while
+  stored preferences remain untouched.
+
 ## Backend package layout
 
 ```
@@ -96,14 +131,15 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 | --- | --- | --- |
 | GET | `/api/studio/overview` | Compact capability/data-source summary |
 | GET | `/api/studio/rag` | Accessible corpus + uploaded documents, backend and embedding availability (including local Ollama status) |
-| POST | `/api/studio/rag/documents` | Upload document JSON (`filename`, `content` or `content_base64`) |
-| POST | `/api/studio/rag/documents/batch` | Ingest a folder (up to 20 files / 10 MB) with per-file lifecycle and independent failures |
-| POST | `/api/studio/rag/chunking/run` | Run real chunking strategy comparison on a document |
-| GET | `/api/studio/rag/documents/{document_id}` | Parsed blocks, sections, normalization report, lifecycle, chunks, PDF page diagnostics; `text_limit` controls block text length |
-| POST | `/api/studio/rag/embedding/compare` | Measured embedding candidate comparison with actual vector values |
-| GET | `/api/studio/rag/vector-store` | Inspect configured FAISS/pgvector/upload state with ACL checks, including authorized FAISS vector values |
-| POST | `/api/studio/rag/retrieval/query` | Real retrieval query + advanced technique execution |
-| GET | `/api/studio/experiments` | Caller-scoped saved experiments |
+| POST | `/api/studio/rag/documents` | Upload document JSON (`filename`, `content` or `content_base64`); parses and extracts text only |
+| POST | `/api/studio/rag/documents/batch` | Ingest a folder (up to 20 files / 10 MB) with per-file extraction results and independent failures |
+| POST | `/api/studio/rag/chunking/run` | Run real chunking strategy comparison on a caller-owned upload and persist the first successful strategy as its active chunks |
+| GET | `/api/studio/rag/documents/{document_id}` | Parsed blocks, sections, normalization report, lifecycle, PDF page diagnostics; `text_limit` controls block text length |
+| POST | `/api/studio/rag/embedding/compare` | Measured embedding candidate comparison with actual vector values; with `document_id`, persists workflow embeddings and per-chunk session vectors |
+| GET | `/api/studio/rag/vector-store` | Inspect this caller's session vectors plus read-only shared FAISS/pgvector state with ACL checks |
+| POST | `/api/studio/rag/retrieval/query` | Real retrieval query + advanced technique execution; `document_id` restricts results to one upload or shared-corpus document |
+| POST | `/api/studio/rag/session/clear` | Clear only this caller's RAG learning session; `DELETE /api/studio/rag/session` is an alias |
+| GET | `/api/studio/experiments` | Caller-scoped saved experiments; optional `kind` and `document_id` filters |
 | POST | `/api/studio/experiments` | Save an experiment configuration + measured metrics |
 | GET | `/api/studio/experiments/compare` | Compare two caller-owned experiments and flag stale stages |
 | GET | `/api/studio/experiments/{experiment_id}` | Caller-owned experiment detail (404 otherwise) |
@@ -129,41 +165,48 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 
 - **Corpus documents** come from `corpus/manifest.yaml` and are filtered per document
   using `authorize_document(DocumentAccess(...), access)`.
-- **Uploads** accept Markdown, HTML, plain text, or base64 PDF up to 2 MB. They are
-  parsed with the existing loader logic, stored process-locally under the caller's
-  access fingerprint, and given caller tenant/ACL metadata. Other callers cannot list
-  or retrieve them. A folder (or multi-file) upload posts every file to
-  `/api/studio/rag/documents/batch`; each file is processed independently, so one
-  failure does not abort the folder, and every result carries its own measured
-  `received → parsed → chunked → stored` lifecycle (status, timings, detail,
-  warnings, and sanitized error). The learner UI lists only files uploaded in the
-  current session (scoped to the caller), not the whole corpus inventory, while the
-  accessible corpus remains available to the configured retriever through the API.
-- **Embedding and indexing are reported honestly.** Uploads are retrieved with BM25
-  lexical search over an in-memory chunk index; they are not embedded and not written
-  to FAISS or pgvector, so the document payload reports `embedding.status=not_run`
-  with a reason and `indexing.backend=uploads-bm25` instead of a fake success. The
-  Embedding step can generate real vectors from typed text or uploaded chunks for
-  inspection, but that does not index the upload; the Vector storage and Retrieval
-  steps explain the distinction.
-- **RAG Studio layout** is a guided six-stage stepper: Upload → Chunking → Embeddings
-  → Vector storage → Retrieval → Compare. All stage panels stay mounted (inactive
-  panels hidden), with a shared active-document context for session uploads and a
-  guided previous/next footer. The RAG settings card and corpus inventory are not
-  shown in the learner view; technical settings and upload metadata live in closed
-  `<details>` disclosures.
-- **Document inspection** re-runs the real loader and returns structured blocks with
-  page/section/char/token counts, the section inventory, and a normalization report
-  (including the original text sample for text uploads next to the normalized
-  blocks). For uploads it also returns the stored chunk IDs, page/section provenance,
-  chunk text, and the ingestion lifecycle. `text_limit` raises the per-block text cap
-  up to 20,000 characters under a 200,000-character total budget. For PDFs it also
-  returns per-page diagnostics (raw vs cleaned characters, kept vs removed lines, and
-  the removed running headers/footers/page numbers) so nothing is silently dropped.
-  The learner view renders lifecycle steps, clickable stored-chunk boxes with actual
-  text, source, page/section, size, overlap, and a creation explanation, plus
-  extracted blocks; checksums, IDs, tenant/ACL metadata, timestamps, timings, and PDF
-  diagnostics stay in closed `<details>` disclosures.
+- **Uploads are extraction-only.** Uploads accept Markdown, HTML, plain text, or
+  base64 PDF up to 2 MB. They are parsed with the existing loader logic, stored
+  process-locally under the caller's access fingerprint, and given caller
+  tenant/ACL metadata. Other callers cannot list or retrieve them. The upload
+  lifecycle stops at `received → parsed → stored`: `chunk_count=0`,
+  `token_estimate=0`, `chunks=[]`, `chunking.status=not_run`,
+  `embedding.status=not_run`, and `indexing.backend=none`/`vector_store=none`.
+  Extracted character and token estimates are reported instead. A folder (or
+  multi-file) upload posts every file to `/api/studio/rag/documents/batch`; each
+  file is processed independently, so one failure does not abort the folder.
+  Chunk generation happens only in Stage 2 or through explicit chunking.
+- **Each stage owns its output.** Stage 2 (`chunking/run`) is the only place
+  uploads are chunked: it persists the first successful strategy's chunks and
+  config on the caller-owned upload, resets downstream workflow embeddings and
+  session vectors, and reports `persisted` (`active_strategy`, `chunk_count`,
+  `chunk_config`, `chunks_updated_at`, `downstream_invalidated`). Shared corpus
+  documents are read-only reference material and are rejected with 422. Stage 3
+  (`embedding/compare` with `document_id`) requires a caller-owned upload with
+  active chunks, generates offline `fake-hash` workflow embeddings from its first
+  ≤8 active chunks, and stores per-chunk session vectors. Shared FAISS and
+  pgvector are never modified by the workflow.
+- **RAG Studio layout** is a guided six-stage stepper: Upload → Chunking →
+  Embeddings → Vector storage → Retrieval → Compare. Only the active stage is
+  rendered; every stage shows only its own inputs, controls, and output. Each
+  step reports `Current`, `Completed`, `Available`, or `Waiting`, and stages
+  whose prerequisites are missing are disabled with the reason. A shared
+  active-document context flows through the stages; changing an earlier stage
+  invalidates downstream results (a Stage 2 config change blocks
+  embeddings/vector storage/retrieval until the next successful run; a Stage 3
+  vector-size change blocks vector storage). The header exposes **Start fresh**,
+  which asks for confirmation and then clears this caller's RAG session. The RAG
+  settings card and corpus inventory are not shown in the learner view.
+- **Document inspection** re-runs the real loader and returns structured blocks
+  with page/section/char/token counts, the section inventory, and a
+  normalization report (including the original text sample for text uploads next
+  to the normalized blocks). `text_limit` raises the per-block text cap up to
+  20,000 characters under a 200,000-character total budget. For PDFs it also
+  returns per-page diagnostics (raw vs cleaned characters, kept vs removed lines,
+  and the removed running headers/footers/page numbers) so nothing is silently
+  dropped. Stage 1 uses this only for a simple extracted-text preview; it does not
+  render chunks, lifecycle, embedding, indexing, or technical metadata. Those
+  concerns belong to later stages.
 - **Chunking strategies** preserve existing `recursive`, `heading`, and
   `sentence` behavior. `fixed` is now document-level: windows of the configured size
   run across page/section boundaries (they no longer restart per block), the
@@ -176,7 +219,12 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   size, overlap, and boundary mode: fixed, recursive, sentence, heading, structure,
   sliding window, embedding-similarity probe, and parent–child. Chunks are shown as
   clickable visual boxes with actual text and provenance, and strategy results can be
-  switched or compared. Additive strategies are:
+  switched or compared. Chunking runs only when the learner explicitly executes it:
+  the UI validates a positive chunk size and `0 ≤ overlap < size`, always sends the
+  resolved values (plus the boundary policy for `fixed`), and shows only the current
+  document's run result. Editing the strategy or parameters after a run clears that
+  displayed result and marks downstream stages stale until a successful run saves
+  new active chunks. Additive strategies are:
   - `structure`: one chunk per structural section/block, recursive split only when a
     block exceeds the size limit;
   - `sliding_window`: deterministic overlapping character windows with clean-boundary
@@ -200,35 +248,52 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   `/api/tags` probe only when configured, and measured calls use `/api/embed` with a
   legacy `/api/embeddings` fallback. Without configuration Ollama is reported as
   unavailable/not configured without probing. Malformed or non-finite vectors fail
-  closed. The lab can embed typed text or selected chunks from an uploaded session
-  document and compare models side by side.
-- **Vector store inspection** reads the real FAISS index metadata/docstore (filtered
-  by document authorization), pgvector status when configured, and the caller's
-  uploaded chunk state. For up to the first five authorized FAISS records it
-  reconstructs and returns the stored vector values (with 12-value previews for
-  other authorized records); unauthorized records are never listed and their
-  vectors are never returned. Uploads are shown honestly as keyword-searchable
-  BM25 text only, not vector-indexed. The learner view walks through the
-  document → text → chunk → embedding → metadata → stored-record chain, lets users
-  click real authorized records to inspect vectors and provenance, and keeps index
-  internals, schema names, ACL/tenant metadata, IDs, and policy versions in closed
+  closed. Stage 3 embeds the active chunks of the current session document and
+  persists the resulting session vectors; candidates are compared side by side.
+- **Vector store inspection** returns a `session` section separate from the shared
+  `faiss`/`pgvector` sections: it is scoped to the caller's access fingerprint and
+  lists the current document's workflow embedding and per-chunk session vectors
+  (`document_count`, `vector_count`, `process_local`, `note`). Shared FAISS
+  metadata/docstore records are still filtered by document authorization; for up
+  to the first five authorized records the stored vector values are reconstructed
+  (12-value previews otherwise), and unauthorized records and vectors are never
+  returned. The learner view shows the educational chain and the current
+  document's session vectors first; shared/system FAISS and pgvector records live
+  in a clearly labelled, collapsed read-only reference disclosure. Index internals,
+  schema names, ACL/tenant metadata, IDs, and policy versions stay in closed
   `<details>` disclosures.
-- **Retrieval Playground** can query the configured retriever, caller uploads, or both.
-  Techniques use existing modules: basic search, query rewrite, decomposition, BM25
-  hybrid fusion, lexical reranking, and the advanced RAG pipeline. Responses include
-  hits/citations, latency, backend, candidate/denied counts, fallback flags, stage
-  metadata, and policy version. The learner view shows a simple query form with
-  top-k, source, and technique choices, displays clickable result cards with
-  provenance, reports what actually ran (including rewritten queries or
-  sub-queries), and explains each backend's score formula. BM25 upload search reports
-  that no query embedding was created because lexical scoring does not embed.
-  Query-embedding previews are only produced when safe (a deterministic fake
-  embedder); otherwise the response explains why the embedding is not observable
-  instead of triggering a live provider call.
+- **Retrieval Playground** searches either the current session document
+  (`source=uploads` plus `document_id`) or the shared knowledge base
+  (`source=configured`). The response always includes a `scope` object
+  (`document_id`, `kind`, `title`, `restricted`) and results are filtered to that
+  scope. Techniques use existing modules: basic search, query rewrite,
+  decomposition, BM25 hybrid fusion, lexical reranking, and the advanced RAG
+  pipeline. Responses include hits/citations, latency, backend, candidate/denied
+  counts, fallback flags, stage metadata, notes, and policy version. The learner
+  view shows a simple query form with top-k, scope, and technique choices, clears
+  stale results whenever the scope/query/technique changes, displays clickable
+  result cards with provenance, reports what actually ran (including rewritten
+  queries or sub-queries), and explains each backend's score formula. BM25 upload
+  search reports that no query embedding was created because lexical scoring does
+  not embed. Query-embedding previews are only produced when safe (a deterministic
+  fake embedder); otherwise the response explains why the embedding is not
+  observable instead of triggering a live provider call.
 - **Experiments** are stored in the existing SQLite database and scoped by access
-  fingerprint. Comparing two runs flags changed stages and marks downstream
-  artifacts stale: chunking → embedding/index/retrieval; embedding → index/retrieval;
-  vector store → index/retrieval; retrieval-only changes → retrieval.
+  fingerprint; the list supports `kind` and `document_id` filters, and the Compare
+  stage requests only the current document's runs. Comparing two runs flags
+  changed stages and marks downstream artifacts stale: chunking →
+  embedding/index/retrieval; embedding → index/retrieval; vector store →
+  index/retrieval; retrieval-only changes → retrieval.
+- **Start fresh / clear session** calls `clear_session` for the caller's access
+  fingerprint. It removes that caller's uploads, extracted documents, chunks,
+  embeddings, session vectors, owned temp files, retrieval-derived artifacts, and
+  saved experiments. Shared/system corpus documents (including seeded demo
+  documents) and other callers' uploads, vectors, and experiments are preserved.
+  The report is fail-closed: `cleared` is true only when every removal succeeded;
+  on failure the API returns HTTP 500 with `cleared:false`, sanitized `errors`, and
+  `removed`/`preserved` counts, and the UI shows the error instead of a success
+  message. After a successful clear the workspace remounts at Stage 1 with empty
+  results.
 
 ## Execution transparency
 
@@ -301,7 +366,17 @@ Dedicated tests:
   and graph/format helpers.
 - Frontend static-render/component suites:
   `RagLearningLabs.test.ts` (strategy explanations, chunks, embedding candidates,
-  vector store, retrieval results/scores, document inspector, evaluation report),
+  vector store session records, retrieval results/scores and scopes,
+  extraction-only document inspector, evaluation report),
   `ModuleViews.test.ts` (progressive-disclosure checks for the nine module views),
-  `RagStudioView.overview.test.ts` (session-uploads-only view and staged panels),
-  `ChunkingPlayground.test.ts`, and `RagStudioView.test.ts`.
+  `RagStudioView.overview.test.ts` (six-stage gating/invalidation via
+  `resolveRagStages`, Stage 1 extraction-only view, strict single-stage rendering),
+  `StudioConfirmDialog.test.ts` (accessible Start fresh confirmation, busy and
+  failure states), `ChunkingPlayground.test.ts`, and `RagStudioView.test.ts`.
+- `frontend/src/lib/theme.test.ts` and `frontend/src/components/ThemeToggle.test.ts` —
+  theme normalization, bootstrap/storage behavior, document application, and
+  light/dark option rendering.
+- `frontend/src/lib/layout.test.ts`, `frontend/src/components/Sidebar.test.ts`, and
+  `frontend/src/components/studio/StudioNav.test.ts` — independent sidebar/Studio nav
+  persistence keys and storage fallbacks, collapsed rail controls and labels, active
+  module preservation, tooltips, and collapse/expand accessibility attributes.

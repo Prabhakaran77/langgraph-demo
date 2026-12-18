@@ -1,3 +1,4 @@
+import { useEffect, useId, useRef } from 'react'
 import type { ReactNode } from 'react'
 
 import type { StudioAdminBox } from '../../api/studio'
@@ -310,6 +311,96 @@ export function AdminBoxCard({
         <KeyValueList data={body} />
       )}
     </StudioCard>
+  )
+}
+
+export function StudioConfirmDialog({
+  open,
+  title,
+  description,
+  children,
+  confirmLabel,
+  busyLabel = 'Clearing…',
+  cancelLabel = 'Cancel',
+  busy = false,
+  error = '',
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean
+  title: string
+  description: string
+  children?: ReactNode
+  confirmLabel: string
+  busyLabel?: string
+  cancelLabel?: string
+  busy?: boolean
+  error?: string
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const titleId = useId()
+  const descriptionId = useId()
+  const cancelRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    cancelRef.current?.focus()
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) {
+        event.preventDefault()
+        onCancel()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [open, busy, onCancel])
+
+  if (!open) return null
+
+  return (
+    <div
+      className="studio__dialog-overlay"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onCancel()
+      }}
+    >
+      <div
+        className="studio__dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+      >
+        <h3 id={titleId}>{title}</h3>
+        <p id={descriptionId}>{description}</p>
+        {children ? <div className="studio__dialog-body">{children}</div> : null}
+        {error ? <InlineError message={error} /> : null}
+        <div className="studio__dialog-actions">
+          <button
+            type="button"
+            ref={cancelRef}
+            className="studio__button studio__button--ghost"
+            onClick={onCancel}
+            disabled={busy}
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className="studio__button studio__button--danger"
+            onClick={onConfirm}
+            disabled={busy}
+          >
+            {busy ? busyLabel : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 

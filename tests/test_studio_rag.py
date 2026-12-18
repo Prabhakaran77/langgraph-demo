@@ -88,6 +88,8 @@ def test_rag_endpoints_require_authentication(temp_db) -> None:
 
     assert client.get("/api/studio/rag").status_code == 401
     assert client.get("/api/studio/rag/vector-store").status_code == 401
+    assert client.post("/api/studio/rag/session/clear").status_code == 401
+    assert client.delete("/api/studio/rag/session").status_code == 401
     assert (
         client.post(
             "/api/studio/rag/documents",
@@ -112,7 +114,7 @@ def test_rag_endpoints_share_the_rate_limiter(temp_db) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_markdown_upload_is_chunked_and_listed(temp_db) -> None:
+def test_markdown_upload_extracts_only_and_is_listed(temp_db) -> None:
     client = _client()
     body = _upload(client)
 
@@ -123,14 +125,19 @@ def test_markdown_upload_is_chunked_and_listed(temp_db) -> None:
     assert body["tenant_id"] == "demo"
     assert body["acl_tags"] == ["employee"]
     assert body["synthetic"] is True
-    assert body["chunk_count"] >= 1
-    assert body["token_estimate"] > 0
+    assert body["chunk_count"] == 0
+    assert body["token_estimate"] == 0
+    assert body["extracted_chars"] > 0
+    assert body["extracted_token_estimate"] > 0
+    assert body["chunking"]["status"] == "not_run"
+    assert body["vector_count"] == 0
     assert body["process_local"] is True
-    assert "this process only" in body["note"]
+    assert "Stage 2" in body["note"]
 
     overview = client.get("/api/studio/rag").json()
     assert overview["uploads"]["count"] == 1
     assert overview["uploads"]["documents"][0]["document_id"] == body["document_id"]
+    assert overview["uploads"]["documents"][0]["chunk_count"] == 0
     assert overview["uploads"]["process_local"] is True
     # The manifest corpus is filtered by the real authorization policy.
     assert overview["corpus"]["available"] is True
@@ -141,7 +148,9 @@ def test_markdown_upload_is_chunked_and_listed(temp_db) -> None:
     )
 
 
-def test_text_upload_normalizes_paragraph_blocks(temp_db) -> None:
+def test_text_upload_normalizes_paragraph_blocks_without_chunking(
+    temp_db,
+) -> None:
     client = _client()
     body = _upload(
         client,
@@ -151,7 +160,9 @@ def test_text_upload_normalizes_paragraph_blocks(temp_db) -> None:
 
     assert body["source_type"] == "text"
     assert body["block_count"] == 2
-    assert body["chunk_count"] >= 2
+    assert body["chunk_count"] == 0
+    assert body["extracted_chars"] > 0
+    assert body["chunking"]["status"] == "not_run"
 
 
 def test_upload_validation_errors_are_422(temp_db) -> None:
@@ -305,6 +316,13 @@ def test_chunking_rejects_unknown_strategy_and_foreign_document(temp_db) -> None
     )
     assert missing.status_code == 404
 
+    shared = client.post(
+        "/api/studio/rag/chunking/run",
+        json={"document_id": "doc-vpn-user-guide", "strategies": ["recursive"]},
+    )
+    assert shared.status_code == 422
+    assert "uploaded in this session" in shared.json()["detail"]
+
 
 def test_uploads_are_scoped_to_the_access_fingerprint(temp_db) -> None:
     current = {"access": EMPLOYEE}
@@ -379,19 +397,59 @@ def test_embedding_compare_measures_offline_and_reports_live_unavailable(
     assert "ALLOW_LIVE_PROVIDER_CALLS" in live[0]["reason"]
 
 
-def test_embedding_compare_can_use_an_uploaded_document(temp_db, monkeypatch) -> None:
+def test_embedding_compare_uses_active_stage_two_chunks_for_an_upload(
+    temp_db, monkeypatch
+) -> None:
     monkeypatch.delenv("ALLOW_LIVE_PROVIDER_CALLS", raising=False)
     client = _client()
     document = _upload(client)
 
-    body = client.post(
+    before_chunking = client.post(
         "/api/studio/rag/embedding/compare",
         json={"document_id": document["document_id"], "dimensions": [32]},
-    ).json()
+    )
+    assert before_chunking.status_code == 422
+    assert "Stage 2 chunking" in before_chunking.json()["detail"]
 
+    chunking = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document["document_id"],
+            "strategies": ["recursive"],
+            "chunk_size": 80,
+            "chunk_overlap": 10,
+        },
+    )
+    assert chunking.status_code == 200, chunking.text
+    chunk_count = chunking.json()["persisted"]["chunk_count"]
+
+    response = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"document_id": document["document_id"], "dimensions": [32]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
     assert body["source"] == "document"
     assert body["document"]["document_id"] == document["document_id"]
-    assert body["sample_count"] >= 1
+    assert body["sample_count"] == min(8, chunk_count)
+    assert body["persisted"]["document_id"] == document["document_id"]
+    assert body["vector_count"] == min(8, chunk_count)
+    assert body["document"]["vector_count"] == body["vector_count"]
+    assert body["document"]["embedding"]["status"] == "completed"
+    assert body["document"]["indexing"]["vector_store"] == "session"
+
+    shared = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"document_id": "doc-vpn-user-guide", "dimensions": [32]},
+    )
+    assert shared.status_code == 422
+    assert "shared corpus" in shared.json()["detail"]
+
+    missing = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"document_id": "upload-missing", "dimensions": [32]},
+    )
+    assert missing.status_code == 404
 
 
 def test_embedding_compare_validation(temp_db) -> None:
@@ -543,9 +601,62 @@ def test_vector_store_reports_upload_state_and_missing_faiss(temp_db, monkeypatc
     assert "reason" in body["faiss"]
     assert body["uploads"]["available"] is True
     assert body["uploads"]["count"] == 1
-    assert body["uploads"]["chunk_count"] == document["chunk_count"]
+    assert body["uploads"]["chunk_count"] == document["chunk_count"] == 0
     assert body["uploads"]["documents"][0]["document_id"] == document["document_id"]
+    assert body["session"]["available"] is True
+    assert body["session"]["scope"] == "access_fingerprint"
+    assert body["session"]["vector_count"] == 0
+    assert body["session"]["documents"] == []
     assert body["policy_version"]
+
+
+def test_vector_store_reports_session_vectors_from_stage_three(
+    temp_db, monkeypatch
+) -> None:
+    monkeypatch.delenv("ALLOW_LIVE_PROVIDER_CALLS", raising=False)
+    client = _client()
+    document = _upload(client)
+    chunking = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document["document_id"],
+            "strategies": ["recursive"],
+            "chunk_size": 80,
+            "chunk_overlap": 10,
+        },
+    )
+    assert chunking.status_code == 200, chunking.text
+
+    before_embedding = client.get("/api/studio/rag/vector-store").json()
+    assert before_embedding["session"]["vector_count"] == 0
+    assert before_embedding["uploads"]["chunk_count"] >= 1
+
+    embedded = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"document_id": document["document_id"], "dimensions": [16]},
+    )
+    assert embedded.status_code == 200, embedded.text
+    vector_count = embedded.json()["vector_count"]
+    assert vector_count >= 1
+
+    body = client.get("/api/studio/rag/vector-store").json()
+    session = body["session"]
+    assert session["vector_count"] == vector_count
+    assert session["document_count"] == 1
+    session_document = session["documents"][0]
+    assert session_document["document_id"] == document["document_id"]
+    assert session_document["vector_count"] == vector_count
+    assert session_document["embedding"]["status"] == "completed"
+    assert session_document["workflow_embedding"]["dimensions"] == 16
+    record = session_document["vectors"][0]
+    assert record["chunk_id"].startswith("chk_")
+    assert record["dimensions"] == 16
+    assert len(record["vector_preview"]) == 12
+    assert record["vector_norm"] > 0
+    assert record["content_preview"]
+    # The shared stores remain read-only and separate from session vectors.
+    assert body["faiss"]["available"] is False
+    assert body["pgvector"]["available"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -556,6 +667,11 @@ def test_vector_store_reports_upload_state_and_missing_faiss(temp_db, monkeypatc
 def test_retrieval_over_uploads_executes_real_queries(temp_db) -> None:
     client = _client()
     document = _upload(client)
+    chunking = client.post(
+        "/api/studio/rag/chunking/run",
+        json={"document_id": document["document_id"], "strategies": ["recursive"]},
+    )
+    assert chunking.status_code == 200, chunking.text
 
     basic = client.post(
         "/api/studio/rag/retrieval/query",
@@ -566,6 +682,7 @@ def test_retrieval_over_uploads_executes_real_queries(temp_db) -> None:
     assert body["available"] is True
     assert body["source"] == "uploads"
     assert body["sources_used"] == ["uploads"]
+    assert body["scope"]["restricted"] is False
     assert body["backend"] == "uploads-bm25"
     assert body["hit_count"] >= 1
     assert body["zero_hit"] is False
@@ -595,6 +712,34 @@ def test_retrieval_over_uploads_executes_real_queries(temp_db) -> None:
     )
     assert decompose.status_code == 200
     assert decompose.json()["subqueries"]
+
+
+def test_retrieval_requires_active_chunks_for_uploads(temp_db) -> None:
+    client = _client()
+    document = _upload(client)
+
+    unchunked = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={"query": "restart VPN client", "source": "uploads"},
+    )
+    assert unchunked.status_code == 200
+    body = unchunked.json()
+    assert body["available"] is False
+    assert "active chunks" in body["reason"]
+    assert "Stage 2 chunking" in body["reason"]
+
+    scoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "restart VPN client",
+            "source": "uploads",
+            "document_id": document["document_id"],
+        },
+    )
+    assert scoped.status_code == 200
+    assert scoped.json()["available"] is False
+    assert scoped.json()["scope"]["kind"] == "upload"
+    assert scoped.json()["scope"]["restricted"] is True
 
 
 def test_retrieval_reports_unavailable_sources_and_validation(temp_db) -> None:
@@ -674,6 +819,14 @@ def test_retrieval_uses_the_configured_platform_retriever(temp_db) -> None:
     assert body["hits"][0]["document_id"] == "doc-vpn"
 
     client_upload = _upload(client)
+    chunking = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": client_upload["document_id"],
+            "strategies": ["recursive"],
+        },
+    )
+    assert chunking.status_code == 200, chunking.text
     both = client.post(
         "/api/studio/rag/retrieval/query",
         json={"query": "install vpn", "source": "both"},
@@ -861,7 +1014,12 @@ def test_embedding_compare_returns_actual_vector_previews(temp_db, monkeypatch) 
 
 def test_retrieval_reports_lifecycle_stages_for_uploads(temp_db) -> None:
     client = _client()
-    _upload(client)
+    document = _upload(client)
+    chunking = client.post(
+        "/api/studio/rag/chunking/run",
+        json={"document_id": document["document_id"], "strategies": ["recursive"]},
+    )
+    assert chunking.status_code == 200, chunking.text
 
     body = client.post(
         "/api/studio/rag/retrieval/query",
@@ -965,20 +1123,25 @@ def test_upload_reports_measured_lifecycle_and_honest_embedding_status(
     body = _upload(client)
 
     stages = [stage["stage"] for stage in body["lifecycle"]]
-    assert stages == ["received", "parsed", "chunked", "stored"]
+    assert stages == ["received", "parsed", "stored"]
     for stage in body["lifecycle"]:
         assert stage["status"] == "completed"
         assert stage["duration_ms"] is not None and stage["duration_ms"] >= 0
         assert stage["started_at"] and stage["ended_at"]
         assert stage["error"] is None
     assert body["durations"]["parse_ms"] is not None
-    assert body["durations"]["chunk_ms"] is not None
+    assert body["durations"]["chunk_ms"] is None
     assert body["durations"]["total_ms"] >= 0
-    # Nothing is faked: uploads are not embedded or written to a vector store.
+    assert body["chunk_count"] == 0
+    assert body["extracted_chars"] > 0
+    assert body["extracted_token_estimate"] > 0
+    assert body["chunking"]["status"] == "not_run"
+    # Nothing is faked: uploads are parsed only; no chunking or embedding yet.
     assert body["embedding"]["status"] == "not_run"
     assert body["embedding"]["dimensions"] is None
-    assert body["embedding"]["reason"]
-    assert body["indexing"]["backend"] == "uploads-bm25"
+    assert "Stage 3" in body["embedding"]["reason"]
+    assert body["indexing"]["status"] == "not_indexed"
+    assert body["indexing"]["backend"] == "none"
     assert body["indexing"]["vector_store"] == "none"
     assert body["section_count"] >= 1
     assert body["page_count"] == 0  # Markdown blocks carry no page numbers.
@@ -1108,12 +1271,33 @@ def test_document_detail_exposes_upload_chunks_and_configurable_text(
         content=f"# Long section\n\n{long_paragraph}",
     )
 
+    before = client.get(
+        f"/api/studio/rag/documents/{document['document_id']}"
+    ).json()
+    assert before["chunk_count"] == 0
+    assert before["chunks"] == []
+
+    chunked = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document["document_id"],
+            "strategies": ["fixed"],
+            "chunk_size": 120,
+            "chunk_overlap": 20,
+        },
+    )
+    assert chunked.status_code == 200, chunked.text
+    assert chunked.json()["persisted"]["active_strategy"] == "fixed"
+
     default = client.get(
         f"/api/studio/rag/documents/{document['document_id']}"
     ).json()
-    assert default["chunk_count"] == document["chunk_count"]
+    assert default["chunk_count"] == chunked.json()["persisted"]["chunk_count"] >= 1
     assert default["chunks"]
     assert default["chunks_truncated"] is False
+    assert default["document"]["chunking"]["status"] == "completed"
+    assert default["document"]["chunking"]["active_strategy"] == "fixed"
+    assert default["document"]["chunking"]["chunk_size"] == 120
     chunk = default["chunks"][0]
     assert chunk["chunk_id"].startswith("chk_")
     assert chunk["ordinal"] >= 0
@@ -1122,7 +1306,8 @@ def test_document_detail_exposes_upload_chunks_and_configurable_text(
     assert chunk["char_count"] > 0
     assert isinstance(chunk["metadata"], dict)
     assert default["lifecycle"]
-    assert default["indexing"]["backend"] == "uploads-bm25"
+    assert default["indexing"]["status"] == "not_indexed"
+    assert default["indexing"]["backend"] == "none"
     assert any(block["text_truncated"] for block in default["blocks"])
 
     full = client.get(
@@ -1153,7 +1338,19 @@ def test_text_upload_keeps_the_original_sample_next_to_normalized_blocks(
         "First paragraph.",
         "Second paragraph.",
     ]
-    assert detail["chunks"]
+    assert detail["chunks"] == []
+    assert detail["chunk_count"] == 0
+
+    chunking = client.post(
+        "/api/studio/rag/chunking/run",
+        json={"document_id": document["document_id"], "strategies": ["recursive"]},
+    )
+    assert chunking.status_code == 200, chunking.text
+    after = client.get(
+        f"/api/studio/rag/documents/{document['document_id']}"
+    ).json()
+    assert after["chunks"]
+    assert after["normalization"]["original_sample"] == original
 
 
 # ---------------------------------------------------------------------------
@@ -1542,24 +1739,37 @@ def test_full_upload_chunk_embed_vector_retrieval_flow_is_honest(
     _clear_embedding_env(monkeypatch)
     client = _client()
 
-    # 1. Upload: parsed, chunked, stored for lexical search only.
+    # 1. Upload: extraction only; no chunking, embeddings, or indexing yet.
     upload = _upload(client)
     document_id = upload["document_id"]
     assert upload["uploaded"] is True
+    assert upload["chunk_count"] == 0
+    assert upload["chunking"]["status"] == "not_run"
+    assert upload["extracted_chars"] > 0
     assert upload["embedding"]["status"] == "not_run"
-    assert upload["indexing"]["backend"] == "uploads-bm25"
+    assert upload["indexing"]["status"] == "not_indexed"
+    assert upload["indexing"]["backend"] == "none"
     assert upload["indexing"]["vector_store"] == "none"
 
-    # 2. Chunking: every core learner strategy runs on the same upload.
+    # 2. Stage 2 chunking persists active chunks for the uploaded document.
     chunking = client.post(
         "/api/studio/rag/chunking/run",
         json={
             "document_id": document_id,
             "strategies": ["fixed", "recursive", "sentence", "heading"],
+            "chunk_size": 80,
+            "chunk_overlap": 10,
         },
     )
     assert chunking.status_code == 200, chunking.text
-    strategies = {item["strategy"]: item for item in chunking.json()["strategies"]}
+    chunking_body = chunking.json()
+    assert chunking_body["persisted"]["active_strategy"] == "fixed"
+    assert chunking_body["persisted"]["chunk_count"] >= 1
+    assert chunking_body["persisted"]["downstream_invalidated"] is False
+    assert chunking_body["persisted"]["chunk_config"]["chunk_size"] == 80
+    strategies = {
+        item["strategy"]: item for item in chunking_body["strategies"]
+    }
     assert set(strategies) == {"fixed", "recursive", "sentence", "heading"}
     for name, entry in strategies.items():
         assert entry["available"] is True, name
@@ -1572,14 +1782,22 @@ def test_full_upload_chunk_embed_vector_retrieval_flow_is_honest(
     ).json()
     assert detail["chunks"]
     assert detail["chunks"][0]["content"]
-    assert detail["indexing"]["backend"] == "uploads-bm25"
+    assert detail["document"]["chunking"]["status"] == "completed"
+    assert detail["document"]["chunking"]["active_strategy"] == "fixed"
+    assert detail["document"]["chunking"]["chunk_size"] == 80
+    assert detail["document"]["chunking"]["strategies"] == [
+        "fixed",
+        "recursive",
+        "sentence",
+        "heading",
+    ]
+    assert detail["indexing"]["status"] == "not_indexed"
 
-    # 3. Embeddings: use the real stored chunk text in the offline probe.
-    chunk_text = detail["chunks"][0]["content"]
+    # 3. Stage 3 embeddings use the persisted Stage 2 chunks of this document.
     embeddings = client.post(
         "/api/studio/rag/embedding/compare",
         json={
-            "texts": [chunk_text],
+            "document_id": document_id,
             "query": "How do I install the VPN client?",
             "dimensions": [32, 64],
         },
@@ -1587,6 +1805,12 @@ def test_full_upload_chunk_embed_vector_retrieval_flow_is_honest(
     assert embeddings.status_code == 200, embeddings.text
     embedding_body = embeddings.json()
     assert embedding_body["available"] is True
+    assert embedding_body["source"] == "document"
+    assert embedding_body["sample_count"] == min(8, detail["chunk_count"])
+    assert embedding_body["persisted"]["document_id"] == document_id
+    assert embedding_body["vector_count"] == embedding_body["sample_count"]
+    assert embedding_body["document"]["embedding"]["status"] == "completed"
+    assert embedding_body["document"]["vector_count"] == embedding_body["vector_count"]
     fake_candidates = [
         item
         for item in embedding_body["candidates"]
@@ -1609,27 +1833,75 @@ def test_full_upload_chunk_embed_vector_retrieval_flow_is_honest(
         for item in embedding_body["candidates"]
     )
 
-    # 4. Vector storage: the upload is visible but honestly not indexed.
+    # 4. Vector storage shows Stage 3 session vectors separately from FAISS.
     vector_store = client.get("/api/studio/rag/vector-store").json()
     assert vector_store["available"] is True
     assert vector_store["faiss"]["available"] is False
     assert vector_store["faiss"]["reason"]
+    assert vector_store["pgvector"]["available"] is False
     assert vector_store["uploads"]["count"] == 1
-    assert vector_store["uploads"]["documents"][0]["document_id"] == document_id
-    assert vector_store["uploads"]["chunk_count"] == upload["chunk_count"]
+    assert (
+        vector_store["uploads"]["documents"][0]["document_id"] == document_id
+    )
+    assert vector_store["uploads"]["chunk_count"] == detail["chunk_count"]
+    assert vector_store["session"]["vector_count"] == embedding_body["vector_count"]
+    session_document = vector_store["session"]["documents"][0]
+    assert session_document["document_id"] == document_id
+    assert session_document["vector_count"] == embedding_body["vector_count"]
+    assert session_document["vectors"][0]["content_preview"]
 
-    # 5. Retrieval: real BM25 search over the uploaded chunks.
+    # 5. Changing Stage 2 configuration invalidates embeddings and downstream.
+    rechunked = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document_id,
+            "strategies": ["fixed"],
+            "chunk_size": 40,
+            "chunk_overlap": 5,
+        },
+    )
+    assert rechunked.status_code == 200, rechunked.text
+    assert rechunked.json()["persisted"]["downstream_invalidated"] is True
+    assert rechunked.json()["persisted"]["chunk_config"]["chunk_size"] == 40
+    after_change = client.get("/api/studio/rag/vector-store").json()
+    assert after_change["session"]["vector_count"] == 0
+    assert after_change["session"]["documents"] == []
+    detail_after = client.get(
+        f"/api/studio/rag/documents/{document_id}"
+    ).json()
+    assert detail_after["document"]["embedding"]["status"] == "not_run"
+    assert detail_after["document"]["vector_count"] == 0
+    assert detail_after["document"]["chunking"]["chunk_size"] == 40
+    assert detail_after["chunks"]
+
+    reembedded = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"document_id": document_id, "dimensions": [32]},
+    )
+    assert reembedded.status_code == 200, reembedded.text
+    reembedded_body = reembedded.json()
+    assert reembedded_body["vector_count"] == min(
+        8, rechunked.json()["persisted"]["chunk_count"]
+    )
+    final_store = client.get("/api/studio/rag/vector-store").json()
+    assert final_store["session"]["vector_count"] == reembedded_body["vector_count"]
+
+    # 6. Retrieval: scoped BM25 search over the current document's chunks.
     retrieval = client.post(
         "/api/studio/rag/retrieval/query",
         json={
             "query": "install VPN client",
             "source": "uploads",
             "k": 3,
+            "document_id": document_id,
         },
     )
     assert retrieval.status_code == 200, retrieval.text
     retrieval_body = retrieval.json()
     assert retrieval_body["available"] is True
+    assert retrieval_body["scope"]["document_id"] == document_id
+    assert retrieval_body["scope"]["kind"] == "upload"
+    assert retrieval_body["scope"]["restricted"] is True
     assert retrieval_body["backend"] == "uploads-bm25"
     assert retrieval_body["hit_count"] >= 1
     assert retrieval_body["hits"][0]["document_id"] == document_id
@@ -1641,3 +1913,480 @@ def test_full_upload_chunk_embed_vector_retrieval_flow_is_honest(
         retrieval_body["authorization"]["authorized_hits"]
         == retrieval_body["hit_count"]
     )
+
+
+def test_retrieval_document_scope_filters_uploads_and_never_leaks_other_documents(
+    temp_db,
+) -> None:
+    current = {"access": EMPLOYEE}
+    runtime = AgentRuntime(production_agent=_Graph(), model_name="Offline")
+    app = create_app(runtime, access_resolver=lambda request: current["access"])
+    client = TestClient(app)
+
+    vpn = _upload(
+        client,
+        filename="vpn.md",
+        content="# VPN\n\nRestart the VPN client and approve the MFA prompt.",
+    )
+    printer = _upload(
+        client,
+        filename="printer.md",
+        content="# Printer\n\nLoad paper into tray two before printing.",
+    )
+    unchunked = _upload(
+        client,
+        filename="other.md",
+        content="# Other\n\nA different document entirely.",
+    )
+    for document in (vpn, printer):
+        response = client.post(
+            "/api/studio/rag/chunking/run",
+            json={
+                "document_id": document["document_id"],
+                "strategies": ["fixed"],
+                "chunk_size": 200,
+                "chunk_overlap": 0,
+            },
+        )
+        assert response.status_code == 200, response.text
+
+    wrong_terms = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "load paper into tray two",
+            "source": "uploads",
+            "document_id": vpn["document_id"],
+            "k": 5,
+        },
+    )
+    assert wrong_terms.status_code == 200, wrong_terms.text
+    wrong_body = wrong_terms.json()
+    assert wrong_body["available"] is True
+    assert wrong_body["scope"]["document_id"] == vpn["document_id"]
+    assert wrong_body["scope"]["kind"] == "upload"
+    assert wrong_body["scope"]["restricted"] is True
+    assert wrong_body["hits"] == []
+    assert wrong_body["zero_hit"] is True
+
+    scoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "load paper tray two",
+            "source": "uploads",
+            "document_id": printer["document_id"],
+            "k": 5,
+        },
+    )
+    assert scoped.status_code == 200, scoped.text
+    scoped_body = scoped.json()
+    assert scoped_body["hit_count"] >= 1
+    assert {
+        hit["document_id"] for hit in scoped_body["hits"]
+    } == {printer["document_id"]}
+
+    both = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "VPN client MFA",
+            "source": "both",
+            "document_id": vpn["document_id"],
+        },
+    )
+    assert both.status_code == 200, both.text
+    both_body = both.json()
+    assert both_body["available"] is True
+    assert both_body["sources_used"] == ["uploads"]
+    assert both_body["notes"]
+    assert all(
+        hit["document_id"] == vpn["document_id"] for hit in both_body["hits"]
+    )
+
+    unchunked_response = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "different document",
+            "source": "uploads",
+            "document_id": unchunked["document_id"],
+        },
+    )
+    assert unchunked_response.status_code == 200
+    assert unchunked_response.json()["available"] is False
+    assert "Stage 2 chunking" in unchunked_response.json()["reason"]
+
+    invalid_source = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "VPN",
+            "source": "configured",
+            "document_id": vpn["document_id"],
+        },
+    )
+    assert invalid_source.status_code == 422
+    assert "uploaded document" in invalid_source.json()["detail"]
+
+    current["access"] = OTHER
+    foreign = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "VPN",
+            "source": "uploads",
+            "document_id": vpn["document_id"],
+        },
+    )
+    assert foreign.status_code == 404
+
+
+def test_retrieval_document_scope_filters_shared_corpus_and_excludes_uploads(
+    temp_db,
+) -> None:
+    windows_hit = RetrievalHit(
+        chunk_id="c-win",
+        document_id="doc-vpn-windows",
+        title="VPN Client Setup — Windows",
+        version="1.0",
+        content="Install the Windows VPN client from the company portal.",
+        document_access=DocumentAccess(tenant_id="demo", acl_tags=("employee",)),
+        page=1,
+        section="Install",
+        backend="memory",
+    )
+    macos_hit = RetrievalHit(
+        chunk_id="c-mac",
+        document_id="doc-vpn-macos",
+        title="VPN Client Setup — macOS",
+        version="1.0",
+        content="Install the macOS VPN client from the company portal.",
+        document_access=DocumentAccess(tenant_id="demo", acl_tags=("employee",)),
+        page=1,
+        section="Install",
+        backend="memory",
+    )
+    platform = build_platform_services(
+        retriever=InMemoryRetriever([windows_hit, macos_hit]),
+        db_path=Path(temp_db),
+        discover_mcp=False,
+    )
+    runtime = AgentRuntime(
+        production_agent=_Graph(), model_name="Offline", platform=platform
+    )
+    client = TestClient(
+        create_app(runtime, access_resolver=lambda request: EMPLOYEE)
+    )
+    upload = _upload(client)
+    assert (
+        client.post(
+            "/api/studio/rag/chunking/run",
+            json={"document_id": upload["document_id"], "strategies": ["recursive"]},
+        ).status_code
+        == 200
+    )
+
+    scoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install windows VPN client",
+            "source": "configured",
+            "document_id": "doc-vpn-windows",
+            "k": 5,
+        },
+    )
+    assert scoped.status_code == 200, scoped.text
+    scoped_body = scoped.json()
+    assert scoped_body["available"] is True
+    assert scoped_body["scope"]["kind"] == "shared_corpus"
+    assert scoped_body["scope"]["document_id"] == "doc-vpn-windows"
+    assert scoped_body["hit_count"] == 1
+    assert scoped_body["hits"][0]["document_id"] == "doc-vpn-windows"
+
+    both = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install VPN client",
+            "source": "both",
+            "document_id": "doc-vpn-windows",
+        },
+    )
+    assert both.status_code == 200, both.text
+    both_body = both.json()
+    assert both_body["sources_used"] == ["configured"]
+    assert all(
+        hit["document_id"] == "doc-vpn-windows" for hit in both_body["hits"]
+    )
+    assert any("Document scope restricts" in note for note in both_body["notes"])
+
+    uploads_source = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "VPN",
+            "source": "uploads",
+            "document_id": "doc-vpn-windows",
+        },
+    )
+    assert uploads_source.status_code == 200
+    assert uploads_source.json()["available"] is False
+    assert "shared-corpus" in uploads_source.json()["reason"]
+
+    hidden = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "VPN",
+            "source": "configured",
+            "document_id": "doc-vpn-admin-runbook",
+        },
+    )
+    assert hidden.status_code == 404
+
+
+def test_chunking_run_is_scoped_to_current_session_uploads(temp_db) -> None:
+    current = {"access": EMPLOYEE}
+    runtime = AgentRuntime(production_agent=_Graph(), model_name="Offline")
+    app = create_app(runtime, access_resolver=lambda request: current["access"])
+    client = TestClient(app)
+    document = _upload(client)
+
+    shared = client.post(
+        "/api/studio/rag/chunking/run",
+        json={"document_id": "doc-vpn-windows", "strategies": ["recursive"]},
+    )
+    assert shared.status_code == 422
+    assert "uploaded in this session" in shared.json()["detail"]
+
+    current["access"] = OTHER
+    foreign = client.post(
+        "/api/studio/rag/chunking/run",
+        json={"document_id": document["document_id"], "strategies": ["recursive"]},
+    )
+    assert foreign.status_code == 404
+
+
+def test_clear_session_removes_only_callers_rag_artifacts_and_preserves_shared_and_other_callers(
+    temp_db,
+) -> None:
+    current = {"access": EMPLOYEE}
+    runtime = AgentRuntime(production_agent=_Graph(), model_name="Offline")
+    app = create_app(runtime, access_resolver=lambda request: current["access"])
+    client = TestClient(app)
+    studio = app.state.studio
+
+    vpn = _upload(client, filename="vpn.md", content=VPN_NOTES)
+    assert (
+        client.post(
+            "/api/studio/rag/chunking/run",
+            json={"document_id": vpn["document_id"], "strategies": ["recursive"]},
+        ).status_code
+        == 200
+    )
+    embedding = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"document_id": vpn["document_id"], "dimensions": [16]},
+    )
+    assert embedding.status_code == 200, embedding.text
+    vector_count = embedding.json()["vector_count"]
+    assert vector_count >= 1
+    detail = client.get(
+        f"/api/studio/rag/documents/{vpn['document_id']}"
+    ).json()
+    chunk_count = detail["chunk_count"]
+    assert chunk_count >= 1
+    saved = client.post(
+        "/api/studio/experiments",
+        json={
+            "name": "alice chunking",
+            "kind": "chunking",
+            "document_id": vpn["document_id"],
+            "config": {"chunking": {"strategy": "recursive"}},
+            "metrics": {"chunk_count": chunk_count},
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    temp_files = list(
+        studio.rag.uploads.temp_dir().glob(f"{vpn['document_id']}*")
+    )
+    assert temp_files
+
+    corpus_before = client.get("/api/studio/rag").json()["corpus"][
+        "document_count"
+    ]
+    assert corpus_before >= 1
+
+    # Another caller has their own upload, chunks, embeddings, and experiment.
+    current["access"] = OTHER
+    other = _upload(
+        client,
+        filename="bob.txt",
+        content="Load paper into tray two before printing.",
+    )
+    assert (
+        client.post(
+            "/api/studio/rag/chunking/run",
+            json={"document_id": other["document_id"], "strategies": ["recursive"]},
+        ).status_code
+        == 200
+    )
+    other_embedding = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"document_id": other["document_id"], "dimensions": [16]},
+    )
+    assert other_embedding.status_code == 200, other_embedding.text
+    other_vectors = other_embedding.json()["vector_count"]
+    assert (
+        client.post(
+            "/api/studio/experiments",
+            json={
+                "name": "bob retrieval",
+                "kind": "retrieval",
+                "document_id": other["document_id"],
+            },
+        ).status_code
+        == 200
+    )
+
+    # Clear Alice's session only.
+    current["access"] = EMPLOYEE
+    cleared = client.post("/api/studio/rag/session/clear")
+    assert cleared.status_code == 200, cleared.text
+    body = cleared.json()
+    assert body["cleared"] is True
+    assert body["scope"] == "access_fingerprint"
+    assert body["errors"] == []
+    removed = body["removed"]
+    assert removed["uploaded_documents"] == 1
+    assert removed["extracted_documents"] == 1
+    assert removed["chunks"] == chunk_count
+    assert removed["embeddings"] == 1
+    assert removed["vectors"] == vector_count
+    assert removed["experiments"] == 1
+    assert removed["temp_files"] >= 1
+    assert body["preserved"]["shared_corpus_documents"] == corpus_before
+    assert body["preserved"]["other_callers"] is True
+    assert "preserved" in body["preserved"]["note"].casefold()
+    assert all(not path.exists() for path in temp_files)
+
+    overview = client.get("/api/studio/rag").json()
+    assert overview["uploads"]["count"] == 0
+    assert overview["uploads"]["documents"] == []
+    assert overview["corpus"]["document_count"] == corpus_before
+    vector_store = client.get("/api/studio/rag/vector-store").json()
+    assert vector_store["session"]["vector_count"] == 0
+    assert vector_store["session"]["documents"] == []
+    assert client.get("/api/studio/experiments").json()["count"] == 0
+    assert (
+        client.get(f"/api/studio/rag/documents/{vpn['document_id']}").status_code
+        == 404
+    )
+    # Shared corpus documents remain accessible after clearing.
+    assert client.get("/api/studio/rag/documents/doc-vpn-windows").status_code == 200
+
+    # Bob's data is untouched.
+    current["access"] = OTHER
+    assert client.get("/api/studio/rag").json()["uploads"]["count"] == 1
+    assert client.get("/api/studio/experiments").json()["count"] == 1
+    bob_store = client.get("/api/studio/rag/vector-store").json()
+    assert bob_store["session"]["vector_count"] == other_vectors
+    assert (
+        client.get(f"/api/studio/rag/documents/{other['document_id']}").status_code
+        == 200
+    )
+
+    # DELETE alias clears Bob's session and an empty clear is idempotent.
+    alias = client.delete("/api/studio/rag/session")
+    assert alias.status_code == 200, alias.text
+    alias_body = alias.json()
+    assert alias_body["cleared"] is True
+    assert alias_body["removed"]["uploaded_documents"] == 1
+    assert alias_body["removed"]["experiments"] == 1
+    assert client.get("/api/studio/rag").json()["uploads"]["count"] == 0
+    assert client.get("/api/studio/experiments").json()["count"] == 0
+    again = client.delete("/api/studio/rag/session")
+    assert again.status_code == 200
+    assert again.json()["cleared"] is True
+    assert again.json()["removed"]["uploaded_documents"] == 0
+
+
+def test_clear_session_fails_closed_on_partial_temp_deletion(
+    temp_db, monkeypatch
+) -> None:
+    runtime = AgentRuntime(production_agent=_Graph(), model_name="Offline")
+    app = create_app(runtime, access_resolver=lambda request: EMPLOYEE)
+    client = TestClient(app)
+    studio = app.state.studio
+    upload = _upload(client)
+    assert (
+        client.post(
+            "/api/studio/rag/chunking/run",
+            json={"document_id": upload["document_id"], "strategies": ["recursive"]},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/studio/rag/embedding/compare",
+            json={"document_id": upload["document_id"], "dimensions": [16]},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/studio/experiments",
+            json={
+                "name": "will be deleted",
+                "kind": "chunking",
+                "document_id": upload["document_id"],
+            },
+        ).status_code
+        == 200
+    )
+    original_unlink = Path.unlink
+
+    def failing_unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self.name.startswith(upload["document_id"]):
+            raise OSError("permission denied at /private/secret/uploads")
+        original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    response = client.post("/api/studio/rag/session/clear")
+    assert response.status_code == 500
+    body = response.json()
+    assert body["cleared"] is False
+    assert body["errors"] == ["A temporary uploaded file could not be removed."]
+    assert body["detail"]
+    assert "secret" not in response.text.casefold()
+    assert "permission" not in response.text.casefold()
+    assert body["removed"]["uploaded_documents"] == 1
+    assert body["removed"]["vectors"] >= 1
+    assert body["removed"]["experiments"] == 1
+    # In-memory session data is still gone so refresh shows a clean workspace.
+    assert client.get("/api/studio/rag").json()["uploads"]["count"] == 0
+    assert client.get("/api/studio/experiments").json()["count"] == 0
+    for leftover in studio.rag.uploads.temp_dir().glob(
+        f"{upload['document_id']}*"
+    ):
+        original_unlink(leftover)
+
+
+def test_clear_session_fails_closed_if_experiment_deletion_fails(
+    temp_db, monkeypatch
+) -> None:
+    runtime = AgentRuntime(production_agent=_Graph(), model_name="Offline")
+    app = create_app(runtime, access_resolver=lambda request: EMPLOYEE)
+    client = TestClient(app)
+    studio = app.state.studio
+    upload = _upload(client)
+    assert upload["uploaded"] is True
+
+    def fail_delete(_fingerprint: str) -> int:
+        raise RuntimeError("sqlite locked at /private/secret.db")
+
+    monkeypatch.setattr(
+        studio.experiments, "delete_all_for_access", fail_delete
+    )
+    response = client.post("/api/studio/rag/session/clear")
+    assert response.status_code == 500
+    body = response.json()
+    assert body["cleared"] is False
+    assert body["errors"] == ["Saved experiments could not be cleared."]
+    assert body["detail"]
+    assert "/private/secret" not in response.text
+    assert body["removed"]["uploaded_documents"] == 1
+    assert body["removed"]["experiments"] == 0
+    assert client.get("/api/studio/rag").json()["uploads"]["count"] == 0

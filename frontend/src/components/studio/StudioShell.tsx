@@ -1,9 +1,10 @@
 import type { ComponentType } from 'react'
 
-import { classNames } from '../../lib/format'
 import { STUDIO_MODULES } from '../../lib/studio'
 import type { StudioModuleId } from '../../lib/studio'
+import type { Theme } from '../../lib/theme'
 import Icon from '../Icon'
+import ThemeToggle from '../ThemeToggle'
 import AnalyticsView from './AnalyticsView'
 import EvaluationLabView from './EvaluationLabView'
 import InfrastructureView from './InfrastructureView'
@@ -11,6 +12,7 @@ import LlmExplorerView from './LlmExplorerView'
 import MemoryExplorerView from './MemoryExplorerView'
 import RagStudioView from './RagStudioView'
 import SecurityView from './SecurityView'
+import StudioNav from './StudioNav'
 import ToolsExplorerView from './ToolsExplorerView'
 import TracingView from './TracingView'
 import WorkflowExplorerView from './WorkflowExplorerView'
@@ -33,11 +35,19 @@ export default function StudioShell({
   onSelectModule,
   onBackToChat,
   onOpenSidebar,
+  theme,
+  onChangeTheme,
+  navCollapsed,
+  onToggleNav,
 }: {
   activeModule: StudioModuleId
   onSelectModule: (module: StudioModuleId) => void
   onBackToChat: () => void
   onOpenSidebar: () => void
+  theme: Theme
+  onChangeTheme: (theme: Theme) => void
+  navCollapsed: boolean
+  onToggleNav: () => void
 }) {
   const activeDefinition =
     STUDIO_MODULES.find((module) => module.id === activeModule) ?? STUDIO_MODULES[0]
@@ -64,6 +74,7 @@ export default function StudioShell({
           </div>
         </div>
         <div className="studio__shell-actions">
+          <ThemeToggle theme={theme} onChange={onChangeTheme} />
           <button
             type="button"
             className="studio__button studio__button--back"
@@ -76,31 +87,12 @@ export default function StudioShell({
       </header>
 
       <div className="studio__shell-body">
-        <nav className="studio__nav" aria-label="NEXUS Studio modules">
-          {STUDIO_MODULES.map((module) => {
-            const active = module.id === activeModule
-            return (
-              <button
-                type="button"
-                className={classNames(
-                  'studio__nav-item',
-                  active && 'studio__nav-item--active',
-                )}
-                key={module.id}
-                onClick={() => onSelectModule(module.id)}
-                aria-current={active ? 'page' : undefined}
-              >
-                <span className="studio__nav-icon" aria-hidden="true">
-                  <Icon name={module.icon} size={15} />
-                </span>
-                <span className="studio__nav-text">
-                  <strong>{module.label}</strong>
-                  <small>{module.description}</small>
-                </span>
-              </button>
-            )
-          })}
-        </nav>
+        <StudioNav
+          activeModule={activeModule}
+          onSelectModule={onSelectModule}
+          collapsed={navCollapsed}
+          onToggleCollapsed={onToggleNav}
+        />
 
         <section
           className="studio__content"

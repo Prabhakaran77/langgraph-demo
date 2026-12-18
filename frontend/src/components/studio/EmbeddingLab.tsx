@@ -5,7 +5,7 @@ import { compareStudioEmbeddings, getStudioDocument } from '../../api/studio'
 import type {
   StudioDocumentDetail,
   StudioEmbeddingCandidate,
-  StudioEmbeddingRequest,
+  StudioEmbeddingCompare,
   StudioRagOverview,
   StudioUploadDocument,
 } from '../../api/studio'
@@ -26,16 +26,11 @@ interface EmbeddingLabProps {
   offline: StudioRagOverview['embeddings']['offline']
   live: StudioRagOverview['embeddings']['live']
   ollama: StudioRagOverview['embeddings']['ollama']
-  uploads: StudioUploadDocument[]
-  defaultDocumentId?: string
-}
-
-interface EmbeddingRun {
-  result: Awaited<ReturnType<typeof compareStudioEmbeddings>>
-  texts: string[]
-  originLabel: string
-  documentId: string
-  documentTitle: string
+  document?: StudioUploadDocument
+  documentTitle?: string
+  dirty?: boolean
+  onEmbeddingsPersisted?: (result: StudioEmbeddingCompare) => void
+  onEmbeddingDirtyChange?: (dirty: boolean) => void
 }
 
 function providerTitle(provider: string): string {
@@ -318,87 +313,81 @@ export function CandidateCard({
   )
 }
 
+function chunkLabel(chunk: NonNullable<StudioDocumentDetail['chunks']>[number]): string {
+  const page = chunk.page !== null && chunk.page !== undefined ? ` · p.${chunk.page}` : ''
+  return `Chunk ${chunk.ordinal}${page}`
+}
+
 export default function EmbeddingLab({
   offline,
   live,
   ollama,
-  uploads,
-  defaultDocumentId = '',
+  document,
+  documentTitle = '',
+  dirty = false,
+  onEmbeddingsPersisted,
+  onEmbeddingDirtyChange,
 }: EmbeddingLabProps) {
   const availableDimensions = useMemo(
     () =>
       offline.dimensions?.length ? offline.dimensions : FALLBACK_DIMENSIONS,
     [offline.dimensions],
   )
-  const [mode, setMode] = useState<'texts' | 'chunks'>('texts')
-  const [sampleText, setSampleText] = useState(
-    'How do I install the VPN client?\nReset my VPN password\nConfigure split tunneling on macOS',
+  const documentId = document?.document_id || ''
+  const activeChunkCount = document?.chunk_count ?? 0
+  const hasChunks = Boolean(documentId && activeChunkCount > 0)
+  const documentLabel =
+    document?.filename || document?.title || documentTitle || 'this document'
+  const [dimensions, setDimensions] = useState<number[]>(() =>
+    availableDimensions.slice(0, 1),
   )
   const [query, setQuery] = useState('vpn client installation')
-  const [dimensions, setDimensions] = useState<number[]>(() =>
-    availableDimensions.slice(0, 2),
-  )
-  const initialDocumentId =
-    defaultDocumentId && uploads.some((item) => item.document_id === defaultDocumentId)
-      ? defaultDocumentId
-      : uploads[0]?.document_id || ''
-  const [documentId, setDocumentId] = useState(initialDocumentId)
-  const [documentDetail, setDocumentDetail] = useState<StudioDocumentDetail | null>(null)
-  const [documentBusy, setDocumentBusy] = useState(false)
-  const [documentError, setDocumentError] = useState('')
-  const [selectedChunkIds, setSelectedChunkIds] = useState<string[]>([])
+  const [chunks, setChunks] = useState<
+    NonNullable<StudioDocumentDetail['chunks']>
+  >([])
+  const [chunksBusy, setChunksBusy] = useState(hasChunks)
+  const [chunksError, setChunksError] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [run, setRun] = useState<EmbeddingRun | null>(null)
-
-  const activeDocumentId = uploads.some(
-    (item) => item.document_id === documentId,
-  )
-    ? documentId
-    : uploads[0]?.document_id || ''
+  const [run, setRun] = useState<StudioEmbeddingCompare | null>(null)
 
   useEffect(() => {
-    if (mode !== 'chunks' || !activeDocumentId) return
+    if (!documentId || !hasChunks) return
     let active = true
-    async function loadDocument(): Promise<void> {
-      setDocumentBusy(true)
-      setDocumentError('')
-      setDocumentDetail(null)
-      setSelectedChunkIds([])
-      try {
-        const detail = await getStudioDocument(activeDocumentId, 4000)
+    getStudioDocument(documentId)
+      .then((detail) => {
+        if (active) setChunks(detail.chunks ?? [])
+      })
+      .catch((caught: unknown) => {
         if (!active) return
-        setDocumentDetail(detail)
-        const firstChunk = detail.chunks?.[0]
-        if (firstChunk) setSelectedChunkIds([firstChunk.chunk_id])
-      } catch (caught) {
-        if (!active) return
-        setDocumentError(
+        setChunksError(
           caught instanceof Error
             ? caught.message
-            : 'Unable to load document chunks.',
+            : 'Unable to load active chunks.',
         )
-      } finally {
-        if (active) setDocumentBusy(false)
-      }
-    }
-    void loadDocument()
+      })
+      .finally(() => {
+        if (active) setChunksBusy(false)
+      })
     return () => {
       active = false
     }
-  }, [mode, activeDocumentId])
+  }, [documentId, hasChunks])
 
-  const chunks = useMemo(
-    () => documentDetail?.chunks ?? [],
-    [documentDetail],
+  const visibleChunks = useMemo(() => chunks.slice(0, MAX_SAMPLES), [chunks])
+  const chunkTexts = useMemo(
+    () => visibleChunks.map((chunk) => chunk.content),
+    [visibleChunks],
   )
-  const selectedChunks = useMemo(
-    () =>
-      chunks.filter((chunk) => selectedChunkIds.includes(chunk.chunk_id)),
-    [chunks, selectedChunkIds],
-  )
+
+  function resetRun(): void {
+    setRun(null)
+    setError('')
+  }
 
   function toggleDimension(value: number): void {
+    if (run) onEmbeddingDirtyChange?.(true)
+    resetRun()
     setDimensions((current) =>
       current.includes(value)
         ? current.filter((dim) => dim !== value)
@@ -406,186 +395,190 @@ export default function EmbeddingLab({
     )
   }
 
-  function toggleChunk(chunkId: string): void {
-    setError('')
-    setSelectedChunkIds((current) => {
-      if (current.includes(chunkId)) {
-        return current.filter((value) => value !== chunkId)
-      }
-      if (current.length >= MAX_SAMPLES) {
-        setError(`You can embed at most ${MAX_SAMPLES} chunks at once.`)
-        return current
-      }
-      return [...current, chunkId]
-    })
+  function changeQuery(value: string): void {
+    if (run) resetRun()
+    setQuery(value)
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
     setError('')
+    if (!documentId) {
+      setError('Upload a document in Stage 1 first.')
+      return
+    }
+    if (!hasChunks) {
+      setError('Run Stage 2 chunking for this document first.')
+      return
+    }
     if (!dimensions.length) {
       setError('Select at least one vector size.')
       return
     }
-    let texts: string[] = []
-    let originLabel = 'My text samples'
-    if (mode === 'chunks') {
-      if (!activeDocumentId) {
-        setError('Choose one of your uploaded documents first.')
-        return
-      }
-      texts = selectedChunks.map((chunk) => chunk.content)
-      if (!texts.length) {
-        setError('Select at least one chunk to embed.')
-        return
-      }
-      originLabel = `Chunks from ${documentDetail?.original.filename || 'my upload'}`
-    } else {
-      texts = sampleText
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-      if (!texts.length) {
-        setError('Write at least one sample line to embed.')
-        return
-      }
-      if (texts.length > MAX_SAMPLES) {
-        setError(`Use at most ${MAX_SAMPLES} sample lines.`)
-        return
-      }
-    }
-    if (!texts.every((text) => text.length <= 8000)) {
-      setError('Each sample must be at most 8,000 characters.')
+    if (dimensions.length > 5) {
+      setError('Select at most five vector sizes.')
       return
-    }
-    const payload: StudioEmbeddingRequest = {
-      texts,
-      query: query.trim() || undefined,
-      dimensions,
     }
     setBusy(true)
     try {
-      const result = await compareStudioEmbeddings(payload)
-      const activeUpload =
-        mode === 'chunks'
-          ? uploads.find((item) => item.document_id === activeDocumentId)
-          : uploads.find((item) => item.document_id === initialDocumentId)
-      setRun({
-        result,
-        texts,
-        originLabel,
-        documentId: activeUpload?.document_id || '',
-        documentTitle: activeUpload?.filename || originLabel,
+      const result = await compareStudioEmbeddings({
+        document_id: documentId,
+        query: query.trim() || undefined,
+        dimensions,
       })
+      setRun(result)
+      if (result.persisted) {
+        onEmbeddingDirtyChange?.(false)
+        onEmbeddingsPersisted?.(result)
+      }
     } catch (caught) {
       setError(
-        caught instanceof Error
-          ? caught.message
-          : 'Embedding comparison failed.',
+        caught instanceof Error ? caught.message : 'Embedding comparison failed.',
       )
     } finally {
       setBusy(false)
     }
   }
 
-  const offlineReady = offline.available
-  const liveLabel = live.available ? 'Ready' : 'Unavailable'
-  const ollamaLabel = ollama.available
-    ? 'Ready'
-    : ollama.configured
-      ? 'Unavailable'
-      : 'Not configured'
+  if (!document) {
+    return (
+      <div className="learn-lab">
+        <section className="learn-panel">
+          <EmptyState title="No document selected.">
+            Upload a document in Stage 1 to generate embeddings from its
+            chunks. Embeddings always describe the current session document.
+          </EmptyState>
+        </section>
+      </div>
+    )
+  }
+
+  if (!hasChunks) {
+    return (
+      <div className="learn-lab">
+        <section className="learn-panel">
+          <EmptyState title="This document has no active chunks yet.">
+            Go back to Stage 2 and run chunking for{' '}
+            {documentLabel}. Embeddings are generated from the active chunks of
+            this document.
+          </EmptyState>
+        </section>
+      </div>
+    )
+  }
 
   return (
     <div className="learn-lab">
+      {dirty ? (
+        <div className="learn-note learn-note--warn" role="status">
+          <strong>Embedding settings changed</strong>
+          <p>
+            Generate embeddings again to refresh this document&apos;s session
+            vectors. Vector storage waits for the updated embeddings.
+          </p>
+        </div>
+      ) : null}
+
       <section className="learn-panel">
         <header className="learn-panel__head">
           <span className="learn-step-badge">1</span>
           <div>
-            <h3>Choose models</h3>
+            <h3>Embed {documentLabel}</h3>
             <p>
-              Every reachable model is included automatically when you generate.
-              Offline hash probes are limited to hashing; Gemini and local
-              Ollama return real semantic vectors when available.
+              These are the active chunks saved in Stage 2. Up to {MAX_SAMPLES}{' '}
+              chunks are embedded and kept as session vectors for this
+              document only.
             </p>
           </div>
         </header>
-        <div className="learn-status-grid">
-          <article
-            className={classNames(
-              'learn-status-card',
-              offlineReady ? 'learn-status-card--info' : 'learn-status-card--warn',
-            )}
-          >
-            <header className="learn-status-card__head">
-              <strong>Offline hash probe</strong>
-              <StudioPill tone={offlineReady ? 'info' : 'warn'}>
-                {offlineReady ? 'Always ready' : 'Unavailable'}
-              </StudioPill>
-            </header>
+        {chunksBusy ? (
+          <div className="studio__loading" role="status">
+            <span className="spinner" aria-hidden="true" />
+            Loading active chunks…
+          </div>
+        ) : null}
+        {chunksError ? (
+          <InlineError
+            message={chunksError}
+            onRetry={() => {
+              setChunksError('')
+              setChunksBusy(true)
+              getStudioDocument(documentId)
+                .then((detail) => setChunks(detail.chunks ?? []))
+                .catch((caught: unknown) =>
+                  setChunksError(
+                    caught instanceof Error
+                      ? caught.message
+                      : 'Unable to load active chunks.',
+                  ),
+                )
+                .finally(() => setChunksBusy(false))
+            }}
+          />
+        ) : null}
+        {visibleChunks.length ? (
+          <div className="learn-embed-chunk-grid" role="list">
+            {visibleChunks.map((chunk) => (
+              <article className="learn-embed-chunk" role="listitem" key={chunk.chunk_id}>
+                <header>
+                  <strong>{chunkLabel(chunk)}</strong>
+                  <span className="studio__muted">
+                    {formatNumber(chunk.char_count)} chars
+                  </span>
+                </header>
+                <p>
+                  {truncate(chunk.content, 180)}
+                  {chunk.content_truncated ? '…' : ''}
+                </p>
+              </article>
+            ))}
+          </div>
+        ) : !chunksBusy && !chunksError ? (
+          <EmptyState title="No active chunks were returned.">
+            Run Stage 2 chunking again for this document.
+          </EmptyState>
+        ) : null}
+        {chunks.length > visibleChunks.length ? (
+          <p className="studio__muted">
+            Showing the first {visibleChunks.length} of {formatNumber(chunks.length)}{' '}
+            active chunks; embeddings use the same first {MAX_SAMPLES}.
+          </p>
+        ) : null}
+      </section>
+
+      <section className="learn-panel">
+        <header className="learn-panel__head">
+          <span className="learn-step-badge">2</span>
+          <div>
+            <h3>Choose vector size and query</h3>
             <p>
-              {offline.note ||
-                'Deterministic hashed vectors for plumbing checks, not meaning.'}
+              The offline hash probe is always available. Gemini and local
+              Ollama return real semantic vectors when reachable.
             </p>
-            <span className="studio__muted">
-              {offline.model}
-              {offline.dimensions?.length
-                ? ` · ${offline.dimensions.join(', ')} dimensions`
-                : ''}
-            </span>
-          </article>
-          <article
-            className={classNames(
-              'learn-status-card',
-              live.available ? 'learn-status-card--ok' : 'learn-status-card--warn',
-            )}
+          </div>
+        </header>
+        <div className="learn-chip-row">
+          <span className="learn-chip learn-chip--info">
+            Offline hash probe · {offline.model}
+          </span>
+          <span className={classNames('learn-chip', live.available && 'learn-chip--ok')}>
+            Google Gemini · {live.available ? 'Ready' : 'Unavailable'}
+          </span>
+          <span
+            className={classNames('learn-chip', ollama.available && 'learn-chip--ok')}
           >
-            <header className="learn-status-card__head">
-              <strong>Google Gemini</strong>
-              <StudioPill tone={live.available ? 'ok' : 'warn'}>
-                {liveLabel}
-              </StudioPill>
-            </header>
-            <p>
-              {live.available
-                ? `Live calls are enabled for ${live.model}. Included automatically when you generate.`
-                : live.reason ||
-                  'Live provider calls are not enabled on this runtime.'}
-            </p>
-            <span className="studio__muted">
-              Included automatically · real semantic embeddings
-            </span>
-          </article>
-          <article
-            className={classNames(
-              'learn-status-card',
-              ollama.available
-                ? 'learn-status-card--ok'
-                : ollama.configured
-                  ? 'learn-status-card--warn'
-                  : 'learn-status-card--muted',
-            )}
-          >
-            <header className="learn-status-card__head">
-              <strong>Local Ollama</strong>
-              <StudioPill tone={ollama.available ? 'ok' : 'warn'}>
-                {ollamaLabel}
-              </StudioPill>
-            </header>
-            <p>
-              {ollama.available
-                ? `${ollama.model} is running on this machine. Included automatically when you generate.`
-                : ollama.reason ||
-                  'Set OLLAMA_EMBEDDING_MODEL on the server to enable local semantic embeddings.'}
-            </p>
-            <span className="studio__muted">
-              {ollama.model
-                ? `${ollama.model} · runs locally over HTTP`
-                : 'No API key needed once a local model is configured'}
-            </span>
-          </article>
+            Local Ollama ·{' '}
+            {ollama.available ? 'Ready' : ollama.configured ? 'Unavailable' : 'Not configured'}
+          </span>
         </div>
-        <label className="studio__field studio__field--narrow">
+        <p className="studio__muted">
+          {!live.available && live.reason
+            ? live.reason
+            : !ollama.available && ollama.reason
+              ? ollama.reason
+              : 'Every reachable provider is measured in one run; scores are only comparable within a provider.'}
+        </p>
+        <div className="studio__field">
           <span>Vector sizes to compare</span>
           <div className="studio__checks">
             {availableDimensions.map((dim) => (
@@ -599,155 +592,21 @@ export default function EmbeddingLab({
               </label>
             ))}
           </div>
-        </label>
-        <p className="studio__muted">
-          Each selected size adds an offline hash probe candidate. Smaller
-          vectors use less storage; larger vectors can preserve more detail.
-        </p>
-      </section>
-
-      <section className="learn-panel">
-        <header className="learn-panel__head">
-          <span className="learn-step-badge">2</span>
-          <div>
-            <h3>Select text or chunks</h3>
-            <p>
-              Write a few short samples, or pick real chunks from a document you
-              uploaded in this session.
-            </p>
-          </div>
-        </header>
-        <div className="learn-tabs" role="radiogroup" aria-label="Embedding input source">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'texts'}
-            className={classNames('learn-tab', mode === 'texts' && 'learn-tab--active')}
-            onClick={() => setMode('texts')}
-          >
-            Type samples
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'chunks'}
-            className={classNames('learn-tab', mode === 'chunks' && 'learn-tab--active')}
-            onClick={() => setMode('chunks')}
-          >
-            Use my document chunks
-          </button>
         </div>
-
-        {mode === 'texts' ? (
-          <label className="studio__field">
-            <span>Sample texts (one per line, up to {MAX_SAMPLES})</span>
-            <textarea
-              rows={4}
-              value={sampleText}
-              onChange={(event) => setSampleText(event.target.value)}
-            />
-          </label>
-        ) : (
-          <div className="learn-stack">
-            {!uploads.length ? (
-              <EmptyState title="No uploaded documents yet.">
-                Go to the Upload step and add a document, or switch back to
-                “Type samples”.
-              </EmptyState>
-            ) : (
-              <>
-                <label className="studio__field studio__field--narrow">
-                  <span>Uploaded document</span>
-                  <select
-                    value={activeDocumentId}
-                    onChange={(event) => setDocumentId(event.target.value)}
-                  >
-                    <option value="">Select a document…</option>
-                    {uploads.map((item) => (
-                      <option value={item.document_id} key={item.document_id}>
-                        {item.filename || item.title || 'Uploaded document'}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {documentBusy ? (
-                  <div className="studio__loading" role="status">
-                    <span className="spinner" aria-hidden="true" />
-                    Loading stored chunks…
-                  </div>
-                ) : null}
-                {documentError ? (
-                  <InlineError message={documentError} />
-                ) : null}
-                {documentDetail && chunks.length ? (
-                  <>
-                    <div className="learn-pick-grid" role="group" aria-label="Stored chunks">
-                      {chunks.map((chunk) => {
-                        const active = selectedChunkIds.includes(chunk.chunk_id)
-                        return (
-                          <button
-                            type="button"
-                            key={chunk.chunk_id}
-                            className={classNames(
-                              'learn-pick',
-                              active && 'learn-pick--active',
-                            )}
-                            aria-pressed={active}
-                            onClick={() => toggleChunk(chunk.chunk_id)}
-                          >
-                            <span className="learn-pick__head">
-                              <strong>Chunk {chunk.ordinal}</strong>
-                              <span className="learn-pick__meta">
-                                {formatNumber(chunk.char_count)} chars
-                                {chunk.page !== null ? ` · p.${chunk.page}` : ''}
-                              </span>
-                            </span>
-                            <span className="learn-pick__section">
-                              {chunk.section || 'Document'}
-                            </span>
-                            <span className="learn-pick__preview">
-                              {truncate(chunk.content, 110)}
-                              {chunk.content_truncated ? '…' : ''}
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                    <p className="studio__muted">
-                      Selected {selectedChunks.length} of {chunks.length} stored
-                      chunk(s). Up to {MAX_SAMPLES} chunks can be compared at once.
-                    </p>
-                  </>
-                ) : null}
-                {documentDetail && !chunks.length && !documentBusy ? (
-                  <EmptyState title="This document has no stored chunks.">
-                    Uploaded documents are chunked automatically during upload.
-                  </EmptyState>
-                ) : null}
-              </>
-            )}
-          </div>
-        )}
-
         <label className="studio__field">
           <span>Compare against this query</span>
           <input
             type="text"
             value={query}
             maxLength={8000}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="What do you want to compare the samples with?"
+            onChange={(event) => changeQuery(event.target.value)}
+            placeholder="What do you want to compare the chunks with?"
           />
         </label>
-
         <form onSubmit={(event) => void handleSubmit(event)}>
           <div className="learn-run-summary">
-            <span>{mode === 'chunks' ? 'Stored chunks' : 'Typed samples'}</span>
-            <span>
-              {mode === 'chunks'
-                ? `${selectedChunks.length} selected`
-                : `${sampleText.split('\n').filter((line) => line.trim()).length} lines`}
-            </span>
+            <span>{activeChunkCount} active chunk(s)</span>
+            <span>{Math.min(activeChunkCount, MAX_SAMPLES)} to embed</span>
             <span>
               {dimensions.length
                 ? dimensions.map((dim) => `${dim} dims`).join(', ')
@@ -758,13 +617,7 @@ export default function EmbeddingLab({
             <button
               type="submit"
               className="studio__button"
-              disabled={
-                busy ||
-                !dimensions.length ||
-                (mode === 'chunks'
-                  ? !selectedChunks.length
-                  : !sampleText.trim())
-              }
+              disabled={busy || !dimensions.length || !visibleChunks.length}
             >
               {busy ? 'Generating embeddings…' : 'Generate & compare embeddings'}
             </button>
@@ -779,15 +632,15 @@ export default function EmbeddingLab({
           <div>
             <h3>Inspect vectors & similarity</h3>
             <p>
-              Compare the real returned dimensions, values, and cosine similarity
-              across every available model.
+              Compare the real returned dimensions, values, and cosine
+              similarity for this document.
             </p>
           </div>
         </header>
         {!run ? (
           <EmptyState title="No embeddings generated yet.">
-            Choose your input and select “Generate & compare embeddings” to see
-            real vector values and similarity scores.
+            Choose a vector size and query, then select “Generate &amp; compare
+            embeddings” to see real vector values and similarity scores.
           </EmptyState>
         ) : (
           <>
@@ -795,41 +648,48 @@ export default function EmbeddingLab({
               <div>
                 <p className="learn-kicker">Actual result</p>
                 <h4>
-                  {run.originLabel} · {run.result.sample_count} sample(s)
+                  {documentLabel} · {run.sample_count} chunk(s) embedded
                 </h4>
               </div>
-              <p className="studio__muted">
-                Query: “{run.result.query}”
-              </p>
+              <p className="studio__muted">Query: “{run.query}”</p>
             </div>
-            <p className="learn-note learn-note--info">
-              {run.result.note}
-            </p>
+            {run.persisted ? (
+              <div className="learn-note learn-note--info" role="status">
+                <strong>Session vectors saved for this document</strong>
+                <p>
+                  {formatNumber(run.persisted.vector_count)} vector(s) are held
+                  in this session only. Shared FAISS and pgvector are not
+                  modified. Continue to Stage 4 to inspect them.
+                </p>
+              </div>
+            ) : null}
+            <p className="learn-note learn-note--info">{run.note}</p>
             <div className="learn-candidate-grid">
-              {run.result.candidates.map((candidate, index) => (
+              {run.candidates.map((candidate, index) => (
                 <CandidateCard
                   key={`${candidate.provider}-${candidate.model}-${candidate.dimensions}-${index}`}
                   candidate={candidate}
-                  texts={run.texts}
+                  texts={chunkTexts}
                 />
               ))}
             </div>
             <p className="studio__muted">
-              {run.result.vector_preview_note} Similarity numbers are only
-              comparable within one model; do not compare scores across
-              different providers.
+              {run.vector_preview_note} Similarity numbers are only comparable
+              within one model; do not compare scores across different
+              providers.
             </p>
             <details className="studio__details">
               <summary>Technical embedding details</summary>
               <KeyValueList
                 data={{
-                  source: run.result.source,
-                  sample_count: run.result.sample_count,
-                  query: run.result.query,
-                  process_local: run.result.process_local,
-                  tokenization_available: run.result.tokenization.available,
-                  tokenization_reason: run.result.tokenization.reason,
-                  settings: run.result.settings,
+                  source: run.source,
+                  sample_count: run.sample_count,
+                  query: run.query,
+                  vector_count: run.vector_count ?? null,
+                  process_local: run.process_local,
+                  tokenization_available: run.tokenization.available,
+                  tokenization_reason: run.tokenization.reason,
+                  settings: run.settings,
                 }}
               />
             </details>
@@ -837,25 +697,26 @@ export default function EmbeddingLab({
               <summary>Save this embedding experiment</summary>
               <SaveExperimentForm
                 kind="embedding"
-                documentId={run.documentId}
-                documentTitle={run.documentTitle}
+                documentId={documentId}
+                documentTitle={documentTitle || documentLabel}
                 defaultName={`Embedding · ${dimensions.join(', ')} dims`}
                 config={{
                   embedding: {
-                    mode,
+                    document_id: documentId,
                     dimensions,
-                    provider_models: run.result.candidates.map(
+                    provider_models: run.candidates.map(
                       (candidate) => `${candidate.provider}:${candidate.model}`,
                     ),
                   },
                 }}
                 metrics={{
-                  samples: run.result.sample_count,
-                  candidates: run.result.candidates.filter(
+                  chunks: run.sample_count,
+                  candidates: run.candidates.filter(
                     (candidate) => candidate.available,
                   ).length,
+                  vectors: run.persisted?.vector_count ?? 0,
                   top_similarity:
-                    run.result.candidates.find((candidate) => candidate.available)
+                    run.candidates.find((candidate) => candidate.available)
                       ?.top_match?.similarity ?? null,
                 }}
               />
@@ -866,3 +727,4 @@ export default function EmbeddingLab({
     </div>
   )
 }
+

@@ -12,16 +12,25 @@ export interface StudioResource<T> {
  * loader closure is kept in a ref so callers can pass inline functions without
  * triggering a render loop; refresh always calls the latest closure.
  */
-export function useStudioResource<T>(load: () => Promise<T>): StudioResource<T> {
+export function useStudioResource<T>(
+  load: () => Promise<T>,
+  options: { clearOnReload?: boolean } = {},
+): StudioResource<T> {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(true)
   const [nonce, setNonce] = useState(0)
   const loaderRef = useRef(load)
+  const clearOnReloadRef = useRef(Boolean(options.clearOnReload))
+  const clearOnReload = Boolean(options.clearOnReload)
 
   useEffect(() => {
     loaderRef.current = load
   }, [load])
+
+  useEffect(() => {
+    clearOnReloadRef.current = clearOnReload
+  }, [clearOnReload])
 
   useEffect(() => {
     let active = true
@@ -45,6 +54,7 @@ export function useStudioResource<T>(load: () => Promise<T>): StudioResource<T> 
   }, [nonce])
 
   const reload = useCallback(() => {
+    if (clearOnReloadRef.current) setData(null)
     setBusy(true)
     setError('')
     setNonce((value) => value + 1)
