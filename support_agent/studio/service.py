@@ -705,8 +705,9 @@ def register_studio_routes(
             "process_local": True,
             "scope": "access_fingerprint",
             "note": (
-                "Trace summaries for the caller's access fingerprint only; "
-                "prompts, messages, and arguments are never stored."
+                "Trace summaries for the caller's access fingerprint only. "
+                "Full trace detail is returned only to the same caller and "
+                "keeps prompts, responses, and chunk text bounded and redacted."
             ),
         }
 

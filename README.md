@@ -319,19 +319,26 @@ existing tickets and VPN users are preserved.
 ### FAISS index
 
 `faiss_index/` is intentionally committed so the demo runs without rebuilding
-embeddings. Rebuild only when the source PDF changes:
+embeddings. It is built from **every document in `corpus/manifest.yaml`** with the
+same Gemini embedding configuration the runtime uses for query vectors. Rebuild
+whenever corpus resources, chunking parameters, or the embedding model change:
 
 ```bash
 python build_knowledge_base.py
-python migrate_faiss_index.py --manifest corpus/manifest.yaml --apply
+python build_knowledge_base.py --check
 ```
 
-`build_knowledge_base.py` emits only the PDF text/vector index. The migration adds
-tenant/ACL/document/version/chunk metadata from `corpus/manifest.yaml` without
-touching vectors or calling a provider. It preserves the original under a
-timestamped `faiss_index.backup-*` directory and writes a journal plus a report.
-Use `--rollback <backup> --journal <journal>` or `--recover <journal>` after an
-interruption. Legacy unmigrated records are denied by `FaissRetriever`.
+The builder writes `faiss_index/nexus_index.json` with the manifest, model and
+chunking fingerprint, keeps the previous index under a timestamped
+`faiss_index.backup-*` directory, and swaps the new index in only after a
+successful build. On startup the app compares that fingerprint with the current
+corpus and warns loudly if the index is stale; set `NEXUS_AUTO_REFRESH_KB=1` to
+rebuild automatically at startup instead (this makes real embedding calls).
+Legacy indexes without metadata can still be migrated with
+`migrate_faiss_index.py --manifest corpus/manifest.yaml --apply`, which adds
+tenant/ACL/document/version/chunk metadata without touching vectors. A corpus
+refresh replaces a legacy index with a fully built one, so migration is only
+needed when preserving the old PDF-only vectors.
 
 ### Optional pgvector path
 

@@ -140,8 +140,10 @@ def test_callback_and_node_update_spans_are_aggregated() -> None:
     assert llm_span["attributes"]["prompt_chars"] == len("PROMPT-SENTINEL")
 
     serialized = json.dumps(detail)
+    assert detail["debug"]["llm"]["calls"][0]["messages"][0]["content"] == (
+        "PROMPT-SENTINEL"
+    )
     for sentinel in (
-        "PROMPT-SENTINEL",
         "OUTPUT-SENTINEL",
         "TOOL-ARG-SENTINEL",
         "TOOL-OUTPUT-SENTINEL",
@@ -386,11 +388,13 @@ def test_chat_turn_is_captured_as_an_access_scoped_trace(
     )
 
 
-def test_trace_never_stores_prompts_tool_arguments_or_outputs(
-    temp_db, support_tools
+def test_trace_captures_redacted_debug_data(
+    temp_db, support_tools, monkeypatch
 ) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "env-secret-value-1234567890")
     query_sentinel = "QUERY-SENTINEL-9f3a"
     answer_sentinel = "ANSWER-SENTINEL-9f3a"
+    user_sentinel = "USER-MESSAGE-SENTINEL-9f3a"
     planner = ScriptedStructuredLLM([plan_response(requires_tools=True)])
     executor = ScriptedChatLLM(
         [
@@ -406,13 +410,68 @@ def test_trace_never_stores_prompts_tool_arguments_or_outputs(
     client = _client(build_agent(executor, planner, judge, support_tools))
     session_id = client.post("/api/session", json={}).json()["session_id"]
 
-    _chat(client, session_id, "USER-MESSAGE-SENTINEL-9f3a")
+    _chat(
+        client,
+        session_id,
+        f"{user_sentinel} sk-live-SECRETKEY1234567890 env-secret-value-1234567890",
+    )
 
     traces = client.get("/api/studio/traces").json()["traces"]
     detail = client.get(f"/api/studio/traces/{traces[0]['trace_id']}").json()
+    debug = detail["trace"]["debug"]
     serialized = json.dumps(detail)
-    for sentinel in (query_sentinel, answer_sentinel, "USER-MESSAGE-SENTINEL-9f3a"):
-        assert sentinel not in serialized
+
+    assert user_sentinel in debug["query"]["original"]
+    assert query_sentinel in debug["query"]["retrieval_queries"]
+    assert debug["retrieval"]["runs"]
+    assert debug["context"]["runs"]
+    assert answer_sentinel in serialized
+    assert debug["attempts"]
+    assert answer_sentinel in debug["attempts"][0]["response_evaluated"]
+
+    assert "sk-live-SECRETKEY1234567890" not in serialized
+    assert "env-secret-value-1234567890" not in serialized
+    assert "[redacted]" in serialized
+
+
+def test_trace_captures_rejected_and_corrected_attempts(
+    temp_db, support_tools
+) -> None:
+    planner = ScriptedStructuredLLM([plan_response(requires_tools=False)])
+    executor = ScriptedChatLLM(["FIRST-DRAFT", "SECOND-DRAFT"])
+    judge = ScriptedStructuredLLM(
+        [
+            evaluation_response(
+                40,
+                passed=False,
+                issues=["Not grounded"],
+                feedback="Add support evidence.",
+                failed_criteria=[
+                    {"criterion": "RAG grounding", "reason": "No evidence"}
+                ],
+            ),
+            evaluation_response(95, passed=True),
+        ]
+    )
+    client = _client(build_agent(executor, planner, judge, support_tools))
+    session_id = client.post("/api/session", json={}).json()["session_id"]
+
+    _chat(client, session_id, "How do I install the VPN client?")
+
+    traces = client.get("/api/studio/traces").json()["traces"]
+    detail = client.get(f"/api/studio/traces/{traces[0]['trace_id']}").json()
+    debug = detail["trace"]["debug"]
+    assert len(debug["attempts"]) == 2
+    first, second = debug["attempts"]
+    assert first["status"] == "rejected"
+    assert first["response_evaluated"] == "FIRST-DRAFT"
+    assert first["evaluation"]["issues"] == ["Not grounded"]
+    assert first["retry_triggered"] is True
+    assert debug["corrections"]
+    assert debug["corrections"][0]["previous_response"] == "FIRST-DRAFT"
+    assert debug["corrections"][0]["feedback"]
+    assert second["status"] == "accepted"
+    assert second["response_evaluated"] == "SECOND-DRAFT"
 
 
 def test_failed_turn_records_an_error_trace(temp_db) -> None:
@@ -545,7 +604,9 @@ def test_node_updates_record_state_changes_routing_and_retrieval_facts() -> None
     assert attributes["arg_keys"] == ["k", "query"]
     assert attributes["result_chars"] == len("SECRET TOOL OUTPUT")
 
+    debug = detail["debug"]
+    assert debug["retrieval"]["runs"][0]["query"] == "SECRET QUERY"
+    assert "SECRET TOOL OUTPUT" in debug["context"]["runs"][0]["combined"]
+    assert debug["retrieval"]["runs"][0]["citations"][0]["document_id"] == "doc-1"
     serialized = json.dumps(detail)
-    for sentinel in ("SECRET QUERY", "SECRET TOOL OUTPUT", "SECRET CHUNK TEXT"):
-        assert sentinel not in serialized
     assert '"SECRET"' not in serialized

@@ -885,15 +885,21 @@ def test_document_detail_for_an_upload_reports_real_blocks(temp_db) -> None:
 
 def test_document_detail_for_the_pdf_reports_pages_and_removed_lines(temp_db) -> None:
     client = _client()
+    from pypdf import PdfReader
+
+    pdf_path = Path(__file__).resolve().parents[1] / "vpn_user_guide.pdf"
+    page_count = len(PdfReader(str(pdf_path)).pages)
 
     page = client.get("/api/studio/rag/documents/doc-vpn-user-guide")
     assert page.status_code == 200, page.text
     body = page.json()
     assert body["original"]["source_type"] == "pdf"
     assert body["pdf_error"] == ""
-    assert len(body["pdf_pages"]) == 28
+    assert len(body["pdf_pages"]) == page_count
     assert body["pdf_pages"][0]["page"] == 1
-    assert [item["page"] for item in body["pdf_pages"]] == list(range(1, 29))
+    assert [item["page"] for item in body["pdf_pages"]] == list(
+        range(1, page_count + 1)
+    )
     assert any(item["removed_line_count"] > 0 for item in body["pdf_pages"])
     for item in body["pdf_pages"]:
         assert item["section"]
@@ -905,7 +911,7 @@ def test_document_detail_for_the_pdf_reports_pages_and_removed_lines(temp_db) ->
         assert isinstance(item["removed_lines"], list)
     assert body["normalization"]["page_diagnostics"] is True
     assert isinstance(body["normalization"]["removed_pdf_lines"], int)
-    assert body["structure"]["page_count"] == 28
+    assert body["structure"]["page_count"] == page_count
 
 
 def test_document_detail_enforces_access(temp_db) -> None:
@@ -1429,6 +1435,10 @@ def _clear_embedding_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "OLLAMA_EMBEDDING_MODEL",
         "OLLAMA_BASE_URL",
         "OLLAMA_HOST",
+        "EMBEDDING_PROVIDER",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_DIM",
+        "EMBEDDING_ADAPTER",
         "DATABASE_URL",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -1612,6 +1622,15 @@ def test_ollama_status_is_absent_by_default_and_reports_configuration(
     assert offline["available"] is False
     assert offline["configured"] is True
     assert "Could not reach Ollama" in offline["reason"]
+
+    # The generic EMBEDDING_MODEL setting resolves the same model as settings.
+    monkeypatch.delenv("OLLAMA_EMBEDDING_MODEL", raising=False)
+    monkeypatch.setenv("EMBEDDING_MODEL", "nomic-embed-text")
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama_urlopen())
+    aligned = StudioRagLab._ollama_embedding_status()
+    assert aligned["available"] is True
+    assert aligned["configured"] is True
+    assert aligned["model"] == "nomic-embed-text"
 
 
 def test_embedding_compare_reports_live_local_ollama_when_reachable(
@@ -2390,3 +2409,198 @@ def test_clear_session_fails_closed_if_experiment_deletion_fails(
     assert body["removed"]["uploaded_documents"] == 1
     assert body["removed"]["experiments"] == 0
     assert client.get("/api/studio/rag").json()["uploads"]["count"] == 0
+
+
+def _upload_and_chunk_for_semantic(client: TestClient) -> str:
+    uploaded = _upload(client)
+    document_id = str(uploaded["document_id"])
+    chunked = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document_id,
+            "strategies": ["recursive"],
+            "chunk_size": 80,
+            "chunk_overlap": 10,
+        },
+    )
+    assert chunked.status_code == 200, chunked.text
+    return document_id
+
+
+def test_retrieval_uses_session_vectors_with_the_stored_model(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama_urlopen())
+    client = _client()
+    document_id = _upload_and_chunk_for_semantic(client)
+
+    generated = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": document_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert generated.status_code == 200, generated.text
+    generated_body = generated.json()
+    assert generated_body["provider"] == "ollama"
+    assert generated_body["dimensions"] == 8
+    assert generated_body["persisted"]["vector_count"] >= 1
+
+    retrieval = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install the vpn client",
+            "source": "uploads",
+            "k": 3,
+            "document_id": document_id,
+        },
+    )
+    assert retrieval.status_code == 200, retrieval.text
+    body = retrieval.json()
+    assert body["available"] is True
+    assert body["backend"] == "uploads-semantic"
+    assert body["scope"]["document_id"] == document_id
+    assert body["embedding"]["available"] is True
+    assert body["embedding"]["model_id"] == "ollama:nomic-embed-text:latest"
+    assert body["embedding"]["dimensions"] == 8
+    assert body["hits"]
+    assert body["hits"][0]["backend"] == "uploads-semantic"
+    assert any("stored session model" in note for note in body["notes"])
+
+    unscoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={"query": "install the vpn client", "source": "uploads", "k": 3},
+    )
+    assert unscoped.status_code == 200, unscoped.text
+    unscoped_body = unscoped.json()
+    assert unscoped_body["backend"] == "uploads-semantic"
+    assert unscoped_body["embedding"]["model_id"] == (
+        "ollama:nomic-embed-text:latest"
+    )
+
+
+def test_embedding_generation_fails_closed_without_fake_fallback(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    client = _client()
+    document_id = _upload_and_chunk_for_semantic(client)
+
+    def unreachable(request: Any, timeout: float | None = None):
+        del request, timeout
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    response = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": document_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert response.status_code == 422
+    assert "Ollama" in response.json()["detail"]
+
+    store = client.get("/api/studio/rag/vector-store").json()
+    assert store["session"]["vector_count"] == 0
+    detail = client.get(f"/api/studio/rag/documents/{document_id}").json()
+    assert detail["document"]["embedding"]["status"] == "not_run"
+    assert detail["document"]["vector_count"] == 0
+
+
+def test_retrieval_rejects_query_vectors_from_a_different_model(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama_urlopen())
+    client = _client()
+    document_id = _upload_and_chunk_for_semantic(client)
+    generated = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": document_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert generated.status_code == 200, generated.text
+
+    def mismatched_query_model(
+        provider: str,
+        model: str,
+        texts: list[str],
+        *,
+        dimensions: int | None = None,
+    ) -> dict[str, Any]:
+        del provider, model, dimensions
+        return {
+            "provider": "fake",
+            "provider_label": "Offline hash probe",
+            "model": "fake-hash-v1",
+            "model_id": "fake:fake-hash-v1",
+            "dimensions": 8,
+            "vectors": [[0.0] * 8 for _ in texts],
+            "vector_previews": [[0.0] * 8 for _ in texts],
+            "norms": [0.0 for _ in texts],
+            "observed_unit_length": False,
+            "latency_ms": 0.1,
+            "explanation": {},
+            "offline_probe": True,
+        }
+
+    monkeypatch.setattr(
+        "support_agent.studio.rag_lab.generate_embeddings",
+        mismatched_query_model,
+    )
+    response = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install the vpn client",
+            "source": "uploads",
+            "document_id": document_id,
+        },
+    )
+    assert response.status_code == 502
+    assert "did not match" in response.json()["detail"]
+
+    def mismatched_query_dimensions(
+        provider: str,
+        model: str,
+        texts: list[str],
+        *,
+        dimensions: int | None = None,
+    ) -> dict[str, Any]:
+        del dimensions
+        return {
+            "provider": provider,
+            "provider_label": "Ollama (local)",
+            "model": model,
+            "model_id": f"{provider}:{model}",
+            "dimensions": 4,
+            "vectors": [[0.0] * 4 for _ in texts],
+            "vector_previews": [[0.0] * 4 for _ in texts],
+            "norms": [0.0 for _ in texts],
+            "observed_unit_length": False,
+            "latency_ms": 0.1,
+            "explanation": {},
+            "offline_probe": False,
+        }
+
+    monkeypatch.setattr(
+        "support_agent.studio.rag_lab.generate_embeddings",
+        mismatched_query_dimensions,
+    )
+    dimension_response = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install the vpn client",
+            "source": "uploads",
+            "document_id": document_id,
+        },
+    )
+    assert dimension_response.status_code == 502
+    assert "dimension did not match" in dimension_response.json()["detail"]

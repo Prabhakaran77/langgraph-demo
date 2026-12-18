@@ -74,7 +74,6 @@ DB_PATH = get_db_path()
 # Free-tier Gemini via its OpenAI-compatible embedding endpoint. The chat model
 # uses the native Google integration because Gemini 3 sends thought signatures
 # on tool calls.
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 # Verified working with tool calling + structured output during implementation.
 # Override with GEMINI_MODEL if your account prefers another available model.
@@ -96,15 +95,40 @@ if GEMINI_THINKING_LEVEL:
 llm = ChatGoogleGenerativeAI(**_llm_kwargs)
 
 from langchain_community.vectorstores import FAISS
-from langchain_openai import OpenAIEmbeddings
 
-embeddings = OpenAIEmbeddings(
-    model="gemini-embedding-2",
-    base_url=GEMINI_BASE_URL,
-    api_key=GEMINI_API_KEY,
-    check_embedding_ctx_length=False,
-    model_kwargs={"encoding_format": "float"},
+from support_agent.rag.faiss_index import (
+    DEFAULT_EMBEDDING_MODEL,
+    build_runtime_embeddings,
+    index_freshness,
+    refresh_faiss_index,
 )
+
+embeddings = build_runtime_embeddings(api_key=GEMINI_API_KEY)
+_INDEX_DIR = BASE_DIR / "faiss_index"
+_MANIFEST_PATH = BASE_DIR / "corpus" / "manifest.yaml"
+_INDEX_STALE, _INDEX_STALE_REASON = index_freshness(
+    _INDEX_DIR,
+    _MANIFEST_PATH,
+    embedding_model=str(
+        getattr(embeddings, "model", DEFAULT_EMBEDDING_MODEL)
+    ),
+)
+if _INDEX_STALE:
+    _AUTO_REFRESH = (
+        os.getenv("NEXUS_AUTO_REFRESH_KB") or ""
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    if _AUTO_REFRESH:
+        refresh_faiss_index(
+            manifest_path=_MANIFEST_PATH,
+            index_dir=_INDEX_DIR,
+            embeddings=embeddings,
+        )
+    else:
+        logging.getLogger(__name__).warning(
+            "Knowledge base index is stale: %s Run "
+            "`python build_knowledge_base.py` to refresh it.",
+            _INDEX_STALE_REASON,
+        )
 vectorstore = FAISS.load_local(
     str(BASE_DIR / "faiss_index"),
     embeddings,

@@ -12,10 +12,10 @@ import {
   formatMs,
   formatNumber,
   formatTokens,
-  humanizeKey,
   toneForStatus,
 } from '../lib/studio'
 import { EmptyState, KeyValueList, StudioPill } from './studio/StudioUi'
+import ExecutionStages from './ExecutionStages'
 
 function EventRow({
   event,
@@ -112,7 +112,7 @@ export default function ExecutionPanel({
     >
       <header className="execution__head">
         <div>
-          <p className="execution__eyebrow">Execution</p>
+          <p className="execution__eyebrow">Trace &amp; debug</p>
           <h2>Agent run</h2>
         </div>
         <div className="execution__head-actions">
@@ -178,6 +178,8 @@ export default function ExecutionPanel({
         </div>
       </div>
 
+      {trace ? <ExecutionStages debug={trace.debug} /> : null}
+
       <section className="execution__section">
         <h3>
           Live events <span>{events.length}</span>
@@ -211,8 +213,8 @@ export default function ExecutionPanel({
           </h3>
           <p className="execution__note">
             Server-side spans from the same LangGraph run. Names, timings,
-            statuses, and allowlisted facts only; prompt and document text are
-            never stored.
+            statuses, and allowlisted facts; prompt/response/chunk text is
+            bounded and redacted in the Execution stages above.
           </p>
           <ul className="execution__spans">
             {trace.spans.map((span) => (
@@ -349,9 +351,9 @@ export default function ExecutionPanel({
       {!selectedEvent && !selectedSpan ? (
         <p className="execution__note">
           Select a live event or captured span to inspect its structured
-          payload. Fields such as{' '}
-          {humanizeKey('state_changes').toLowerCase()} describe keys and sizes,
-          never their values.
+          payload. Span state changes describe keys and sizes, never their
+          values; the Execution stages above show the bounded, redacted content
+          capture.
         </p>
       ) : null}
     </aside>

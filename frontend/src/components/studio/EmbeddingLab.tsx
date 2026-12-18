@@ -50,8 +50,8 @@ const EMPTY_MODELS: StudioEmbeddingModel[] = []
 const PIPELINE_STAGES: Array<{ id: string; label: string }> = [
   { id: 'text', label: 'Original text' },
   { id: 'tokens', label: 'Tokens' },
-  { id: 'process', label: 'Model processing' },
-  { id: 'pooling', label: 'Pooling / projection' },
+  { id: 'process', label: 'Processing (illustration)' },
+  { id: 'pooling', label: 'Pooling (illustration)' },
   { id: 'vector', label: 'Final embedding vector' },
 ]
 const DEFAULT_SENTENCES = [
@@ -89,6 +89,14 @@ function similarityWidth(value: number): number {
   return Math.max(2, Math.min(100, ((clamped + 1) / 2) * 100))
 }
 
+function similarityInterpretation(value: number): string {
+  // Illustrative heuristic only; there are no universal cosine cutoffs.
+  if (value >= 0.8) return 'very similar direction'
+  if (value >= 0.5) return 'related direction'
+  if (value >= 0) return 'weak or orthogonal relationship'
+  return 'opposite direction'
+}
+
 function FullVectorValues({
   values,
   label,
@@ -97,6 +105,16 @@ function FullVectorValues({
   label: string
 }) {
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const rows = values
+    .map((value, index) => ({ index, value }))
+    .filter(
+      ({ index, value }) =>
+        !needle ||
+        String(index).includes(needle) ||
+        String(value).toLowerCase().includes(needle),
+    )
   return (
     <details
       className="studio__details learn-vector-all"
@@ -104,13 +122,26 @@ function FullVectorValues({
     >
       <summary>{label}</summary>
       {open ? (
-        <div className="learn-vector-grid" aria-label={label}>
-          {values.map((value, index) => (
-            <span className="learn-vector-cell" key={index}>
-              <em>{index}</em>
-              <code>{value}</code>
-            </span>
-          ))}
+        <div className="learn-vector-inspector">
+          <input
+            type="search"
+            className="learn-vector-search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search dimensions by index or value…"
+            aria-label="Search vector dimensions"
+          />
+          <p className="studio__muted">
+            Showing {rows.length} of {values.length} dimensions.
+          </p>
+          <div className="learn-vector-grid" aria-label={label}>
+            {rows.map(({ index, value }) => (
+              <span className="learn-vector-cell" key={index}>
+                <em>{index}</em>
+                <code>{value}</code>
+              </span>
+            ))}
+          </div>
         </div>
       ) : null}
     </details>
@@ -174,6 +205,236 @@ function EmbeddingBars({
         </div>
       ))}
     </div>
+  )
+}
+
+// Mirrors FAKE_DIMENSIONS in support_agent/rag/embedding_lab.py.
+const HASH_DIMENSIONS = [64, 128, 256, 384, 768, 1536]
+
+function OfflineHashingLab({ dimensions }: { dimensions: number[] }) {
+  const options = useMemo(() => {
+    const merged = new Set<number>([...HASH_DIMENSIONS, ...dimensions])
+    return Array.from(merged)
+      .filter((value) => Number.isFinite(value) && value > 0)
+      .sort((left, right) => left - right)
+  }, [dimensions])
+  const [text, setText] = useState(
+    'Install the VPN client, then reset the saved profile.',
+  )
+  const [hashDimensions, setHashDimensions] = useState(
+    options.includes(128) ? 128 : options[0],
+  )
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [comparison, setComparison] =
+    useState<StudioEmbeddingModelComparison | null>(null)
+
+  const vector = comparison?.results[0]?.vector_values ?? []
+  const nonzero = vector
+    .map((value, index) => ({ index, value }))
+    .filter((item) => item.value !== 0)
+
+  async function handleHash(): Promise<void> {
+    if (!text.trim()) {
+      setError('Enter some text to hash.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setComparison(null)
+    try {
+      const result = await compareStudioEmbeddingModels({
+        text: text.trim(),
+        models: [
+          {
+            provider: 'fake',
+            model: 'fake-hash-v1',
+            dimensions: hashDimensions,
+          },
+        ],
+      })
+      setComparison(result)
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : 'The offline hash vector could not be generated.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="learn-panel learn-hash-lab">
+      <header className="learn-panel__head">
+        <span className="learn-step-badge">#</span>
+        <div>
+          <h3>Offline Hashing – Learn How Text Becomes Numbers</h3>
+          <p>
+            A hands-on look at how words can be turned into a fixed list of
+            numbers without any model weights or network calls.
+          </p>
+        </div>
+      </header>
+
+      <div className="learn-note learn-note--warn">
+        <strong>This is not a semantic embedding</strong>
+        <p>
+          Hashing maps surface features such as words and word pairs into
+          positions. Texts that share words land in similar places, but texts
+          with the same meaning and no shared words do not. Use it to learn and
+          test plumbing, not to judge meaning.
+        </p>
+      </div>
+
+      <details className="studio__details">
+        <summary>How the offline hash works</summary>
+        <ol className="learn-hash-steps">
+          <li>
+            <strong>Text features</strong>
+            <p>
+              The text is lowercased and split into word runs. Each word and
+              each adjacent pair of words becomes a feature.
+            </p>
+          </li>
+          <li>
+            <strong>Hash each feature</strong>
+            <p>
+              Each feature is hashed deterministically. The hash decides a
+              position in the vector and a positive or negative sign.
+            </p>
+          </li>
+          <li>
+            <strong>Map into positions</strong>
+            <p>
+              Signed counts are added into those positions. Collisions are
+              possible: different features can land in the same position.
+            </p>
+          </li>
+          <li>
+            <strong>Normalize</strong>
+            <p>
+              The vector is scaled to unit length so its direction can be
+              compared with cosine similarity.
+            </p>
+          </li>
+          <li>
+            <strong>Why it is deterministic</strong>
+            <p>
+              The same text and dimension count always produce the same hash
+              positions and therefore the same vector. No sampling or model
+              weights are involved.
+            </p>
+          </li>
+          <li>
+            <strong>Why it is useful</strong>
+            <p>
+              It works offline, needs no credentials, and exercises vector
+              generation, storage, similarity, and retrieval code paths with
+              honest, inspectable numbers.
+            </p>
+          </li>
+        </ol>
+      </details>
+
+      <div className="studio__form-row">
+        <label className="studio__field studio__field--narrow">
+          <span>Vector size</span>
+          <select
+            value={String(hashDimensions)}
+            onChange={(event) => {
+              setHashDimensions(Number(event.target.value))
+              setComparison(null)
+            }}
+          >
+            {options.map((value) => (
+              <option value={String(value)} key={value}>
+                {formatNumber(value)} dimensions
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <label className="studio__field">
+        <span>Text to hash</span>
+        <textarea
+          rows={3}
+          value={text}
+          maxLength={8000}
+          onChange={(event) => {
+            setText(event.target.value)
+            setComparison(null)
+          }}
+          placeholder="Type a sentence to see it become a hash vector…"
+        />
+      </label>
+      <div className="studio__form-actions">
+        <button
+          type="button"
+          className="studio__button"
+          onClick={() => void handleHash()}
+          disabled={busy || !text.trim()}
+        >
+          {busy ? 'Hashing text…' : 'Hash this text'}
+        </button>
+      </div>
+      {error ? <InlineError message={error} /> : null}
+
+      {vector.length ? (
+        <>
+          <div className="learn-result-head">
+            <div>
+              <p className="learn-kicker">Actual output</p>
+              <h4>
+                {formatNumber(vector.length)} dimensions ·{' '}
+                {formatNumber(nonzero.length)} non-zero positions
+              </h4>
+            </div>
+            <p className="studio__muted">
+              {formatNumber(comparison?.results[0]?.dimensions ?? vector.length)}{' '}
+              dims · {comparison?.results[0]?.latency_ms?.toFixed(1) ?? '—'} ms ·
+              norm {comparison?.results[0]?.vector_norm?.toFixed(4) ?? '—'}
+            </p>
+          </div>
+          <EmbeddingBars values={vector} limit={16} />
+          <FullVectorValues
+            values={vector}
+            label={`Inspect all ${formatNumber(vector.length)} hash dimensions`}
+          />
+          <details className="studio__details">
+            <summary>Non-zero positions in this vector</summary>
+            <div className="learn-chip-row">
+              {nonzero.slice(0, 48).map((item) => (
+                <span className="learn-chip" key={item.index}>
+                  #{item.index} = {item.value.toFixed(4)}
+                </span>
+              ))}
+            </div>
+            {nonzero.length > 48 ? (
+              <p className="studio__muted">
+                Showing 48 of {formatNumber(nonzero.length)} non-zero
+                positions.
+              </p>
+            ) : null}
+            <p className="studio__muted">
+              These positions come from the actual returned vector after
+              normalization. The raw signed counts before normalization are not
+              returned.
+            </p>
+          </details>
+          <p className="studio__muted">
+            Try changing one word: the hashed features change, so some
+            positions and values change too. Try the same text twice: the
+            output is identical.
+          </p>
+        </>
+      ) : (
+        <EmptyState title="No hash vector yet.">
+          Enter text and choose “Hash this text” to inspect the actual output.
+        </EmptyState>
+      )}
+    </section>
   )
 }
 
@@ -400,11 +661,21 @@ function fullChunkContent(
 }
 
 function preferredModelId(models: StudioEmbeddingModel[]): string {
-  const semantic = models.find(
+  const semantic = models.filter(
     (item) => item.available && item.provider !== 'fake',
   )
+  // Gemini is the primary real provider; local Ollama models come next.
+  const gemini = semantic.find(
+    (item) => item.provider === 'gemini' && item.model === 'gemini-embedding-2',
+  ) ?? semantic.find((item) => item.provider === 'gemini')
+  const nomic = semantic.find(
+    (item) =>
+      item.provider === 'ollama' &&
+      item.model.split(':')[0] === 'nomic-embed-text',
+  )
+  const ollama = semantic.find((item) => item.provider === 'ollama')
   return (
-    semantic?.id ??
+    (gemini ?? nomic ?? ollama ?? semantic[0])?.id ??
     models.find((item) => item.available)?.id ??
     models[0]?.id ??
     ''
@@ -460,16 +731,16 @@ function explanationText(
   }
   if (stage === 'process') {
     const parts = [explanation?.architecture, explanation?.processing].filter(Boolean)
-    return (
+    return `Illustration, not an observation: ${
       parts.join(' ') ||
-      'The model encodes tokens into contextual numerical representations. The provider exposes only the final vector unless stated otherwise.'
-    )
+      'the model encodes tokens into contextual numerical representations. The provider exposes only the final vector unless stated otherwise.'
+    }`
   }
   if (stage === 'pooling') {
-    return (
+    return `Illustration, not an observation: ${
       explanation?.pooling ||
-      'Pooling combines token representations into one chunk vector. This provider does not expose its pooling step.'
-    )
+      'pooling combines token representations into one chunk vector. This provider does not expose its pooling step.'
+    }`
   }
   const parts = [explanation?.normalization].filter(Boolean)
   if (vector) {
@@ -946,7 +1217,9 @@ export default function EmbeddingLab({
 
   async function handleCompareModels(): Promise<void> {
     if (!documentId || !selectedChunk) return
-    const selected = models.filter((item) => compareIds.includes(item.id))
+    const selected = models.filter(
+      (item) => compareIds.includes(item.id) && item.available,
+    )
     if (selected.length < 2) {
       setCompareError('Tick at least two models to compare on this chunk.')
       return
@@ -1059,6 +1332,7 @@ export default function EmbeddingLab({
             chunks. Embeddings always describe the current session document.
           </EmptyState>
         </section>
+        <OfflineHashingLab dimensions={offline.dimensions ?? []} />
       </div>
     )
   }
@@ -1072,6 +1346,7 @@ export default function EmbeddingLab({
             are generated from the active chunks of this document.
           </EmptyState>
         </section>
+        <OfflineHashingLab dimensions={offline.dimensions ?? []} />
       </div>
     )
   }
@@ -1082,7 +1357,11 @@ export default function EmbeddingLab({
   const canGenerate = Boolean(
     selectedModel?.available && selectedChunk && !genBusy,
   )
-  const compareCandidates = models.filter((item) => compareIds.includes(item.id))
+  const compareCandidates = models.filter(
+    (item) => compareIds.includes(item.id) && item.available,
+  )
+  const realModels = models.filter((item) => item.provider !== 'fake')
+  const offlineModels = models.filter((item) => item.provider === 'fake')
 
   return (
     <div className="learn-lab embed-lab">
@@ -1127,7 +1406,7 @@ export default function EmbeddingLab({
         {modelsData ? (
           <>
             <div className="embed-model-grid" role="list">
-              {models.map((model) => {
+              {realModels.map((model) => {
                 const selected = model.id === selectedModelId
                 const test = testResults[model.id]
                 return (
@@ -1159,6 +1438,10 @@ export default function EmbeddingLab({
                           <span>
                             {model.dimensions
                               ? `${formatNumber(model.dimensions)} dimensions${
+                                  model.dimensions_verified === false
+                                    ? ' (reference)'
+                                    : ''
+                                }${
                                   model.native_dimensions &&
                                   model.native_dimensions !== model.dimensions
                                     ? ` (native ${formatNumber(model.native_dimensions)})`
@@ -1208,19 +1491,69 @@ export default function EmbeddingLab({
                       >
                         {testBusyId === model.id ? 'Testing…' : 'Test connection'}
                       </button>
-                      <label className="embed-compare-check">
-                        <input
-                          type="checkbox"
-                          checked={compareIds.includes(model.id)}
-                          onChange={() => toggleCompare(model.id)}
-                        />
-                        <span>Compare</span>
-                      </label>
+                      {model.available ? (
+                        <label className="embed-compare-check">
+                          <input
+                            type="checkbox"
+                            checked={compareIds.includes(model.id)}
+                            onChange={() => toggleCompare(model.id)}
+                          />
+                          <span>Compare</span>
+                        </label>
+                      ) : null}
                     </footer>
                   </article>
                 )
               })}
             </div>
+
+            {offlineModels.length ? (
+              <details
+                className="studio__details embed-offline-models"
+                open={selectedModel?.provider === 'fake'}
+              >
+                <summary>Advanced: Offline Test Embedding (Non-semantic)</summary>
+                <p className="studio__muted">
+                  This deterministic hash-based test implementation is for
+                  plumbing checks only. It is <strong>not</strong> a semantic
+                  embedding model and must not be used to judge meaning or
+                  retrieval quality.
+                </p>
+                {offlineModels.map((model) => (
+                  <label className="embed-offline-option" key={model.id}>
+                    <input
+                      type="radio"
+                      name="embedding-model"
+                      checked={model.id === selectedModelId}
+                      onChange={() => handleModelSelect(model.id)}
+                    />
+                    <span>
+                      <strong>
+                        {model.display_name ||
+                          'Offline Test Embedding (Non-semantic)'}
+                      </strong>
+                      <span className="studio__muted">
+                        {model.model} ·{' '}
+                        {model.dimensions
+                          ? `${formatNumber(model.dimensions)} dimensions`
+                          : 'selectable dimensions'}{' '}
+                        · deterministic hash, not meaning
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </details>
+            ) : null}
+
+            {selectedModel?.provider === 'fake' ? (
+              <div className="learn-note learn-note--warn" role="status">
+                <strong>Offline test embedding selected</strong>
+                <p>
+                  The vectors below come from a deterministic hash, not a
+                  semantic model. Choose a Gemini model for real embeddings.
+                </p>
+              </div>
+            ) : null}
 
             {selectedModel ? (
               <div className="embed-model-settings">
@@ -1274,7 +1607,7 @@ export default function EmbeddingLab({
 
             {ollamaProvider ? (
               <details className="studio__details embed-provider-details">
-                <summary>Ollama local models &amp; downloads</summary>
+                <summary>Optional local provider: Ollama models &amp; downloads</summary>
                 {!ollamaProvider.reachable ? (
                   <p className="learn-note learn-note--warn">
                     {ollamaProvider.reason} {ollamaProvider.setup}
@@ -1361,7 +1694,9 @@ export default function EmbeddingLab({
               {!live.available && live.reason ? (
                 <p className="studio__muted">Gemini: {live.reason}</p>
               ) : null}
-              {!ollama.available && ollama.reason ? (
+              {!ollama.available &&
+              ollama.reason &&
+              !ollamaProvider?.models.some((item) => item.available) ? (
                 <p className="studio__muted">Ollama: {ollama.reason}</p>
               ) : null}
               <p className="studio__muted">
@@ -1686,6 +2021,13 @@ export default function EmbeddingLab({
                       ?.label ?? 'Stage'}
                   </strong>
                   <p>{explanationText(pipelineStage, explanation, tokenResult, selectedVector)}</p>
+                  {pipelineStage === 'process' || pipelineStage === 'pooling' ? (
+                    <p className="studio__muted">
+                      Conceptual illustration only. This provider does not
+                      expose transformer layers, internal token vectors,
+                      pooling, or projection.
+                    </p>
+                  ) : null}
                   {pipelineStage === 'tokens' && tokenResult?.available ? (
                     <p className="studio__muted">{tokenResult.note}</p>
                   ) : null}
@@ -1892,6 +2234,41 @@ export default function EmbeddingLab({
             {influenceError ? <InlineError message={influenceError} /> : null}
             {influence ? (
               <div className="embed-influence-result">
+                <ol className="learn-influence-steps">
+                  <li>
+                    <strong>Original sentence</strong>
+                    <p>{influence.original_text}</p>
+                  </li>
+                  <li>
+                    <strong>Selected word</strong>
+                    <p>
+                      “{influence.token.text}” at characters{' '}
+                      {influence.token.start}–{influence.token.end}
+                    </p>
+                  </li>
+                  <li>
+                    <strong>Modified sentence</strong>
+                    <p>{influence.masked_text}</p>
+                  </li>
+                  <li>
+                    <strong>New embedding generated</strong>
+                    <p>
+                      {influence.provider_label} · {influence.model} ·{' '}
+                      {formatNumber(influence.dimensions)} dimensions ·{' '}
+                      {influence.latency_ms.toFixed(1)} ms
+                    </p>
+                  </li>
+                  <li>
+                    <strong>Vectors compared</strong>
+                    <p>
+                      Cosine similarity{' '}
+                      {influence.cosine_similarity !== null
+                        ? influence.cosine_similarity.toFixed(6)
+                        : 'unavailable'}{' '}
+                      · L2 distance {influence.l2_distance.toFixed(6)}
+                    </p>
+                  </li>
+                </ol>
                 <p className="learn-note learn-note--info">
                   Removed “{influence.token.text}”. Cosine similarity between
                   the original and modified vector:{' '}
@@ -2014,6 +2391,14 @@ export default function EmbeddingLab({
         {compareResult ? (
           <>
             <p className="studio__muted">{compareResult.note}</p>
+            <div className="learn-note learn-note--warn">
+              <strong>Each model has its own vector space</strong>
+              <p>
+                Do not compare raw coordinates across models, and do not treat
+                more dimensions as better quality. Compare each model&apos;s
+                dimensions, latency, and preview only within its own card.
+              </p>
+            </div>
             <p className="studio__muted">
               Chunk: {truncate(compareResult.text, 180)}
             </p>
@@ -2110,10 +2495,39 @@ export default function EmbeddingLab({
                   const next = [...simSentences]
                   next[index] = event.target.value
                   setSimSentences(next)
+                  setSimilarity(null)
                 }}
               />
             </label>
           ))}
+          <div className="learn-form-actions">
+            <button
+              type="button"
+              className="studio__button studio__button--ghost studio__button--small"
+              onClick={() => {
+                setSimSentences((current) =>
+                  current.length >= 3 ? current : [...current, ''],
+                )
+                setSimilarity(null)
+              }}
+              disabled={simSentences.length >= 3}
+            >
+              Add sentence
+            </button>
+            <button
+              type="button"
+              className="studio__button studio__button--ghost studio__button--small"
+              onClick={() => {
+                setSimSentences((current) =>
+                  current.length <= 2 ? current : current.slice(0, -1),
+                )
+                setSimilarity(null)
+              }}
+              disabled={simSentences.length <= 2}
+            >
+              Remove last
+            </button>
+          </div>
           <div className="studio__form-actions">
             <button
               type="submit"
@@ -2139,13 +2553,23 @@ export default function EmbeddingLab({
               {formatNumber(similarity.dimensions)} dimensions ·{' '}
               {similarity.latency_ms.toFixed(1)} ms
             </p>
+            <div className="learn-note learn-note--info">
+              <strong>How to read cosine similarity</strong>
+              <p>
+                It measures the angle between two vectors and ranges from -1 to
+                1 — it is not a percentage. 1 means the same direction, 0 means
+                orthogonal, and -1 means opposite. There are no universal
+                “good” cutoffs; the labels below are illustrative heuristics.
+              </p>
+            </div>
             <div className="learn-similarities">
               {similarity.pairs.map((pair) => (
                 <div className="learn-sim" key={`${pair.a}-${pair.b}`}>
                   <div className="learn-sim__label">
                     <span>
                       {String.fromCharCode(65 + pair.a)} ↔{' '}
-                      {String.fromCharCode(65 + pair.b)}
+                      {String.fromCharCode(65 + pair.b)} ·{' '}
+                      {similarityInterpretation(pair.similarity)}
                     </span>
                     {truncate(similarity.sentences[pair.a]?.text ?? '', 60)} vs{' '}
                     {truncate(similarity.sentences[pair.b]?.text ?? '', 60)}
@@ -2187,6 +2611,8 @@ export default function EmbeddingLab({
           </div>
         ) : null}
       </section>
+
+      <OfflineHashingLab dimensions={offline.dimensions ?? []} />
 
       {lastRun ? (
         <details className="studio__details">

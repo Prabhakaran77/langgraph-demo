@@ -326,6 +326,12 @@ describe('EmbeddingLab', () => {
     expect(visible).toContain(
       'Embeddings always describe the current session document.',
     )
+    expect(visible).toContain(
+      'Offline Hashing – Learn How Text Becomes Numbers',
+    )
+    expect(visible).toContain('This is not a semantic embedding')
+    expect(visible).toContain('Hash this text')
+    expect(visible).toContain('No hash vector yet.')
     expect(visible).not.toContain('Generate & compare embeddings')
   })
 
@@ -366,6 +372,11 @@ describe('EmbeddingLab', () => {
     expect(visible).toContain('Compare models on the same chunk')
     expect(visible).toContain('Similarity experiment')
     expect(visible).toContain('Generate embeddings & measure similarity')
+    expect(visible).toContain('Add sentence')
+    expect(visible).toContain('Remove last')
+    expect(visible).toContain(
+      'Offline Hashing – Learn How Text Becomes Numbers',
+    )
     // The chunk list loads in an effect, which does not run during SSR.
     expect(visible).toContain('Loading active chunks…')
   })

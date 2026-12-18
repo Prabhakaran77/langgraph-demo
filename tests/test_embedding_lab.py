@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 import urllib.request
 from typing import Any
@@ -265,9 +266,28 @@ def test_gemini_discovery_reports_missing_credentials_and_discovers_models(
     assert "secret-test-key" not in json.dumps(blocked)
 
     monkeypatch.setenv("ALLOW_LIVE_PROVIDER_CALLS", "1")
+
+    def fake_generate(
+        provider: str,
+        model: str,
+        texts: list[str],
+        *,
+        dimensions: int | None = None,
+    ) -> dict[str, Any]:
+        assert provider == "gemini"
+        assert model == "gemini-embedding-001"
+        assert texts
+        assert dimensions == 768
+        return {"dimensions": 768, "vectors": [[0.0] * 768]}
+
+    monkeypatch.setattr(
+        "support_agent.rag.embedding_lab.generate_embeddings", fake_generate
+    )
     ready = discover_gemini_models()
     assert ready["available"] is True
     assert ready["models"][0]["available"] is True
+    assert ready["models"][0]["dimensions"] == 768
+    assert ready["models"][0]["dimensions_verified"] is True
     assert len(requested) == 2
 
 
@@ -291,6 +311,9 @@ def test_models_endpoint_lists_fake_and_provider_sections_without_secrets(
     model_ids = {item["id"] for item in body["models"]}
     assert "fake:fake-hash-v1" in model_ids
     assert "ollama:nomic-embed-text:latest" in model_ids
+    fake = next(item for item in body["models"] if item["provider"] == "fake")
+    assert fake["display_name"] == "Offline Test Embedding (Non-semantic)"
+    assert fake["offline_probe"] is True
     provider_ids = {item["provider"] for item in body["providers"]}
     assert provider_ids == {
         "ollama",
@@ -820,3 +843,48 @@ def test_gemini_generation_fails_closed_with_honest_reason() -> None:
     )
     assert response.status_code == 422
     assert "disabled" in response.json()["detail"]
+
+
+def test_real_ollama_embedding_when_available() -> None:
+    """Optional integration test: only runs against a real local Ollama."""
+
+    base = (
+        os.getenv("OLLAMA_BASE_URL")
+        or os.getenv("OLLAMA_HOST")
+        or "http://127.0.0.1:11434"
+    ).strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        base = f"http://{base}"
+    try:
+        with urllib.request.urlopen(f"{base}/api/tags", timeout=1.0) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        pytest.skip("Ollama is not running locally.")
+    names = [
+        str(entry.get("name") or entry.get("model") or "")
+        for entry in (payload.get("models") or [])
+        if isinstance(entry, dict)
+    ]
+    model = next(
+        (name for name in names if name.split(":")[0] == "nomic-embed-text"),
+        "",
+    )
+    if not model:
+        pytest.skip("nomic-embed-text is not installed in Ollama.")
+
+    result = generate_embeddings(
+        "ollama",
+        model,
+        ["NEXUS real Ollama integration probe", "VPN client installation"],
+    )
+    assert result["provider"] == "ollama"
+    assert result["dimensions"] > 0
+    assert len(result["vectors"]) == 2
+    assert all(
+        len(vector) == result["dimensions"] for vector in result["vectors"]
+    )
+    assert all(
+        math.isfinite(value)
+        for vector in result["vectors"]
+        for value in vector
+    )

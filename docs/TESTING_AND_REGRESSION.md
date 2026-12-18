@@ -418,7 +418,7 @@ Not covered by any test:
 | Missing issue type/description for ticket | Guard exists; only name placeholder is tested. |
 | Cross-process dedupe | Not implemented; no test. |
 | SQLite locked/unwritable errors | Analytics best-effort path is not fault-injected. |
-| `build_knowledge_base.py` | No test rebuilds the index. |
+| `build_knowledge_index_swap` | Covered offline by `tests/test_faiss_index_refresh.py`; the real Gemini embedding call is not part of the deterministic suite. |
 | Live LangSmith trace | No key. |
 | Live regression dataset | Optional, requires API. |
 | `persist_evaluations` parameter | Accepted by `build_agent` but never read; no test. |

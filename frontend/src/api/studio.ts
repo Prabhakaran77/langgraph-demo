@@ -650,6 +650,7 @@ export interface StudioEmbeddingModel {
   id: string
   provider: string
   provider_label: string
+  display_name?: string
   model: string
   local: boolean
   installed?: boolean
@@ -1352,8 +1353,176 @@ export interface StudioTraceSpan {
   attributes: Record<string, unknown>
 }
 
+export interface StudioTraceDebugChunk {
+  marker: string
+  rank: number
+  document_id: string
+  title: string
+  version: string
+  page?: number | null
+  section: string
+  chunk_id: string
+  score: number | null
+  backend: string
+  rerank_score: number | null
+  rank_before: number | null
+  rank_after: number | null
+  content: string
+  content_truncated: boolean
+  selection: string
+}
+
+export interface StudioTraceDebugRetrievalRun {
+  id: string
+  attempt: number
+  query: string
+  backend: string
+  latency_ms?: number | null
+  hit_count?: number | null
+  candidate_count?: number | null
+  denied_count?: number | null
+  top_score?: number | null
+  policy_version?: string | null
+  fallback_used?: boolean | null
+  chunks: StudioTraceDebugChunk[]
+  chunks_truncated?: boolean
+  citations?: Array<Record<string, unknown>>
+  filtered?: Record<string, unknown>
+}
+
+export interface StudioTraceDebugContextRun {
+  id: string
+  attempt: number
+  retrieval_run_ids: string[]
+  combined: string
+  chars: number
+  input_tokens: number | null
+  llm_call_id: string | null
+  context_window: string
+  truncation: string
+  deduplication: string
+}
+
+export interface StudioTraceDebugLlmMessage {
+  role: string
+  content: string
+  tool_calls?: Array<{ name: string; id: string; args: string }>
+}
+
+export interface StudioTraceDebugLlmCall {
+  id: string
+  node: string
+  attempt: number
+  model: string
+  provider: string
+  messages: StudioTraceDebugLlmMessage[]
+  parameters: Record<string, unknown>
+  response: string
+  tool_calls: Array<{ name: string; id: string; args: string }>
+  generation_count: number
+  usage: {
+    input_tokens: number
+    output_tokens: number
+    total_tokens: number
+  }
+  latency_ms: number | null
+  status: string
+  error_type: string | null
+}
+
+export interface StudioTraceDebugEvaluation {
+  score: number
+  passed: boolean
+  threshold?: number | null
+  verification_status: string
+  judge_passed?: boolean | null
+  judge_fallback?: boolean
+  needs_replan?: boolean
+  issues: string[]
+  feedback: string
+  evaluation_reason: string
+  suggested_correction: string
+  dimensions: Record<string, number>
+  failed_criteria: Array<{ criterion: string; reason: string }>
+  strengths: string[]
+  scoring_uncertainty: string
+}
+
+export interface StudioTraceDebugAttempt {
+  index: number
+  label: string
+  status: string
+  response_evaluated: string
+  model: string
+  model_id: string
+  dimensions?: number | null
+  executor_error: string
+  evaluation: StudioTraceDebugEvaluation
+  best_response: string
+  best_score?: number | null
+  retrieval_run_ids: string[]
+  new_chunk_ids: string[]
+  retrieval_repeated: boolean
+  retry_triggered: boolean
+  correction_summary?: { attempt: number; target: string } | null
+  next_response: string
+}
+
+export interface StudioTraceDebugCorrection {
+  attempt: number
+  after_attempt_index: number | null
+  target: string
+  feedback: string
+  instructions: string
+  previous_response: string
+  previous_score: number | null
+  previous_issues: string[]
+  next_response: string
+  retrieval_repeated: boolean
+  new_chunk_ids: string[]
+  execution_status: string
+  next_evaluation_index?: number
+}
+
+export interface StudioTraceDebugFinal {
+  response: string
+  citations: Array<Record<string, unknown>>
+  claim_map: Array<Record<string, unknown>>
+  score: number | null
+  best_score: number | null
+  threshold: number | null
+  verification: string | null
+  execution_status: string | null
+  duration_ms: number | null
+}
+
+export interface StudioTraceDebug {
+  query: {
+    original: string
+    retrieval_queries: string[]
+    transformations: Array<Record<string, unknown>>
+    plan: Record<string, unknown> | null
+    not_captured: string[]
+  }
+  retrieval: {
+    runs: StudioTraceDebugRetrievalRun[]
+    not_captured: string[]
+  }
+  reranking: {
+    records: Array<Record<string, unknown>>
+    not_captured: string[]
+  }
+  context: { runs: StudioTraceDebugContextRun[] }
+  llm: { calls: StudioTraceDebugLlmCall[] }
+  attempts: StudioTraceDebugAttempt[]
+  corrections: StudioTraceDebugCorrection[]
+  final: StudioTraceDebugFinal
+  not_captured: string[]
+}
+
 export interface StudioTraceDetail extends StudioTraceSummary {
   spans: StudioTraceSpan[]
+  debug?: StudioTraceDebug
 }
 
 export interface StudioTraceListResponse {

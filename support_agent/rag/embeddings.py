@@ -215,6 +215,145 @@ class OllamaEmbeddingProvider:
         return self._embed([str(text)])[0]
 
 
+def gemini_uses_prompt_tasks(model: str) -> bool:
+    """True when the Gemini model expects task instructions in the prompt."""
+
+    return str(model or "").strip().lower().startswith("gemini-embedding-2")
+
+
+def prepare_gemini_document_text(text: str, title: str = "") -> str:
+    return f"title: {title or 'none'} | text: {text}"
+
+
+def prepare_gemini_query_text(text: str) -> str:
+    return f"task: search result | query: {text}"
+
+
+def live_embedding_error_message(
+    exc: Exception, provider: str = "Embedding provider"
+) -> str:
+    """Map a provider failure to a clear, sanitized message.
+
+    The raw exception text is inspected only to classify the failure; it is
+    never returned because it can contain request details or credentials.
+    """
+
+    text = f"{type(exc).__name__} {exc}".upper()
+    if "429" in text or "RESOURCE_EXHAUSTED" in text or "QUOTA" in text:
+        return (
+            f"{provider} quota or rate limit exceeded; retry later or raise "
+            "the API quota."
+        )
+    if (
+        "401" in text
+        or "403" in text
+        or "UNAUTHENTICATED" in text
+        or "PERMISSION_DENIED" in text
+        or "API KEY" in text
+    ):
+        return (
+            f"{provider} rejected the configured credentials; check the API "
+            "key and its permissions."
+        )
+    if "404" in text or "NOT_FOUND" in text:
+        return f"{provider} model is not available for this configuration."
+    if "400" in text or "INVALID_ARGUMENT" in text:
+        return (
+            f"{provider} rejected the embedding request (invalid argument or "
+            "unsupported model configuration)."
+        )
+    return f"{provider} request failed ({type(exc).__name__})."
+
+
+class _GeminiEmbeddingProvider:
+    """Gemini embeddings with model-specific task handling.
+
+    ``gemini-embedding-2`` takes task instructions in the prompt and does not
+    support the legacy ``task_type`` field. ``gemini-embedding-001`` uses
+    ``task_type`` (RETRIEVAL_DOCUMENT for chunks, RETRIEVAL_QUERY for queries).
+    """
+
+    def __init__(self, model: str, dimensions: int, api_key: str) -> None:
+        self.model = str(model or "").strip()
+        if not self.model:
+            raise ConfigurationError("Gemini embedding model is required")
+        self.dimensions = int(dimensions)
+        if self.dimensions <= 0:
+            raise ConfigurationError("Embedding dimensions must be positive")
+        self._api_key = str(api_key or "")
+        if not self._api_key:
+            raise ConfigurationError(
+                "GEMINI_API_KEY is required for Google embeddings"
+            )
+        self._client: Any = None
+        self.provider = "gemini"
+
+    def _client_or_create(self) -> Any:
+        if self._client is None:
+            from google import genai
+
+            self._client = genai.Client(api_key=self._api_key)
+        return self._client
+
+    def _embed(self, texts: Sequence[str], *, query: bool) -> List[List[float]]:
+        items = [str(text) for text in texts]
+        if not items:
+            return []
+        from google.genai import types
+
+        if gemini_uses_prompt_tasks(self.model):
+            prepared = [
+                (
+                    prepare_gemini_query_text(item)
+                    if query
+                    else prepare_gemini_document_text(item)
+                )
+                for item in items
+            ]
+            config = types.EmbedContentConfig(
+                output_dimensionality=self.dimensions
+            )
+        else:
+            prepared = items
+            config = types.EmbedContentConfig(
+                task_type=(
+                    "RETRIEVAL_QUERY" if query else "RETRIEVAL_DOCUMENT"
+                ),
+                output_dimensionality=self.dimensions,
+            )
+        try:
+            response = self._client_or_create().models.embed_content(
+                model=self.model,
+                contents=[
+                    {"parts": [{"text": item}]} for item in prepared
+                ],
+                config=config,
+            )
+        except Exception as exc:  # noqa: BLE001 - sanitized provider error
+            raise EmbeddingError(
+                live_embedding_error_message(exc, "Gemini")
+            ) from exc
+        embeddings = getattr(response, "embeddings", None)
+        if not isinstance(embeddings, list) or len(embeddings) != len(items):
+            raise EmbeddingError("Gemini returned a malformed embeddings response")
+        vectors: List[List[float]] = []
+        for entry in embeddings:
+            vectors.append(
+                validate_embedding_vector(
+                    getattr(entry, "values", None),
+                    provider="Gemini",
+                    expected_dimensions=self.dimensions,
+                )
+            )
+        return vectors
+
+    def embed_documents(self, texts: Sequence[str]) -> List[List[float]]:
+        return self._embed(texts, query=False)
+
+    def embed_query(self, text: str) -> List[float]:
+        return self._embed([str(text)], query=True)[0]
+
+
 class _LangChainEmbeddingAdapter:
     def __init__(self, provider: object, model: str, dimensions: int):
         self._provider = provider
@@ -237,9 +376,7 @@ class _LangChainEmbeddingAdapter:
         except EmbeddingError:
             raise
         except Exception as exc:
-            raise EmbeddingError(
-                f"embedding request failed: {type(exc).__name__}"
-            ) from exc
+            raise EmbeddingError(live_embedding_error_message(exc)) from exc
         return self._check([list(vector) for vector in vectors])
 
     def embed_query(self, text: str) -> List[float]:
@@ -249,7 +386,7 @@ class _LangChainEmbeddingAdapter:
             raise
         except Exception as exc:
             raise EmbeddingError(
-                f"query embedding failed: {type(exc).__name__}"
+                live_embedding_error_message(exc)
             ) from exc
         return validate_embedding_vector(
             vector,
@@ -316,6 +453,15 @@ def build_embedding_provider(settings: RagSettings) -> EmbeddingProvider:
         )
     if settings.embedding_adapter == "openai_compat":
         provider = _gemini_openai_compat(settings)
+    elif gemini_uses_prompt_tasks(settings.embedding_model):
+        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not api_key:
+            raise ConfigurationError(
+                "GEMINI_API_KEY is required for Google embeddings"
+            )
+        provider = _GeminiEmbeddingProvider(
+            settings.embedding_model, settings.embedding_dim, api_key
+        )
     else:
         provider = _gemini_google(settings)
     return BudgetedEmbeddingProvider(

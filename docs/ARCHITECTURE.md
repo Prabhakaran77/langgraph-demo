@@ -276,17 +276,21 @@ flowchart LR
     STATE --> JUDGE["Evaluator context"]
 ```
 
-### PDF ingestion and splitting
+### Corpus ingestion and splitting
 
-`build_knowledge_base.py` is the only ingestion script:
+`build_knowledge_base.py` refreshes the runtime FAISS index from the full corpus
+manifest through `support_agent/rag/faiss_index.py`:
 
-- `PyPDFLoader("vpn_user_guide.pdf")`
-- `RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)`
+- `load_manifest("corpus/manifest.yaml")` and `load_document(spec)` for every document
+- `chunk_document(..., strategy="recursive")` (1,600/200 defaults)
 - embeddings through the Gemini OpenAI-compatible endpoint
-- `FAISS.from_documents(...)`
-- `save_local("faiss_index")`
+- `FAISS.from_embeddings(...)` with document metadata for authorization
+- `save_local("faiss_index")` after writing a corpus fingerprint
 
-The script prints page and chunk counts. It has no incremental update logic; rebuilding replaces the local index.
+The builder keeps a timestamped backup of the previous index and swaps the new
+one in only after a successful build. It is not incremental; rebuilding replaces
+the local index. `--check` reports whether the saved fingerprint still matches
+the corpus and model.
 
 ### Embeddings
 
@@ -300,7 +304,11 @@ check_embedding_ctx_length=False
 model_kwargs={"encoding_format": "float"}
 ```
 
-This is the same embedding configuration in `build_knowledge_base.py` and `tech_support_agent.py`. A mismatch between the embedding model used to build the index and the one used at runtime would make retrieval meaningless.
+The configuration lives in `support_agent/rag/faiss_index.py` and is shared by
+`build_knowledge_base.py` and `tech_support_agent.py`. A mismatch between the
+embedding model used to build the index and the one used at runtime would make
+retrieval meaningless; the saved fingerprint and startup check make that
+mismatch visible.
 
 ### FAISS vector store and retriever
 

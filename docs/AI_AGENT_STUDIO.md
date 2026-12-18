@@ -136,6 +136,16 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 | POST | `/api/studio/rag/chunking/run` | Run real chunking strategy comparison on a caller-owned upload and persist the first successful strategy as its active chunks |
 | GET | `/api/studio/rag/documents/{document_id}` | Parsed blocks, sections, normalization report, lifecycle, PDF page diagnostics; `text_limit` controls block text length |
 | POST | `/api/studio/rag/embedding/compare` | Measured embedding candidate comparison with actual vector values; with `document_id`, persists workflow embeddings and per-chunk session vectors |
+| GET | `/api/studio/rag/embedding/models` | Discover embedding providers/models; availability requires a real probe |
+| POST | `/api/studio/rag/embedding/test` | Test one provider/model with a real embedding request |
+| POST | `/api/studio/rag/embedding/tokenize` | Inspect real tokenizer output where the provider exposes it |
+| POST | `/api/studio/rag/embedding/token-representations` | Inspect token-level hidden states where the model exposes them |
+| POST | `/api/studio/rag/embedding/generate` | Embed this document's active chunks, validate vectors, and persist session vectors |
+| POST | `/api/studio/rag/embedding/compare-models` | Compare several models on one chunk without mixing vector spaces |
+| POST | `/api/studio/rag/embedding/similarity` | Real pairwise cosine similarity for one model |
+| POST | `/api/studio/rag/embedding/influence` | Removal-perturbation word influence for one model |
+| POST | `/api/studio/rag/embedding/ollama/pull` | Start an Ollama model pull job (optional local provider) |
+| GET | `/api/studio/rag/embedding/ollama/pull/{job_id}` | Poll real Ollama pull progress |
 | GET | `/api/studio/rag/vector-store` | Inspect this caller's session vectors plus read-only shared FAISS/pgvector state with ACL checks |
 | POST | `/api/studio/rag/retrieval/query` | Real retrieval query + advanced technique execution; `document_id` restricts results to one upload or shared-corpus document |
 | POST | `/api/studio/rag/session/clear` | Clear only this caller's RAG learning session; `DELETE /api/studio/rag/session` is an alias |
@@ -182,10 +192,10 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   session vectors, and reports `persisted` (`active_strategy`, `chunk_count`,
   `chunk_config`, `chunks_updated_at`, `downstream_invalidated`). Shared corpus
   documents are read-only reference material and are rejected with 422. Stage 3
-  (`embedding/compare` with `document_id`) requires a caller-owned upload with
-  active chunks, generates offline `fake-hash` workflow embeddings from its first
-  ≤8 active chunks, and stores per-chunk session vectors. Shared FAISS and
-  pgvector are never modified by the workflow.
+  (`embedding/generate` with `document_id`) requires a caller-owned upload with
+  active chunks, embeds them with the selected provider and model, validates
+  every vector, and stores per-chunk session vectors with model identity and
+  dimensions. Shared FAISS and pgvector are never modified by the workflow.
 - **RAG Studio layout** is a guided six-stage stepper: Upload → Chunking →
   Embeddings → Vector storage → Retrieval → Compare. Only the active stage is
   rendered; every stage shows only its own inputs, controls, and output. Each
@@ -235,21 +245,26 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   - `parent_child`: parent context windows with child chunks and parent metadata.
   Existing `semantic` remains fail-closed with its existing `not implemented` error
   and is explained as unavailable rather than executed.
-- **Embedding comparison** always measures offline `fake-hash-v1` candidates at real
-  dimensions (128/384/1536) and reports cosine similarity, top match, latency, norm,
-  estimated storage bytes, the first 8 dimensions as a preview, and the actual full
-  `vector_values` / `query_vector_values` for inspection. The offline candidate is
-  clearly labeled a deterministic hashed bag-of-words probe, not a semantic model.
-  The configured live Gemini candidate is marked unavailable with an explicit reason
-  unless `ALLOW_LIVE_PROVIDER_CALLS=1` and credentials exist; if enabled it executes a
-  bounded real call. An optional local **Ollama** embedding provider is included when
-  `OLLAMA_EMBEDDING_MODEL` is set: the base URL comes from `OLLAMA_BASE_URL` or
-  `OLLAMA_HOST` (default `http://127.0.0.1:11434`), status is checked with a bounded
-  `/api/tags` probe only when configured, and measured calls use `/api/embed` with a
-  legacy `/api/embeddings` fallback. Without configuration Ollama is reported as
-  unavailable/not configured without probing. Malformed or non-finite vectors fail
-  closed. Stage 3 embeds the active chunks of the current session document and
-  persists the resulting session vectors; candidates are compared side by side.
+- **Embedding lab** discovers real providers and models. Gemini availability is
+  reported only after an actual embedding probe (a known model name is not
+  enough), and live calls require `ALLOW_LIVE_PROVIDER_CALLS=1` plus
+  credentials. The selector prioritizes Gemini, keeps Ollama as an optional
+  local provider, and moves the deterministic hash probe under **Advanced:
+  Offline Test Embedding (Non-semantic)**. Gemini configuration is
+  model-specific: `gemini-embedding-2` receives retrieval task instructions in
+  the prompt (document title/text for chunks, a search task for queries) and no
+  `task_type`, while `gemini-embedding-001` uses
+  `RETRIEVAL_DOCUMENT`/`RETRIEVAL_QUERY`. `output_dimensionality` is explicit and
+  actual dimensions are read from the response. The offline probe is available
+  only when explicitly selected and is never a fallback for a failed real call.
+  Malformed or non-finite vectors fail closed. Stage 3 embeds the active chunks
+  of the current session document and persists the resulting session vectors;
+  upload retrieval embeds the query with that same stored model and dimensions.
+  The learner view also includes a separate **Offline Hashing – Learn How Text
+  Becomes Numbers** option that explains hashing, maps actual non-zero vector
+  positions, and lets users hash their own text. Model-processing and pooling
+  explanations are labelled as conceptual illustrations, not observed
+  internals.
 - **Vector store inspection** returns a `session` section separate from the shared
   `faiss`/`pgvector` sections: it is scoped to the caller's access fingerprint and
   lists the current document's workflow embedding and per-chunk session vectors
@@ -266,18 +281,24 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   (`source=uploads` plus `document_id`) or the shared knowledge base
   (`source=configured`). The response always includes a `scope` object
   (`document_id`, `kind`, `title`, `restricted`) and results are filtered to that
-  scope. Techniques use existing modules: basic search, query rewrite,
-  decomposition, BM25 hybrid fusion, lexical reranking, and the advanced RAG
-  pipeline. Responses include hits/citations, latency, backend, candidate/denied
-  counts, fallback flags, stage metadata, notes, and policy version. The learner
-  view shows a simple query form with top-k, scope, and technique choices, clears
+  scope. Upload-scoped retrieval uses the document's stored session vectors
+  when they exist: the query is embedded with the exact provider, model, and
+  dimensions recorded with those vectors (`uploads-semantic`), and any model or
+  dimension mismatch fails closed instead of mixing vector spaces. Without
+  stored real vectors it falls back to BM25 lexical search
+  (`uploads-bm25`) with an honest note. The offline hash probe stays lexical.
+  Techniques use existing modules: basic search, query rewrite, decomposition,
+  BM25 hybrid fusion, lexical reranking, and the advanced RAG pipeline.
+  Responses include hits/citations, latency, backend, candidate/denied counts,
+  fallback flags, stage metadata, notes, and policy version. The learner view
+  shows a simple query form with top-k, scope, and technique choices, clears
   stale results whenever the scope/query/technique changes, displays clickable
   result cards with provenance, reports what actually ran (including rewritten
-  queries or sub-queries), and explains each backend's score formula. BM25 upload
-  search reports that no query embedding was created because lexical scoring does
-  not embed. Query-embedding previews are only produced when safe (a deterministic
-  fake embedder); otherwise the response explains why the embedding is not
-  observable instead of triggering a live provider call.
+  queries or sub-queries), and explains each backend's score formula.
+  Query-embedding previews are only produced when safe (a deterministic fake
+  embedder or a recorded session-model preview); otherwise the response explains
+  why the embedding is not observable instead of triggering a live provider
+  call.
 - **Experiments** are stored in the existing SQLite database and scoped by access
   fingerprint; the list supports `kind` and `document_id` filters, and the Compare
   stage requests only the current document's runs. Comparing two runs flags
@@ -311,7 +332,17 @@ It is driven entirely by the existing `/api/chat` SSE stream, normalized in
 - Captured spans record node routing (`route_from`), changed state **keys and shapes**
   (never values), LLM model/prompt counts/roles/tool counts/token usage, and tool
   retrieval metadata with citation provenance (document/page/section/chunk ids).
-  Tool arguments, results, prompts, messages, and document text are never stored.
+- Trace detail also carries a bounded debug capture for the same access scope:
+  original and retrieval queries; every returned chunk with document/chunk id,
+  version, page, section, score, backend, and full content; assembled context and
+  order; provider-visible messages and generated responses with model, latency,
+  token usage, and generation parameters; every evaluation attempt with scores,
+  failed checks, rejection feedback, and correction instructions; and the final
+  answer with source citations and `[S#]` marker mapping.
+- Credentials are redacted before capture, text is length-bounded, and hidden
+  chain-of-thought is never stored. Fields the backend does not expose (for example
+  per-chunk filtering reasons, rerank before/after scores, or context-window size)
+  are shown as **Not captured** rather than fabricated.
 - The inspector shows structured JSON for each live event and allowlisted span
   attributes, with an expandable wider layout. Traces are process-local and bounded;
   completed runs can be revisited after a page refresh while the backend process
@@ -319,22 +350,23 @@ It is driven entirely by the existing `/api/chat` SSE stream, normalized in
 
 ## Honest limitations
 
-- Live Gemini embeddings, live LLM completion benchmarks, LangSmith export, external
-  MCP servers, and GPU/vLLM serving require credentials/infrastructure not present in
-  offline runs. Studio shows those as blocked/unavailable with reasons instead of
-  simulated numbers.
-- Local Ollama embeddings require a running Ollama server and a pulled embedding model
-  configured via `OLLAMA_EMBEDDING_MODEL`. In an environment without Ollama the UI
-  reports it as not configured/unavailable; unit tests cover the HTTP contract with
-  mocked transport. The offline fake-hash provider remains a hashing probe, not a
-  semantic embedding model.
+- Live Gemini provider calls require `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) and
+  explicit `ALLOW_LIVE_PROVIDER_CALLS=1`; without them Studio shows the actual
+  blocked/unavailable reason instead of simulated numbers. Other live LLM
+  completion benchmarks, LangSmith export, external MCP servers, and GPU/vLLM
+  serving also require credentials/infrastructure not present in offline runs.
+- Local Ollama embeddings require a running Ollama server and a pulled embedding
+  model. In an environment without Ollama the UI reports it as
+  unavailable under the optional local provider section; unit tests cover the
+  HTTP contract with mocked transport. The offline fake-hash provider remains a
+  hashing probe, not a semantic embedding model.
 - Automatic traces and uploaded documents are process-local and reset on restart.
   Durable sessions, checkpoints, approvals, audit, memory, and jobs remain backed by
   their existing SQLite stores.
 - The execution inspector intentionally stores no prompt, message, tool-argument,
   tool-result, or retrieved-chunk text. State changes are reported as key names and
   shapes; full document content stays in the authorized document inspector.
-- The fake-hash embedding comparison is deterministic plumbing validation, not a
+- The offline test embedding is deterministic plumbing validation, not a
   semantic-quality benchmark.
 - The Studio does not add authentication bypasses, cross-user dashboards, or a new
   data store.

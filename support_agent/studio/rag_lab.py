@@ -557,6 +557,16 @@ class _UploadVectorRetriever:
         self.model = model
         self.model_id = model_id
         self.dimensions = int(dimensions)
+        if self.dimensions <= 0:
+            raise StudioBackendError(
+                "Stored session embeddings report no vector dimensions."
+            )
+        for key, vector in self.records.items():
+            if len(vector) != self.dimensions:
+                raise StudioBackendError(
+                    "Stored session vector dimensions do not match the "
+                    f"workflow embedding model ({key})."
+                )
         self.last_backend = self.backend
         self.last_embedding: Dict[str, Any] = {}
 
@@ -1676,7 +1686,12 @@ class StudioRagLab:
     def _ollama_embedding_status() -> Dict[str, Any]:
         """Report whether an optional local Ollama embedding model is usable."""
 
-        model = str(os.getenv("OLLAMA_EMBEDDING_MODEL") or "").strip()
+        provider_env = (os.getenv("EMBEDDING_PROVIDER") or "").strip().lower()
+        model = (
+            os.getenv("OLLAMA_EMBEDDING_MODEL")
+            or os.getenv("EMBEDDING_MODEL")
+            or ("nomic-embed-text" if provider_env == "ollama" else "")
+        ).strip()
         raw_base = str(
             os.getenv("OLLAMA_BASE_URL")
             or os.getenv("OLLAMA_HOST")
@@ -2249,7 +2264,8 @@ class StudioRagLab:
         ensure_retrieval_access(access)
         if refresh:
             clear_discovery_cache()
-        return discover_models(use_cache=not refresh)
+        # Local models can take a few seconds to load for the first probe.
+        return discover_models(use_cache=not refresh, timeout=5.0)
 
     def embedding_test_connection(
         self,
@@ -3105,6 +3121,20 @@ class StudioRagLab:
         """Describe the query embedding without triggering live provider calls."""
 
         target = retriever
+        if isinstance(target, _UploadVectorRetriever):
+            if target.last_embedding:
+                return dict(target.last_embedding)
+            return {
+                "available": False,
+                "backend": target.provider,
+                "model": target.model,
+                "model_id": target.model_id,
+                "dimensions": target.dimensions,
+                "reason": (
+                    "Run a search to observe the query embedding for this "
+                    "session model."
+                ),
+            }
         if isinstance(target, _CombinedRetriever):
             target = target.primary
         if isinstance(target, _UploadRetriever):
@@ -3308,6 +3338,54 @@ class StudioRagLab:
         upload_retriever: Optional[SearchRetriever] = (
             _UploadRetriever(upload_hits) if upload_hits else None
         )
+        semantic_upload = upload_scope
+        if semantic_upload is None:
+            caller_uploads = [
+                item
+                for item in self.uploads.list_for_access(access.fingerprint())
+                if item.chunks
+            ]
+            if len(caller_uploads) == 1:
+                semantic_upload = caller_uploads[0]
+        if semantic_upload is not None and semantic_upload.session_vectors:
+            workflow = dict(semantic_upload.workflow_embedding or {})
+            provider_name = str(workflow.get("provider") or "").strip()
+            model_name = str(workflow.get("model") or "").strip()
+            model_id = str(workflow.get("model_id") or "").strip()
+            try:
+                stored_dimensions = int(workflow.get("dimensions") or 0)
+            except (TypeError, ValueError):
+                stored_dimensions = 0
+            records = {
+                str(record.get("chunk_id")): list(
+                    record.get("vector_values") or []
+                )
+                for record in semantic_upload.session_vectors
+                if record.get("chunk_id") and record.get("vector_values")
+            }
+            # The offline hash probe stays lexical: its "vectors" are a
+            # plumbing check, not semantic document vectors.
+            if (
+                provider_name
+                and provider_name != "fake"
+                and model_name
+                and model_id
+                and stored_dimensions > 0
+                and records
+            ):
+                upload_retriever = _UploadVectorRetriever(
+                    upload_hits,
+                    records,
+                    provider=provider_name,
+                    model=model_name,
+                    model_id=model_id,
+                    dimensions=stored_dimensions,
+                )
+                notes.append(
+                    "Upload retrieval used the stored session model "
+                    f"{model_id} ({stored_dimensions} dimensions) for both "
+                    "document and query vectors."
+                )
         base: Optional[SearchRetriever] = None
 
         if source == "configured":

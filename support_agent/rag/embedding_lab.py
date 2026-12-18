@@ -25,6 +25,7 @@ from .embeddings import (
     FakeEmbeddingProvider,
     OllamaEmbeddingProvider,
     build_embedding_provider,
+    gemini_uses_prompt_tasks,
     validate_embedding_vector,
 )
 from .settings import ConfigurationError, RagSettings
@@ -76,6 +77,8 @@ _SAFE_LOCAL_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 _ollama_cache: Dict[str, Any] = {"base_url": "", "at": 0.0, "payload": None}
 _ollama_cache_lock = threading.RLock()
+_gemini_probe_cache: Dict[str, Dict[str, Any]] = {}
+_gemini_probe_lock = threading.RLock()
 _loaded_st_models: Dict[str, Any] = {}
 _st_lock = threading.RLock()
 
@@ -174,6 +177,8 @@ def ollama_base_url() -> str:
 def clear_discovery_cache() -> None:
     with _ollama_cache_lock:
         _ollama_cache.update({"base_url": "", "at": 0.0, "payload": None})
+    with _gemini_probe_lock:
+        _gemini_probe_cache.clear()
 
 
 def _ollama_show(name: str, base_url: str, timeout: float) -> Dict[str, Any]:
@@ -219,9 +224,10 @@ def _probe_ollama_embed(
             vector = legacy.get("embedding") if isinstance(legacy, dict) else None
         if not isinstance(vector, list) or not vector:
             return None, "The model did not return an embedding vector."
-        values = [float(value) for value in vector]
-        if not all(math.isfinite(value) for value in values):
-            return None, "The model returned non-finite vector values."
+        try:
+            values = validate_embedding_vector(vector, provider="Ollama")
+        except EmbeddingError as exc:
+            return None, str(exc)
         return len(values), ""
     except Exception as exc:  # noqa: BLE001 - honest failure reason
         return None, f"Embedding probe failed ({type(exc).__name__})."
@@ -589,6 +595,48 @@ def _gemini_models(api_key: str, timeout: float) -> List[Dict[str, Any]]:
     return models
 
 
+def _probe_gemini_embedding(
+    model: str, *, dimensions: int = 768
+) -> Tuple[Optional[int], str]:
+    """Verify one Gemini model with a real embedding request (cached briefly)."""
+
+    key = gemini_api_key()
+    if not key:
+        return None, "Google Gemini credentials are not configured on this server."
+    if not _env_flag("ALLOW_LIVE_PROVIDER_CALLS"):
+        return (
+            None,
+            "Live provider calls are disabled on this server.",
+        )
+    now = _now()
+    with _gemini_probe_lock:
+        cached = _gemini_probe_cache.get(model)
+        if cached is not None and now - float(cached.get("at") or 0.0) < 60.0:
+            return cached.get("dimensions"), str(cached.get("reason") or "")
+    try:
+        result = generate_embeddings(
+            "gemini",
+            model,
+            ["NEXUS embedding availability probe"],
+            dimensions=dimensions,
+        )
+        probed: Optional[int] = int(result["dimensions"])
+        reason = ""
+    except Exception as exc:  # noqa: BLE001 - honest, sanitized availability
+        message = str(exc).replace(key, "[redacted]") if key else str(exc)
+        probed = None
+        reason = (
+            message or f"Gemini embedding probe failed ({type(exc).__name__})."
+        )[:240]
+    with _gemini_probe_lock:
+        _gemini_probe_cache[model] = {
+            "at": now,
+            "dimensions": probed,
+            "reason": reason,
+        }
+    return probed, reason
+
+
 def discover_gemini_models(*, timeout: float = 5.0) -> Dict[str, Any]:
     key = gemini_api_key()
     live_allowed = _env_flag("ALLOW_LIVE_PROVIDER_CALLS")
@@ -622,24 +670,37 @@ def discover_gemini_models(*, timeout: float = 5.0) -> Dict[str, Any]:
         return result
     result["reachable"] = True
     models: List[Dict[str, Any]] = []
-    for item in discovered:
+    for index, item in enumerate(discovered):
         native_dimensions = item.get("native_dimensions")
         capped = bool(
             isinstance(native_dimensions, int)
             and native_dimensions > MAX_LAB_DIMENSIONS
         )
         note_parts: List[str] = []
-        if not live_allowed:
-            note_parts.append(
-                "Gemini credentials are configured, but live provider calls "
-                "are disabled on this server."
-            )
         if capped:
             note_parts.append(
                 f"This model natively outputs up to {native_dimensions} "
                 f"dimensions; this app caps embeddings at {MAX_LAB_DIMENSIONS} "
                 "and requests the reduced output size."
             )
+        probed_dimensions: Optional[int] = None
+        probe_reason = ""
+        if not live_allowed:
+            probe_reason = (
+                "Gemini credentials are configured, but live provider calls "
+                "are disabled on this server."
+            )
+        elif index >= 6:
+            probe_reason = (
+                "Not probed during discovery because many models were "
+                "listed. Use Test connection to verify it."
+            )
+        else:
+            probed_dimensions, probe_reason = _probe_gemini_embedding(
+                str(item["model"])
+            )
+        if probe_reason:
+            note_parts.append(probe_reason)
         models.append(
             {
                 "id": f"gemini:{item['model']}",
@@ -648,9 +709,14 @@ def discover_gemini_models(*, timeout: float = 5.0) -> Dict[str, Any]:
                 "model": item["model"],
                 "local": False,
                 "installed": True,
-                "available": live_allowed,
+                "available": probed_dimensions is not None,
+                "dimensions_verified": probed_dimensions is not None,
                 "reason": " ".join(note_parts),
-                "dimensions": item.get("default_dimensions"),
+                "dimensions": (
+                    probed_dimensions
+                    if probed_dimensions is not None
+                    else item.get("default_dimensions")
+                ),
                 "native_dimensions": native_dimensions,
                 "max_dimensions": item.get("max_dimensions") or MAX_LAB_DIMENSIONS,
                 "supported_dimensions": None,
@@ -661,15 +727,18 @@ def discover_gemini_models(*, timeout: float = 5.0) -> Dict[str, Any]:
             }
         )
     result["models"] = models
-    result["available"] = bool(models) and live_allowed
+    result["available"] = any(item["available"] for item in models)
     if not models:
         result["reason"] = (
             "The Gemini account returned no embedding-capable models."
         )
-    elif not live_allowed:
+    elif not result["available"]:
         result["reason"] = (
             "Gemini models were discovered, but live provider calls are "
             "disabled on this server."
+            if not live_allowed
+            else "Gemini models were discovered, but none passed a real "
+            "embedding probe."
         )
     return result
 
@@ -939,6 +1008,7 @@ def _fake_model() -> Dict[str, Any]:
         "id": "fake:fake-hash-v1",
         "provider": "fake",
         "provider_label": KNOWN_PROVIDER_LABELS["fake"],
+        "display_name": "Offline Test Embedding (Non-semantic)",
         "model": "fake-hash-v1",
         "local": True,
         "installed": True,
@@ -1074,12 +1144,19 @@ def model_explanation(provider: str, model: str) -> Dict[str, Any]:
             "token_level_vectors": False,
         }
     if provider == "gemini":
+        task_note = (
+            "This model expects retrieval task instructions in the prompt: "
+            "documents are sent as title/text and queries as a search task."
+            if gemini_uses_prompt_tasks(model)
+            else "This model accepts task_type hints: NEXUS requests "
+            "RETRIEVAL_DOCUMENT for chunks and RETRIEVAL_QUERY for queries."
+        )
         return {
             "architecture": "Google Gemini embedding model",
             "processing": (
                 "Text is tokenized and encoded into a dense vector. Google "
                 "exposes only the final embedding; token-level vectors and "
-                "boundaries are not returned."
+                f"boundaries are not returned. {task_note}"
             ),
             "pooling": (
                 "The provider performs pooling and projection internally; it "

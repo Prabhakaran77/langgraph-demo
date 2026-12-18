@@ -149,13 +149,19 @@ Verify they exist:
 ls -l faiss_index
 ```
 
-Rebuild only when the PDF or embedding model changes:
+Rebuild when corpus resources, chunking parameters, or the embedding model change:
 
 ```bash
 python build_knowledge_base.py
+python build_knowledge_base.py --check
 ```
 
-This requires `GEMINI_API_KEY` and network access, and it overwrites the local index. The index must be built with the same embedding model used at runtime (`gemini-embedding-2`).
+This requires `GEMINI_API_KEY` and network access. The builder indexes every
+document in `corpus/manifest.yaml`, records a corpus/model fingerprint in
+`faiss_index/nexus_index.json`, and keeps the previous index under a timestamped
+`faiss_index.backup-*` directory before replacing it. The index must be built with
+the same embedding model used at runtime (`gemini-embedding-2`). Startup warns if
+the fingerprint is stale; `NEXUS_AUTO_REFRESH_KB=1` rebuilds automatically.
 
 ### Optional M4 pgvector path
 

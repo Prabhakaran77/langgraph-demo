@@ -976,6 +976,12 @@ def _stream_turn(
                 graph_input = state
             user_text = message
 
+        if trace is not None:
+            try:
+                trace.record_user_query(user_text)
+            except Exception:
+                pass
+
         last_values: Dict[str, Any] = state
         interrupt_payload: Optional[Dict[str, Any]] = None
         for mode, chunk in agent.stream(

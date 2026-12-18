@@ -20,7 +20,7 @@ This document maps every meaningful file and directory in the repository to its 
 │   ├── index.faiss              # Serialized FAISS vectors (tracked)
 │   └── index.pkl                # FAISS docstore/metadata (tracked)
 ├── init_db.py                   # SQLite schema creation + demo seed users
-├── build_knowledge_base.py      # PDF -> chunks -> embeddings -> FAISS
+├── build_knowledge_base.py      # corpus -> chunks -> embeddings -> FAISS
 ├── tech_support_agent.py        # Real wiring + CLI + compatibility exports
 ├── main.py                      # `python main.py` convenience entry point
 ├── support_agent/
@@ -161,19 +161,24 @@ flowchart TD
 
 ### `build_knowledge_base.py`
 
-**Responsibility:** rebuild `faiss_index/` when the PDF changes.
+**Responsibility:** rebuild `faiss_index/` from every document in
+`corpus/manifest.yaml`.
 
 **Flow:**
 
 1. `load_dotenv(override=True)`.
-2. `PyPDFLoader("vpn_user_guide.pdf").load()`.
-3. `RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)`.
+2. `load_manifest("corpus/manifest.yaml")` and `load_document(spec)` for each document.
+3. `chunk_document(..., strategy="recursive")`.
 4. `OpenAIEmbeddings` with the same Gemini-compatible configuration used at runtime.
-5. `FAISS.from_documents(chunks, embeddings)`.
-6. `vectorstore.save_local("faiss_index")`.
-7. Print page/chunk counts.
+5. Batch-embed all chunks, validate finite/consistent vectors, and build
+   `FAISS.from_embeddings(...)` with tenant/ACL/chunk metadata.
+6. Write the corpus fingerprint, then back up and replace `faiss_index/`.
 
-**Inputs:** `vpn_user_guide.pdf`, `GEMINI_API_KEY`. **Outputs:** `faiss_index/index.faiss` and `faiss_index/index.pkl`. **Failure mode:** missing key/network/PDF errors propagate; there is no retry or fallback builder.
+**Inputs:** `corpus/manifest.yaml` and its source files, `GEMINI_API_KEY`.
+**Outputs:** `faiss_index/index.faiss`, `faiss_index/index.pkl`,
+`faiss_index/nexus_index.json`, and a timestamped backup when an index existed.
+**Failure mode:** missing key/network/provider errors abort before the existing
+index is replaced.
 
 ### `eval_dataset.json`
 
