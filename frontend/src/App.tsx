@@ -37,7 +37,7 @@ export default function App() {
 
   useEffect(() => {
     document.title =
-      view === 'studio' ? 'AI Agent Studio · NEXUS' : `${activeTitle} · NEXUS`
+      view === 'studio' ? 'NEXUS Studio' : `${activeTitle} · NEXUS`
   }, [activeTitle, view])
 
   useEffect(() => {
@@ -105,8 +105,6 @@ export default function App() {
         demoMode={chat.demoMode}
         demoAvailable={chat.demoAvailable}
         onToggleDemo={chat.toggleDemoMode}
-        model={chat.model}
-        connection={chat.connection}
         busy={chat.streaming || chat.switching}
         onOpenPlatform={() => setPlatformOpen(true)}
         studioActive={view === 'studio'}
@@ -127,8 +125,6 @@ export default function App() {
       >
         <ChatHeader
           title={activeTitle}
-          model={chat.model}
-          connection={chat.connection}
           streaming={chat.streaming}
           demoMode={chat.demoMode}
           executionOpen={executionOpen}
@@ -163,7 +159,6 @@ export default function App() {
                 disabled={!chat.ready || chat.switching}
                 streaming={chat.streaming}
                 currentStatus={chat.currentStatus}
-                model={chat.model}
                 onSend={chat.send}
                 onStop={chat.stop}
               />

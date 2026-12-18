@@ -1,9 +1,8 @@
 import { useState } from 'react'
 
-import type { ConversationSummary, ConnectionState } from '../hooks/useChat'
+import type { ConversationSummary } from '../hooks/useChat'
 import { classNames, relativeTime } from '../lib/format'
 import Icon from './Icon'
-import StatusBadge from './StatusBadge'
 
 interface SidebarProps {
   open: boolean
@@ -16,21 +15,10 @@ interface SidebarProps {
   demoMode: boolean
   demoAvailable: boolean
   onToggleDemo: () => void
-  model: string
-  connection: ConnectionState
   busy: boolean
   onOpenPlatform: () => void
   studioActive: boolean
   onOpenStudio: () => void
-}
-
-const CONNECTION_META: Record<
-  ConnectionState,
-  { label: string; tone: 'info' | 'success' | 'danger' }
-> = {
-  connecting: { label: 'Connecting', tone: 'info' },
-  online: { label: 'Connected', tone: 'success' },
-  offline: { label: 'Offline', tone: 'danger' },
 }
 
 export default function Sidebar({
@@ -44,19 +32,12 @@ export default function Sidebar({
   demoMode,
   demoAvailable,
   onToggleDemo,
-  model,
-  connection,
   busy,
   onOpenPlatform,
   studioActive,
   onOpenStudio,
 }: SidebarProps) {
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
-  const meta = CONNECTION_META[connection]
-  const legacyHref =
-    window.location.port === '5173'
-      ? `${window.location.protocol}//${window.location.hostname}:8000/`
-      : '/'
 
   return (
     <aside
@@ -70,7 +51,7 @@ export default function Sidebar({
           </span>
           <span className="brand__text">
             <span className="brand__name">NEXUS</span>
-            <span className="brand__tag">Enterprise support</span>
+            <span className="brand__tag">AI learning playground</span>
           </span>
         </div>
         <button
@@ -98,7 +79,6 @@ export default function Sidebar({
 
       <div className="sidebar__section-head">
         <span>Recent</span>
-        <span className="sidebar__count">{conversations.length}</span>
       </div>
 
       <nav className="sidebar__history" aria-label="Saved conversations">
@@ -208,9 +188,9 @@ export default function Sidebar({
             <Icon name="spark" size={15} />
           </span>
           <span className="sidebar__platform-body">
-            <span className="sidebar__platform-title">AI Agent Studio</span>
+            <span className="sidebar__platform-title">NEXUS Studio</span>
             <span className="sidebar__platform-subtitle">
-              RAG, workflow, traces, evaluation
+              Experiment with AI concepts
             </span>
           </span>
           <Icon name={studioActive ? 'check' : 'arrow-up-right'} size={13} />
@@ -267,36 +247,10 @@ export default function Sidebar({
           </span>
         </button>
 
-        <div className="sidebar__runtime">
-          <div className="sidebar__runtime-row">
-            <span className="sidebar__runtime-label">Model</span>
-            <span className="sidebar__runtime-value">{model || 'Pending'}</span>
-          </div>
-          <div className="sidebar__runtime-row">
-            <span className="sidebar__runtime-label">Service</span>
-            <StatusBadge
-              tone={meta.tone}
-              dot
-              pulse={connection === 'connecting'}
-            >
-              {meta.label}
-            </StatusBadge>
-          </div>
-        </div>
-
         <div className="sidebar__links">
-          <a
-            className="sidebar__link"
-            href={legacyHref}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            <Icon name="external" size={13} />
-            Open legacy UI
-          </a>
           <span className="sidebar__privacy">
             <Icon name="lock" size={12} />
-            Secrets stay on the server
+            Your documents stay private to you
           </span>
         </div>
       </div>

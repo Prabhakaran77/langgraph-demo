@@ -181,6 +181,9 @@ export interface StudioFaissStatus {
     strategy: string
     content_preview: string
     content_truncated: boolean
+    vector_preview?: number[]
+    vector_values?: number[]
+    vector_dimension?: number
   }>
   chunk_count?: number
   chunks_truncated?: boolean
@@ -251,6 +254,12 @@ export interface StudioRagOverview {
     live: {
       available: boolean
       provider: string
+      model: string
+      reason: string
+    }
+    ollama: {
+      available: boolean
+      configured: boolean
       model: string
       reason: string
     }
@@ -510,6 +519,8 @@ export interface StudioEmbeddingCandidate {
   storage_bytes_estimate?: number
   vector_preview?: number[]
   query_vector_preview?: number[]
+  vector_values?: number[]
+  query_vector_values?: number[]
   offline_probe?: boolean
   note?: string
 }

@@ -13,16 +13,17 @@ import type {
   StudioSessionDetailResponse,
 } from '../../api/studio'
 import { classNames, truncate } from '../../lib/format'
-import { asRecord, formatDateTime, valueText } from '../../lib/studio'
+import {
+  asRecord,
+  humanizeKey,
+  valueText,
+} from '../../lib/studio'
 import {
   EmptyState,
   InlineError,
   KeyValueList,
-  StudioCard,
   StudioPill,
-  StudioStat,
   StudioViewHeader,
-  TagList,
   UnavailableNotice,
 } from './StudioUi'
 import { useStudioResource } from './useStudioResource'
@@ -38,6 +39,23 @@ function historyTurnText(turn: Record<string, unknown>): {
     assistant: truncate(valueText(assistant.content, '(no assistant text)'), 280),
     verification: valueText(assistant.verification, 'unknown'),
   }
+}
+
+function roleLabel(role: string): string {
+  const value = role.toLowerCase()
+  if (value === 'user') return 'You'
+  if (value === 'assistant') return 'Assistant'
+  if (value === 'system') return 'System'
+  return humanizeKey(role || 'Memory')
+}
+
+function verificationLabel(verification: string): {
+  label: string
+  tone: 'ok' | 'warn' | 'muted'
+} {
+  if (verification === 'verified') return { label: 'Checked', tone: 'ok' }
+  if (verification === 'failed') return { label: 'Needs review', tone: 'warn' }
+  return { label: humanizeKey(verification || 'Unknown'), tone: 'muted' }
 }
 
 export default function MemoryExplorerView() {
@@ -71,7 +89,7 @@ export default function MemoryExplorerView() {
       setDetail(null)
       setCheckpoints(null)
       setDetailError(
-        caught instanceof Error ? caught.message : 'Unable to load session detail.',
+        caught instanceof Error ? caught.message : 'Unable to open this conversation.',
       )
     } finally {
       setDetailBusy(false)
@@ -97,7 +115,7 @@ export default function MemoryExplorerView() {
       setMemoryResult(result)
     } catch (caught) {
       setMemoryError(
-        caught instanceof Error ? caught.message : 'Unable to load memory records.',
+        caught instanceof Error ? caught.message : 'Unable to load saved memories.',
       )
     } finally {
       setMemoryBusy(false)
@@ -106,13 +124,16 @@ export default function MemoryExplorerView() {
 
   const sessionData = sessions.data
   const memoryData = memoryResult ?? records.data
+  const selectedSession =
+    sessionData?.sessions.find((item) => item.session_id === selectedSessionId) ??
+    null
 
   return (
     <div className="studio__view">
       <StudioViewHeader
-        eyebrow="Module 05"
-        title="Memory & State Explorer"
-        description="Caller-owned sessions, public history projections, checkpoint metadata, and tenant/principal-scoped memory records."
+        eyebrow="Remember and resume"
+        title="Memory & State"
+        description="See how the agent remembers conversations and saved state. Open a conversation to look inside, or search your saved memories."
         onRefresh={refreshAll}
         busy={sessions.busy || records.busy || detailBusy}
       />
@@ -121,307 +142,437 @@ export default function MemoryExplorerView() {
         <InlineError message={sessions.error} onRetry={sessions.reload} />
       ) : null}
       {sessions.busy && !sessionData ? (
-        <div className="studio__loading"><span className="spinner" aria-hidden="true" />Loading caller sessions…</div>
+        <div className="studio__loading">
+          <span className="spinner" aria-hidden="true" />
+          Loading your conversations…
+        </div>
       ) : null}
 
       {sessionData ? (
-        <StudioCard
-          title="Caller sessions"
-          subtitle={
-            sessionData.available
-              ? `${sessionData.count} session(s) · ${sessionData.store_backend || 'store'}${sessionData.durable ? ' · durable' : ' · process-local'}`
-              : undefined
-          }
-          wide
-        >
-          {!sessionData.available ? (
-            <UnavailableNotice reason={sessionData.reason || 'Session store is not configured.'} />
-          ) : sessionData.sessions.length ? (
-            <>
-              <div className="studio__stats">
-                <StudioStat label="Sessions" value={sessionData.count} />
-                <StudioStat
-                  label="Storage"
-                  value={
-                    <StudioPill tone={sessionData.durable ? 'ok' : 'info'}>
-                      {sessionData.durable ? 'Durable' : 'Process-local'}
-                    </StudioPill>
-                  }
-                />
-                <StudioStat label="Backend" value={sessionData.store_backend || '—'} />
-              </div>
-              <div className="studio__table">
-                <div className="studio__row studio__row--head studio__row--sessions">
-                  <span>Session</span>
-                  <span>Updated</span>
-                  <span>Turns</span>
-                  <span>Flags</span>
-                  <span />
-                </div>
-                {sessionData.sessions.map((item) => (
-                  <div
-                    className={classNames(
-                      'studio__row studio__row--sessions',
-                      selectedSessionId === item.session_id && 'studio__row--selected',
-                    )}
-                    key={item.session_id}
-                  >
-                    <div className="studio__cell-stack">
-                      <code>{item.session_id}</code>
-                      <span className="studio__muted">
-                        created {formatDateTime(item.created_at)}
-                      </span>
-                    </div>
-                    <span>{formatDateTime(item.updated_at)}</span>
-                    <span>{item.turn_count}</span>
-                    <span className="studio__checks">
-                      {item.demo_mode ? <StudioPill tone="info">demo</StudioPill> : null}
-                      {item.has_pending_approval ? <StudioPill tone="warn">pending approval</StudioPill> : null}
-                      {!item.demo_mode && !item.has_pending_approval ? <span className="studio__muted">—</span> : null}
-                    </span>
-                    <span>
-                      <button
-                        type="button"
-                        className="studio__button studio__button--ghost studio__button--small"
-                        onClick={() => void openSession(item.session_id)}
-                        disabled={detailBusy}
-                      >
-                        {selectedSessionId === item.session_id ? 'Reload' : 'Inspect'}
-                      </button>
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <p className="studio__muted">{sessionData.note || ''}</p>
-            </>
-          ) : (
-            <EmptyState title="No sessions for this access context yet.">
-              Start a Chat conversation to create a caller-scoped session.
-            </EmptyState>
-          )}
-        </StudioCard>
-      ) : null}
-
-      {detailError ? <InlineError message={detailError} /> : null}
-      {detailBusy ? (
-        <div className="studio__loading"><span className="spinner" aria-hidden="true" />Loading session detail and checkpoints…</div>
-      ) : null}
-
-      {detail ? (
-        <div className="studio__grid studio__grid--two">
-          <StudioCard
-            title="Session state summary"
-            subtitle={detail.note || 'State keys and counts only; internal values are not exposed.'}
-          >
-            {!detail.available ? (
-              <UnavailableNotice reason={detail.reason || 'Session unavailable.'} />
-            ) : (
-              <>
-                <div className="studio__stats">
-                  <StudioStat label="Fields" value={detail.state_summary.field_count} />
-                  <StudioStat label="Messages" value={detail.state_summary.message_count} />
-                  <StudioStat
-                    label="Pending approval"
-                    value={
-                      <StudioPill tone={detail.state_summary.has_pending_approval ? 'warn' : 'ok'}>
-                        {detail.state_summary.has_pending_approval ? 'Yes' : 'No'}
-                      </StudioPill>
-                    }
-                  />
-                  <StudioStat label="History turns" value={detail.session.turn_count} />
-                </div>
-                <h4 className="studio__subhead">State keys</h4>
-                <TagList values={detail.state_summary.keys} emptyLabel="No state keys." />
-                {detail.state_summary.pending_approval_tools?.length ? (
-                  <>
-                    <h4 className="studio__subhead">Pending approval tools</h4>
-                    <TagList values={detail.state_summary.pending_approval_tools} />
-                  </>
-                ) : null}
-                <p className="studio__muted">
-                  {detail.state_summary.note || ''}
-                  {detail.projection ? ` Projection: ${detail.projection}.` : ''}
+        <div className="learn-lab">
+          <section className="learn-panel">
+            <header className="learn-panel__head">
+              <span className="learn-step-badge">1</span>
+              <div>
+                <h3>Your conversations</h3>
+                <p>
+                  Open a conversation to see what the agent remembered and where
+                  it can resume. Only your own conversations appear here.
                 </p>
-              </>
-            )}
-          </StudioCard>
-
-          <StudioCard
-            title="Session detail"
-            subtitle={`Session ${detail.session.session_id}`}
-          >
-            <dl className="studio__kv">
-              <div className="studio__kv-row"><dt>Demo mode</dt><dd>{detail.session.demo_mode ? 'Yes' : 'No'}</dd></div>
-              <div className="studio__kv-row"><dt>Created</dt><dd>{formatDateTime(detail.session.created_at)}</dd></div>
-              <div className="studio__kv-row"><dt>Updated</dt><dd>{formatDateTime(detail.session.updated_at)}</dd></div>
-            </dl>
-            <h4 className="studio__subhead">Projected history</h4>
-            {detail.session.history.length ? (
-              <div className="studio__list">
-                {detail.session.history.map((turn, index) => {
-                  const text = historyTurnText(turn)
+              </div>
+            </header>
+            {!sessionData.available ? (
+              <UnavailableNotice
+                title="Conversation storage unavailable"
+                reason="Conversation history is not available on this runtime."
+              />
+            ) : sessionData.sessions.length ? (
+              <div className="learn-upload-list">
+                {sessionData.sessions.map((item, index) => {
+                  const active = selectedSessionId === item.session_id
                   return (
-                    <div className="studio__list-item" key={String(turn.id ?? index)}>
-                      <div className="studio__row-between">
-                        <strong>User</strong>
-                        <span className="studio__muted">{formatDateTime(turn.created_at)}</span>
+                    <article
+                      className={classNames(
+                        'learn-upload-card',
+                        active && 'learn-upload-card--active',
+                      )}
+                      key={item.session_id}
+                    >
+                      <div className="learn-upload-card__top">
+                        <div>
+                          <strong>Conversation {index + 1}</strong>
+                          <span className="studio__muted">
+                            {item.demo_mode
+                              ? 'Self-correction demo conversation'
+                              : 'Standard conversation'}
+                          </span>
+                        </div>
+                        <div className="learn-upload-card__actions">
+                          {item.has_pending_approval ? (
+                            <StudioPill tone="warn">Waiting for approval</StudioPill>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="studio__button studio__button--ghost studio__button--small"
+                            onClick={() => void openSession(item.session_id)}
+                            disabled={detailBusy}
+                          >
+                            {active ? 'Reload' : 'Open'}
+                          </button>
+                        </div>
                       </div>
-                      <span>{text.user}</span>
-                      <div className="studio__row-between">
-                        <strong>Assistant</strong>
-                        <StudioPill tone={text.verification === 'verified' ? 'ok' : 'muted'}>
-                          {text.verification}
-                        </StudioPill>
-                      </div>
-                      <span className="studio__muted">{text.assistant}</span>
-                    </div>
+                      <details className="studio__details">
+                        <summary>Technical details for this conversation</summary>
+                        <KeyValueList
+                          data={{
+                            session_id: item.session_id,
+                            created_at: item.created_at,
+                            updated_at: item.updated_at,
+                            turn_count: item.turn_count,
+                            demo_mode: item.demo_mode,
+                            has_history: item.has_history,
+                            has_pending_approval: item.has_pending_approval,
+                            store_backend: sessionData.store_backend || '',
+                            durable: sessionData.durable ?? false,
+                            note: sessionData.note || '',
+                          }}
+                        />
+                      </details>
+                    </article>
                   )
                 })}
               </div>
             ) : (
-              <p className="studio__muted">No completed history turns in this session.</p>
+              <EmptyState title="No conversations yet.">
+                Start a chat to create your first conversation. It will appear
+                here so you can look inside it.
+              </EmptyState>
             )}
-          </StudioCard>
+          </section>
+
+          {detailError ? <InlineError message={detailError} /> : null}
+          {detailBusy ? (
+            <div className="studio__loading">
+              <span className="spinner" aria-hidden="true" />
+              Loading conversation details…
+            </div>
+          ) : null}
+
+          {detail ? (
+            <div className="learn-grid learn-grid--two">
+              <section className="learn-panel">
+                <header className="learn-panel__head">
+                  <span className="learn-step-badge">2</span>
+                  <div>
+                    <h3>What the agent remembers</h3>
+                    <p>
+                      A summary of the conversation state. Internal values are
+                      never exposed.
+                    </p>
+                  </div>
+                </header>
+                {!detail.available ? (
+                  <UnavailableNotice
+                    title="Conversation unavailable"
+                    reason="This conversation could not be loaded."
+                  />
+                ) : (
+                  <>
+                    <dl className="learn-facts">
+                      <div>
+                        <dt>Waiting for approval</dt>
+                        <dd>
+                          <StudioPill
+                            tone={
+                              detail.state_summary.has_pending_approval
+                                ? 'warn'
+                                : 'ok'
+                            }
+                          >
+                            {detail.state_summary.has_pending_approval
+                              ? 'Yes'
+                              : 'No'}
+                          </StudioPill>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Messages remembered</dt>
+                        <dd>{detail.state_summary.message_count}</dd>
+                      </div>
+                      <div>
+                        <dt>Conversation turns</dt>
+                        <dd>{detail.session.turn_count}</dd>
+                      </div>
+                    </dl>
+                    {detail.state_summary.pending_approval_tools?.length ? (
+                      <div className="learn-note learn-note--warn">
+                        <strong>Approval needed before continuing</strong>
+                        <p>
+                          {detail.state_summary.pending_approval_tools
+                            .map((tool) => humanizeKey(tool))
+                            .join(', ')}
+                        </p>
+                      </div>
+                    ) : null}
+                    <p className="studio__muted">
+                      {detail.state_summary.note ||
+                        'Only the shape of the saved state is shown here.'}
+                    </p>
+                    <details className="studio__details">
+                      <summary>
+                        Technical details: state keys and conversation record
+                      </summary>
+                      <KeyValueList
+                        data={{
+                          session_id: detail.session.session_id,
+                          demo_mode: detail.session.demo_mode,
+                          created_at: detail.session.created_at,
+                          updated_at: detail.session.updated_at,
+                          state_keys: detail.state_summary.keys,
+                          projection: detail.projection || '',
+                          note: detail.note || '',
+                        }}
+                      />
+                    </details>
+                  </>
+                )}
+              </section>
+
+              <section className="learn-panel">
+                <header className="learn-panel__head">
+                  <span className="learn-step-badge">3</span>
+                  <div>
+                    <h3>Conversation history</h3>
+                    <p>
+                      The messages the agent keeps in this conversation, in
+                      order.
+                    </p>
+                  </div>
+                </header>
+                {detail.session.history.length ? (
+                  <div className="studio__list">
+                    {detail.session.history.map((turn, index) => {
+                      const text = historyTurnText(turn)
+                      const check = verificationLabel(text.verification)
+                      return (
+                        <div
+                          className="studio__list-item"
+                          key={String(turn.id ?? index)}
+                        >
+                          <div className="studio__row-between">
+                            <strong>You</strong>
+                          </div>
+                          <span>{text.user}</span>
+                          <div className="studio__row-between">
+                            <strong>Assistant</strong>
+                            <StudioPill tone={check.tone}>{check.label}</StudioPill>
+                          </div>
+                          <span className="studio__muted">{text.assistant}</span>
+                          <details className="studio__details">
+                            <summary>Technical details for this turn</summary>
+                            <KeyValueList data={asRecord(turn)} />
+                          </details>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <EmptyState title="No completed messages yet.">
+                    Finish a chat turn to see it recorded here.
+                  </EmptyState>
+                )}
+              </section>
+            </div>
+          ) : null}
+
+          {checkpoints ? (
+            <section className="learn-panel">
+              <header className="learn-panel__head">
+                <span className="learn-step-badge">4</span>
+                <div>
+                  <h3>Saved checkpoints</h3>
+                  <p>
+                    A checkpoint is a snapshot the agent can resume from if a
+                    conversation pauses or needs approval.
+                  </p>
+                </div>
+              </header>
+              {!checkpoints.available ? (
+                <UnavailableNotice
+                  title="Checkpoints unavailable"
+                  reason="No checkpoint storage is configured on this runtime."
+                />
+              ) : checkpoints.checkpoints.length ? (
+                <div className="learn-stack">
+                  {checkpoints.checkpoints.map((item, index) => (
+                    <article
+                      className="learn-upload-card"
+                      key={item.checkpoint_id}
+                    >
+                      <div className="learn-upload-card__top">
+                        <div>
+                          <strong>Checkpoint {index + 1}</strong>
+                          <span className="studio__muted">
+                            {item.pending_write_count > 0
+                              ? 'Waiting for something to be saved'
+                              : 'Saved snapshot of the conversation'}
+                          </span>
+                        </div>
+                        <StudioPill tone="info">
+                          {selectedSession ? 'From this conversation' : 'Snapshot'}
+                        </StudioPill>
+                      </div>
+                      <details className="studio__details">
+                        <summary>Technical details for this checkpoint</summary>
+                        <KeyValueList
+                          data={{
+                            checkpoint_id:
+                              item.checkpoint_id || '(no checkpoint id)',
+                            parent_checkpoint_id:
+                              item.parent_checkpoint_id || '',
+                            checkpoint_ns: item.checkpoint_ns,
+                            source: item.source,
+                            step: item.step,
+                            created_at: item.created_at,
+                            channel_count: item.channel_count,
+                            channels: item.channels,
+                            pending_write_count: item.pending_write_count,
+                            pending_write_channels:
+                              item.pending_write_channels,
+                            note: checkpoints.note || '',
+                          }}
+                        />
+                      </details>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState title="No saved checkpoints yet.">
+                  Checkpoints appear after a conversation saves state.
+                </EmptyState>
+              )}
+            </section>
+          ) : null}
+
+          <section className="learn-panel">
+            <header className="learn-panel__head">
+              <span className="learn-step-badge">5</span>
+              <div>
+                <h3>Search your saved memories</h3>
+                <p>
+                  Search what the agent stored from your conversations. Nothing
+                  outside your own account is searched.
+                </p>
+              </div>
+            </header>
+            <form
+              className="studio__form"
+              onSubmit={(event) => void searchMemory(event)}
+            >
+              <label className="studio__field">
+                <span>Search words (leave empty to list recent memories)</span>
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="e.g. VPN installation"
+                  maxLength={2000}
+                />
+              </label>
+              <details className="studio__details">
+                <summary>Advanced filter: limit to one conversation</summary>
+                <label className="studio__field">
+                  <span>Conversation ID</span>
+                  <input
+                    type="text"
+                    value={sessionFilter}
+                    onChange={(event) => setSessionFilter(event.target.value)}
+                    placeholder="Optional conversation ID"
+                  />
+                </label>
+              </details>
+              <div className="studio__form-actions">
+                <button
+                  type="submit"
+                  className="studio__button"
+                  disabled={memoryBusy}
+                >
+                  {memoryBusy ? 'Searching…' : 'Search memories'}
+                </button>
+                <button
+                  type="button"
+                  className="studio__button studio__button--ghost"
+                  onClick={() => {
+                    setQuery('')
+                    setSessionFilter('')
+                    setMemoryResult(null)
+                    setMemoryError('')
+                    records.reload()
+                  }}
+                  disabled={memoryBusy}
+                >
+                  Reset
+                </button>
+              </div>
+            </form>
+            {memoryError ? <InlineError message={memoryError} /> : null}
+            {records.error && !memoryData ? (
+              <InlineError message={records.error} onRetry={records.reload} />
+            ) : null}
+            {records.busy && !memoryData ? (
+              <div className="studio__loading">
+                <span className="spinner" aria-hidden="true" />
+                Loading saved memories…
+              </div>
+            ) : null}
+            {memoryData ? (
+              !memoryData.available ? (
+                <UnavailableNotice
+                  title="Saved memories unavailable"
+                  reason="The memory store is not configured on this runtime."
+                />
+              ) : memoryData.records.length ? (
+                <>
+                  <div className="learn-result-head">
+                    <div>
+                      <p className="learn-kicker">Saved memories</p>
+                      <h4>
+                        {memoryData.query
+                          ? `Matches for “${memoryData.query}”`
+                          : 'Recent memories'}
+                      </h4>
+                    </div>
+                  </div>
+                  <div className="learn-stack">
+                    {memoryData.records.map((record) => (
+                      <article className="learn-upload-card" key={record.id}>
+                        <div className="learn-upload-card__top">
+                          <div>
+                            <strong>{roleLabel(record.role)}</strong>
+                            <span className="studio__muted">
+                              Saved memory from a conversation
+                            </span>
+                          </div>
+                        </div>
+                        <p>{truncate(valueText(record.content, ''), 400)}</p>
+                        <details className="studio__details">
+                          <summary>Technical details for this memory</summary>
+                          <KeyValueList data={asRecord(record)} />
+                        </details>
+                      </article>
+                    ))}
+                  </div>
+                  <details className="studio__details">
+                    <summary>Technical details: search mode and scope</summary>
+                    <KeyValueList
+                      data={{
+                        count: memoryData.count,
+                        mode: memoryData.mode,
+                        query: memoryData.query,
+                        session_id: memoryData.session_id ?? null,
+                        tenant_scoped: memoryData.tenant_scoped ?? false,
+                        note: memoryData.note || '',
+                      }}
+                    />
+                  </details>
+                </>
+              ) : (
+                <EmptyState
+                  title={
+                    memoryData.query
+                      ? 'No matching memories.'
+                      : 'No saved memories yet.'
+                  }
+                >
+                  {memoryData.query
+                    ? 'Try different words or clear the search.'
+                    : 'Memories appear after the agent saves something from a conversation.'}
+                </EmptyState>
+              )
+            ) : null}
+          </section>
         </div>
       ) : null}
-
-      {checkpoints ? (
-        <StudioCard
-          title="Checkpoint metadata"
-          subtitle={`Session ${checkpoints.session_id}`}
-          wide
-        >
-          {!checkpoints.available ? (
-            <UnavailableNotice reason={checkpoints.reason || 'No checkpointer configured.'} />
-          ) : checkpoints.checkpoints.length ? (
-            <div className="studio__list">
-              {checkpoints.checkpoints.map((item) => (
-                <div className="studio__list-item" key={item.checkpoint_id}>
-                  <div className="studio__row-between">
-                    <code>{item.checkpoint_id || '(no checkpoint id)'}</code>
-                    <span className="studio__checks">
-                      <StudioPill tone="info">step {item.step ?? '—'}</StudioPill>
-                      {item.source ? <StudioPill tone="muted">{item.source}</StudioPill> : null}
-                    </span>
-                  </div>
-                  <span className="studio__muted">
-                    Parent: {item.parent_checkpoint_id || '—'} · {item.channel_count} channel(s) ·{' '}
-                    {item.pending_write_count} pending write(s) · {formatDateTime(item.created_at)}
-                  </span>
-                  {item.pending_write_count > 0 ? (
-                    <div className="studio__tags">
-                      {Object.entries(item.pending_write_channels).map(([channel, count]) => (
-                        <span className="studio__tag" key={channel}>{channel} ×{count}</span>
-                      ))}
-                    </div>
-                  ) : null}
-                  {item.channels.length ? (
-                    <details className="studio__details">
-                      <summary>Channel names ({item.channels.length})</summary>
-                      <TagList values={item.channels} />
-                    </details>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <EmptyState title="No checkpoints stored for this session yet." />
-          )}
-          <p className="studio__muted">{checkpoints.note || ''}</p>
-        </StudioCard>
-      ) : null}
-
-      <StudioCard
-        title="Scoped memory records"
-        subtitle="Listed or searched only within your tenant and principal."
-        wide
-      >
-        <form className="studio__form studio__form--row" onSubmit={(event) => void searchMemory(event)}>
-          <label className="studio__field">
-            <span>Search query (empty lists records)</span>
-            <input
-              type="text"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="e.g. VPN installation"
-              maxLength={2000}
-            />
-          </label>
-          <label className="studio__field">
-            <span>Session filter (optional)</span>
-            <input
-              type="text"
-              value={sessionFilter}
-              onChange={(event) => setSessionFilter(event.target.value)}
-              placeholder="session id"
-            />
-          </label>
-          <div className="studio__form-actions">
-            <button type="submit" className="studio__button" disabled={memoryBusy}>
-              {memoryBusy ? 'Searching…' : 'Load records'}
-            </button>
-            <button
-              type="button"
-              className="studio__button studio__button--ghost"
-              onClick={() => {
-                setQuery('')
-                setSessionFilter('')
-                setMemoryResult(null)
-                setMemoryError('')
-                records.reload()
-              }}
-              disabled={memoryBusy}
-            >
-              Reset
-            </button>
-          </div>
-        </form>
-        {memoryError ? <InlineError message={memoryError} /> : null}
-        {records.error && !memoryData ? (
-          <InlineError message={records.error} onRetry={records.reload} />
-        ) : null}
-        {records.busy && !memoryData ? (
-          <div className="studio__loading"><span className="spinner" aria-hidden="true" />Loading scoped memory…</div>
-        ) : null}
-        {memoryData ? (
-          !memoryData.available ? (
-            <UnavailableNotice reason={memoryData.reason || 'Platform memory store is not configured.'} />
-          ) : memoryData.records.length ? (
-            <>
-              <div className="studio__stats">
-                <StudioStat label="Records" value={memoryData.count} />
-                <StudioStat label="Mode" value={memoryData.mode} />
-                <StudioStat
-                  label="Tenant scoped"
-                  value={
-                    <StudioPill tone={memoryData.tenant_scoped ? 'ok' : 'muted'}>
-                      {memoryData.tenant_scoped ? 'Yes' : 'No'}
-                    </StudioPill>
-                  }
-                />
-              </div>
-              <div className="studio__list">
-                {memoryData.records.map((record) => (
-                  <div className="studio__list-item" key={record.id}>
-                    <div className="studio__row-between">
-                      <strong>{record.role || 'record'} · {record.session_id}</strong>
-                      <span className="studio__muted">{formatDateTime(record.created_at)}</span>
-                    </div>
-                    <span>{truncate(valueText(record.content, ''), 400)}</span>
-                    <details className="studio__details">
-                      <summary>Record metadata</summary>
-                      <KeyValueList data={asRecord(record)} />
-                    </details>
-                  </div>
-                ))}
-              </div>
-            </>
-          ) : (
-            <EmptyState title={memoryData.query ? 'No matching memory records.' : 'No memory records for this access context.'} />
-          )
-        ) : null}
-        {memoryData?.note ? <p className="studio__muted">{memoryData.note}</p> : null}
-      </StudioCard>
     </div>
   )
 }

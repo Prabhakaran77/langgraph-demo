@@ -24,6 +24,11 @@ without changing the Chat screen, `/api/chat`, `/api/session`, SSE event payload
 - **Process-local honesty.** Automatic chat traces, uploaded Studio documents, and
   metrics are process-local unless the existing SQLite session/checkpoint stores back
   them. The UI labels this explicitly.
+- **Learning first, progressive disclosure.** The default UI is a spacious learning
+  playground. Internal identifiers, model names, timestamps, timings, policy versions,
+  backend flags, tenant/ACL metadata, and admin details stay behind closed
+  `<details>` disclosures; each stage shows plain-language explanations and the real
+  result of the action the learner took. No view fabricates a success state.
 
 ## Navigation and UI
 
@@ -45,9 +50,15 @@ The Studio shell contains module navigation for:
 9. Infrastructure & Deployment
 10. Cost & Performance Analytics
 
-Each view provides loading, empty, error, refresh, and unavailable states. The
-production graph is rendered from backend-supplied nodes/edges; the UI does not hardcode
-a fake topology.
+Each view provides loading, empty, error, refresh, and unavailable states, and keeps
+technical details in closed `<details>` disclosures so learners see behavior first and
+raw configuration second. The production graph is rendered from backend-supplied
+nodes/edges; the UI does not hardcode a fake topology.
+
+The learner shell hides the active model name, environment, admin badges, counts,
+permission metadata, timestamps, timings, and internal IDs from the default view. Chat
+keeps its existing behavior, and the Chat header exposes a "Trace" toggle for the
+execution panel.
 
 ## Backend package layout
 
@@ -84,13 +95,13 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/studio/overview` | Compact capability/data-source summary |
-| GET | `/api/studio/rag` | Accessible corpus + uploaded documents, backend/embedding availability |
+| GET | `/api/studio/rag` | Accessible corpus + uploaded documents, backend and embedding availability (including local Ollama status) |
 | POST | `/api/studio/rag/documents` | Upload document JSON (`filename`, `content` or `content_base64`) |
 | POST | `/api/studio/rag/documents/batch` | Ingest a folder (up to 20 files / 10 MB) with per-file lifecycle and independent failures |
 | POST | `/api/studio/rag/chunking/run` | Run real chunking strategy comparison on a document |
 | GET | `/api/studio/rag/documents/{document_id}` | Parsed blocks, sections, normalization report, lifecycle, chunks, PDF page diagnostics; `text_limit` controls block text length |
-| POST | `/api/studio/rag/embedding/compare` | Measured embedding candidate comparison |
-| GET | `/api/studio/rag/vector-store` | Inspect configured FAISS/pgvector/upload state with ACL checks |
+| POST | `/api/studio/rag/embedding/compare` | Measured embedding candidate comparison with actual vector values |
+| GET | `/api/studio/rag/vector-store` | Inspect configured FAISS/pgvector/upload state with ACL checks, including authorized FAISS vector values |
 | POST | `/api/studio/rag/retrieval/query` | Real retrieval query + advanced technique execution |
 | GET | `/api/studio/experiments` | Caller-scoped saved experiments |
 | POST | `/api/studio/experiments` | Save an experiment configuration + measured metrics |
@@ -125,15 +136,22 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   `/api/studio/rag/documents/batch`; each file is processed independently, so one
   failure does not abort the folder, and every result carries its own measured
   `received → parsed → chunked → stored` lifecycle (status, timings, detail,
-  warnings, and sanitized error). The UI reports folder-level and document-level
-  progress from those real results.
+  warnings, and sanitized error). The learner UI lists only files uploaded in the
+  current session (scoped to the caller), not the whole corpus inventory, while the
+  accessible corpus remains available to the configured retriever through the API.
 - **Embedding and indexing are reported honestly.** Uploads are retrieved with BM25
   lexical search over an in-memory chunk index; they are not embedded and not written
   to FAISS or pgvector, so the document payload reports `embedding.status=not_run`
-  with a reason and `indexing.backend=uploads-bm25` instead of a fake success.
-- **RAG Studio layout** is stage-based: Document → Chunking → Embedding → Vector
-  store → Retrieval → Experiments. A shared document selector keeps context across
-  stages; users can jump directly or follow the guided next-stage footer.
+  with a reason and `indexing.backend=uploads-bm25` instead of a fake success. The
+  Embedding step can generate real vectors from typed text or uploaded chunks for
+  inspection, but that does not index the upload; the Vector storage and Retrieval
+  steps explain the distinction.
+- **RAG Studio layout** is a guided six-stage stepper: Upload → Chunking → Embeddings
+  → Vector storage → Retrieval → Compare. All stage panels stay mounted (inactive
+  panels hidden), with a shared active-document context for session uploads and a
+  guided previous/next footer. The RAG settings card and corpus inventory are not
+  shown in the learner view; technical settings and upload metadata live in closed
+  `<details>` disclosures.
 - **Document inspection** re-runs the real loader and returns structured blocks with
   page/section/char/token counts, the section inventory, and a normalization report
   (including the original text sample for text uploads next to the normalized
@@ -142,6 +160,10 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   up to 20,000 characters under a 200,000-character total budget. For PDFs it also
   returns per-page diagnostics (raw vs cleaned characters, kept vs removed lines, and
   the removed running headers/footers/page numbers) so nothing is silently dropped.
+  The learner view renders lifecycle steps, clickable stored-chunk boxes with actual
+  text, source, page/section, size, overlap, and a creation explanation, plus
+  extracted blocks; checksums, IDs, tenant/ACL metadata, timestamps, timings, and PDF
+  diagnostics stay in closed `<details>` disclosures.
 - **Chunking strategies** preserve existing `recursive`, `heading`, and
   `sentence` behavior. `fixed` is now document-level: windows of the configured size
   run across page/section boundaries (they no longer restart per block), the
@@ -150,31 +172,59 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   the remainder and may be shorter than the configured size. `boundary_policy` can
   explicitly select `page_aware` mode instead, which restarts windows at each block
   (short pages intentionally yield short chunks) and records block-relative offsets.
-  Additive strategies are:
+  Every implemented strategy has a dynamic explanation that reflects the current
+  size, overlap, and boundary mode: fixed, recursive, sentence, heading, structure,
+  sliding window, embedding-similarity probe, and parent–child. Chunks are shown as
+  clickable visual boxes with actual text and provenance, and strategy results can be
+  switched or compared. Additive strategies are:
   - `structure`: one chunk per structural section/block, recursive split only when a
     block exceeds the size limit;
-  - `sliding_window`: deterministic overlapping character windows with word-boundary
-    preference;
-  - `semantic_embedding`: local deterministic sentence-embedding boundary detection
-    using the fake-hash embedding provider (an offline similarity probe, not a claim
-    of semantic quality);
+  - `sliding_window`: deterministic overlapping character windows with clean-boundary
+    preference after 65% of the window;
+  - `semantic_embedding`: local deterministic sentence-embedding boundary probe using
+    the fake-hash embedding provider (offline similarity evidence, explicitly labeled
+    as not a semantic model);
   - `parent_child`: parent context windows with child chunks and parent metadata.
-  Existing `semantic` remains fail-closed with its existing `not implemented` error.
+  Existing `semantic` remains fail-closed with its existing `not implemented` error
+  and is explained as unavailable rather than executed.
 - **Embedding comparison** always measures offline `fake-hash-v1` candidates at real
   dimensions (128/384/1536) and reports cosine similarity, top match, latency, norm,
-  and estimated storage bytes. The configured live Gemini candidate is marked
-  unavailable with an explicit reason unless `ALLOW_LIVE_PROVIDER_CALLS=1` and
-  credentials exist; if enabled it executes a bounded real call.
-- **Vector inspection** reads the real FAISS index metadata/docstore (filtered by
-  document authorization), pgvector status when configured, and the caller's uploaded
-  chunk index. It never exposes raw embeddings or unapproved documents.
+  estimated storage bytes, the first 8 dimensions as a preview, and the actual full
+  `vector_values` / `query_vector_values` for inspection. The offline candidate is
+  clearly labeled a deterministic hashed bag-of-words probe, not a semantic model.
+  The configured live Gemini candidate is marked unavailable with an explicit reason
+  unless `ALLOW_LIVE_PROVIDER_CALLS=1` and credentials exist; if enabled it executes a
+  bounded real call. An optional local **Ollama** embedding provider is included when
+  `OLLAMA_EMBEDDING_MODEL` is set: the base URL comes from `OLLAMA_BASE_URL` or
+  `OLLAMA_HOST` (default `http://127.0.0.1:11434`), status is checked with a bounded
+  `/api/tags` probe only when configured, and measured calls use `/api/embed` with a
+  legacy `/api/embeddings` fallback. Without configuration Ollama is reported as
+  unavailable/not configured without probing. Malformed or non-finite vectors fail
+  closed. The lab can embed typed text or selected chunks from an uploaded session
+  document and compare models side by side.
+- **Vector store inspection** reads the real FAISS index metadata/docstore (filtered
+  by document authorization), pgvector status when configured, and the caller's
+  uploaded chunk state. For up to the first five authorized FAISS records it
+  reconstructs and returns the stored vector values (with 12-value previews for
+  other authorized records); unauthorized records are never listed and their
+  vectors are never returned. Uploads are shown honestly as keyword-searchable
+  BM25 text only, not vector-indexed. The learner view walks through the
+  document → text → chunk → embedding → metadata → stored-record chain, lets users
+  click real authorized records to inspect vectors and provenance, and keeps index
+  internals, schema names, ACL/tenant metadata, IDs, and policy versions in closed
+  `<details>` disclosures.
 - **Retrieval Playground** can query the configured retriever, caller uploads, or both.
   Techniques use existing modules: basic search, query rewrite, decomposition, BM25
   hybrid fusion, lexical reranking, and the advanced RAG pipeline. Responses include
   hits/citations, latency, backend, candidate/denied counts, fallback flags, stage
-  metadata, and policy version. Query-embedding previews are only produced when it is
-  safe (a deterministic fake embedder); otherwise the response explains why the
-  embedding is not observable instead of triggering a live provider call.
+  metadata, and policy version. The learner view shows a simple query form with
+  top-k, source, and technique choices, displays clickable result cards with
+  provenance, reports what actually ran (including rewritten queries or
+  sub-queries), and explains each backend's score formula. BM25 upload search reports
+  that no query embedding was created because lexical scoring does not embed.
+  Query-embedding previews are only produced when safe (a deterministic fake
+  embedder); otherwise the response explains why the embedding is not observable
+  instead of triggering a live provider call.
 - **Experiments** are stored in the existing SQLite database and scoped by access
   fingerprint. Comparing two runs flags changed stages and marks downstream
   artifacts stale: chunking → embedding/index/retrieval; embedding → index/retrieval;
@@ -208,6 +258,11 @@ It is driven entirely by the existing `/api/chat` SSE stream, normalized in
   MCP servers, and GPU/vLLM serving require credentials/infrastructure not present in
   offline runs. Studio shows those as blocked/unavailable with reasons instead of
   simulated numbers.
+- Local Ollama embeddings require a running Ollama server and a pulled embedding model
+  configured via `OLLAMA_EMBEDDING_MODEL`. In an environment without Ollama the UI
+  reports it as not configured/unavailable; unit tests cover the HTTP contract with
+  mocked transport. The offline fake-hash provider remains a hashing probe, not a
+  semantic embedding model.
 - Automatic traces and uploaded documents are process-local and reset on restart.
   Durable sessions, checkpoints, approvals, audit, memory, and jobs remain backed by
   their existing SQLite stores.
@@ -233,7 +288,9 @@ Dedicated tests:
   non-zero overlap, overlap boundaries, short/empty documents, Unicode, page metadata,
   and the real VPN PDF.
 - `tests/test_studio_rag.py` — chunk extensions, upload parsing, embedding
-  comparison, authorization filtering, retrieval scoping.
+  comparison (including Ollama provider/status and full vector values), FAISS
+  authorization-filtered vector reconstruction, retrieval scoping, and the full
+  upload → chunk → embedding → vector → retrieval flow.
 - `tests/test_studio_experiments.py` — experiment persistence, caller isolation,
   validation, and downstream-staleness comparison.
 - `tests/test_studio.py` — Studio API, auth/admin boundaries, workflow/tools/LLM,
@@ -242,3 +299,9 @@ Dedicated tests:
   approval/error paths.
 - `frontend/src/api/studio.test.ts` and `frontend/src/lib/studio.test.ts` — API client
   and graph/format helpers.
+- Frontend static-render/component suites:
+  `RagLearningLabs.test.ts` (strategy explanations, chunks, embedding candidates,
+  vector store, retrieval results/scores, document inspector, evaluation report),
+  `ModuleViews.test.ts` (progressive-disclosure checks for the nine module views),
+  `RagStudioView.overview.test.ts` (session-uploads-only view and staged panels),
+  `ChunkingPlayground.test.ts`, and `RagStudioView.test.ts`.

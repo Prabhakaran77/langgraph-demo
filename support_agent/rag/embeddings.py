@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
-from typing import List, Protocol, Sequence
+import urllib.request
+from typing import Any, Dict, List, Optional, Protocol, Sequence
 
 from .settings import ConfigurationError, RagSettings
 
@@ -74,6 +76,98 @@ class FakeEmbeddingProvider:
 
     def embed_query(self, text: str) -> List[float]:
         return self._vector(text)
+
+
+class OllamaEmbeddingProvider:
+    """Real semantic embeddings served by a local Ollama instance over HTTP.
+
+    The provider uses only the standard library so an optional local Ollama
+    install never adds a runtime dependency. It discovers the vector dimension
+    from the first response and fails closed on malformed or non-finite data.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        base_url: str = "http://127.0.0.1:11434",
+        timeout: float = 30.0,
+    ) -> None:
+        self.model = str(model or "").strip()
+        if not self.model:
+            raise ConfigurationError("Ollama embedding model is required")
+        self.base_url = str(base_url or "").rstrip("/")
+        self.timeout = float(timeout)
+        self.dimensions = 0
+        self.provider = "ollama"
+
+    def _post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        request = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                parsed = json.loads(response.read().decode("utf-8"))
+        except Exception as exc:
+            raise EmbeddingError(
+                f"Ollama request failed ({type(exc).__name__})"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise EmbeddingError("Ollama returned a malformed response")
+        return parsed
+
+    @staticmethod
+    def _vector(raw: Any) -> List[float]:
+        if not isinstance(raw, (list, tuple)) or not raw:
+            raise EmbeddingError("Ollama returned no embedding vector")
+        try:
+            values = [float(value) for value in raw]
+        except (TypeError, ValueError) as exc:
+            raise EmbeddingError(
+                "Ollama returned a malformed embedding vector"
+            ) from exc
+        if not all(math.isfinite(value) for value in values):
+            raise EmbeddingError("Ollama returned a non-finite vector value")
+        return values
+
+    def _embed(self, texts: Sequence[str]) -> List[List[float]]:
+        items = [str(text) for text in texts]
+        if not items:
+            return []
+        embeddings: Optional[List[List[float]]] = None
+        try:
+            payload = self._post(
+                "/api/embed", {"model": self.model, "input": items}
+            )
+            raw = payload.get("embeddings")
+            if isinstance(raw, list) and len(raw) == len(items):
+                embeddings = [self._vector(vector) for vector in raw]
+        except EmbeddingError:
+            embeddings = None
+        if embeddings is None:
+            # Older Ollama servers expose /api/embeddings one prompt at a time.
+            embeddings = []
+            for item in items:
+                payload = self._post(
+                    "/api/embeddings", {"model": self.model, "prompt": item}
+                )
+                embeddings.append(self._vector(payload.get("embedding")))
+        lengths = {len(vector) for vector in embeddings}
+        if not lengths or 0 in lengths or len(lengths) != 1:
+            raise EmbeddingError(
+                "Ollama returned vectors with inconsistent dimensions"
+            )
+        self.dimensions = lengths.pop()
+        return embeddings
+
+    def embed_documents(self, texts: Sequence[str]) -> List[List[float]]:
+        return self._embed(texts)
+
+    def embed_query(self, text: str) -> List[float]:
+        return self._embed([str(text)])[0]
 
 
 class _LangChainEmbeddingAdapter:

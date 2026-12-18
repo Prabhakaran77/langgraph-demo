@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import math
 import os
 import re
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -43,7 +45,11 @@ from ..rag.advanced import (
     rewrite_query,
 )
 from ..rag.chunking import DEFAULT_SIZES, ChunkingError, chunk_document
-from ..rag.embeddings import FakeEmbeddingProvider, build_embedding_provider
+from ..rag.embeddings import (
+    FakeEmbeddingProvider,
+    OllamaEmbeddingProvider,
+    build_embedding_provider,
+)
 from ..rag.loaders import (
     LoaderError,
     load_document,
@@ -1029,6 +1035,7 @@ class StudioRagLab:
         uploads = self.uploads.list_for_access(access.fingerprint())
         settings = self._settings_or_default()
         live_available, live_reason = self._live_embedding_availability(settings)
+        ollama_status = self._ollama_embedding_status()
         strategies = [
             {
                 "strategy": strategy,
@@ -1108,6 +1115,12 @@ class StudioRagLab:
                     "provider": "gemini",
                     "model": settings.embedding_model,
                     "reason": live_reason,
+                },
+                "ollama": {
+                    "available": bool(ollama_status.get("available")),
+                    "configured": bool(ollama_status.get("configured")),
+                    "model": str(ollama_status.get("model") or ""),
+                    "reason": str(ollama_status.get("reason") or ""),
                 },
             },
             "chunking": {
@@ -1305,6 +1318,79 @@ class StudioRagLab:
             )
         return True, ""
 
+    @staticmethod
+    def _ollama_embedding_status() -> Dict[str, Any]:
+        """Report whether an optional local Ollama embedding model is usable."""
+
+        model = str(os.getenv("OLLAMA_EMBEDDING_MODEL") or "").strip()
+        raw_base = str(
+            os.getenv("OLLAMA_BASE_URL")
+            or os.getenv("OLLAMA_HOST")
+            or "http://127.0.0.1:11434"
+        ).strip()
+        base_url = (
+            raw_base
+            if raw_base.startswith(("http://", "https://"))
+            else f"http://{raw_base}"
+        )
+        if not model:
+            return {
+                "available": False,
+                "configured": False,
+                "model": "",
+                "base_url": base_url,
+                "reason": (
+                    "No local Ollama embedding model is configured on this "
+                    "runtime."
+                ),
+            }
+        try:
+            request = urllib.request.Request(
+                f"{base_url.rstrip('/')}/api/tags", method="GET"
+            )
+            with urllib.request.urlopen(request, timeout=1.0) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            entries = (
+                payload.get("models") if isinstance(payload, dict) else None
+            )
+            names: List[str] = []
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, Mapping):
+                        value = entry.get("name") or entry.get("model")
+                        if value:
+                            names.append(str(value))
+        except Exception as exc:  # noqa: BLE001 - report availability honestly
+            return {
+                "available": False,
+                "configured": True,
+                "model": model,
+                "base_url": base_url,
+                "reason": (
+                    f"Could not reach Ollama at {base_url} "
+                    f"({type(exc).__name__})."
+                ),
+            }
+        if not any(
+            name == model or name.split(":")[0] == model for name in names
+        ):
+            return {
+                "available": False,
+                "configured": True,
+                "model": model,
+                "base_url": base_url,
+                "reason": (
+                    f"Ollama is reachable but the model '{model}' is not pulled."
+                ),
+            }
+        return {
+            "available": True,
+            "configured": True,
+            "model": model,
+            "base_url": base_url,
+            "reason": "",
+        }
+
     def embedding_compare(
         self,
         access: RetrievalAccess,
@@ -1400,6 +1486,12 @@ class StudioRagLab:
                     "query_vector_preview": [
                         round(value, 6) for value in query_vector[:8]
                     ],
+                    "vector_values": [
+                        round(value, 6) for value in vectors[0]
+                    ],
+                    "query_vector_values": [
+                        round(value, 6) for value in query_vector
+                    ],
                     "vector_bytes_estimate": dim * 4,
                     "storage_bytes_estimate": dim * 4 * len(samples),
                     "note": (
@@ -1479,6 +1571,14 @@ class StudioRagLab:
                         "query_vector_preview": [
                             round(value, 6) for value in query_vector[:8]
                         ],
+                        "vector_values": (
+                            [round(value, 6) for value in vectors[0]]
+                            if vectors
+                            else []
+                        ),
+                        "query_vector_values": [
+                            round(value, 6) for value in query_vector
+                        ],
                         "vector_bytes_estimate": settings.embedding_dim * 4,
                         "storage_bytes_estimate": (
                             settings.embedding_dim * 4 * len(live_samples)
@@ -1498,6 +1598,122 @@ class StudioRagLab:
                     }
                 )
         candidates.append(live_candidate)
+        ollama_status = self._ollama_embedding_status()
+        if ollama_status.get("configured"):
+            ollama_model = str(ollama_status.get("model") or "")
+            ollama_candidate: Dict[str, Any] = {
+                "provider": "ollama",
+                "model": ollama_model,
+                "dimensions": 0,
+                "available": False,
+                "reason": str(ollama_status.get("reason") or ""),
+                "live": False,
+                "offline_probe": False,
+                "note": (
+                    "Local semantic embeddings served by Ollama on this machine."
+                ),
+            }
+            if ollama_status.get("available"):
+                try:
+                    provider = OllamaEmbeddingProvider(
+                        ollama_model,
+                        base_url=str(
+                            ollama_status.get("base_url")
+                            or "http://127.0.0.1:11434"
+                        ),
+                    )
+                    ollama_samples = samples[:3]
+                    started = time.perf_counter()
+                    vectors = provider.embed_documents(ollama_samples)
+                    document_latency = round(
+                        (time.perf_counter() - started) * 1000, 3
+                    )
+                    query_started = time.perf_counter()
+                    query_vector = provider.embed_query(query_text)
+                    query_latency = round(
+                        (time.perf_counter() - query_started) * 1000, 3
+                    )
+                    dimensions = len(query_vector)
+                    similarities = [
+                        _cosine(query_vector, vector) for vector in vectors
+                    ]
+                    top_index = (
+                        max(
+                            range(len(similarities)),
+                            key=lambda idx: similarities[idx],
+                        )
+                        if similarities
+                        else 0
+                    )
+                    ollama_candidate.update(
+                        {
+                            "dimensions": dimensions,
+                            "available": True,
+                            "reason": "",
+                            "live": True,
+                            "sample_count": len(ollama_samples),
+                            "query_latency_ms": query_latency,
+                            "document_latency_ms": document_latency,
+                            "latency_ms": round(
+                                document_latency + query_latency, 3
+                            ),
+                            "similarities": similarities,
+                            "avg_similarity": (
+                                round(
+                                    sum(similarities) / len(similarities), 6
+                                )
+                                if similarities
+                                else 0.0
+                            ),
+                            "top_match": (
+                                {
+                                    "index": top_index,
+                                    "similarity": similarities[top_index],
+                                }
+                                if similarities
+                                else None
+                            ),
+                            "vector_norm": (
+                                _vector_norm(vectors[0]) if vectors else 0.0
+                            ),
+                            "vector_preview": (
+                                [round(value, 6) for value in vectors[0][:8]]
+                                if vectors
+                                else []
+                            ),
+                            "query_vector_preview": [
+                                round(value, 6) for value in query_vector[:8]
+                            ],
+                            "vector_values": (
+                                [round(value, 6) for value in vectors[0]]
+                                if vectors
+                                else []
+                            ),
+                            "query_vector_values": [
+                                round(value, 6) for value in query_vector
+                            ],
+                            "vector_bytes_estimate": dimensions * 4,
+                            "storage_bytes_estimate": (
+                                dimensions * 4 * len(ollama_samples)
+                            ),
+                            "note": (
+                                "Measured local Ollama embedding call "
+                                "(bounded samples)."
+                            ),
+                        }
+                    )
+                except Exception as exc:  # noqa: BLE001 - report honestly
+                    ollama_candidate.update(
+                        {
+                            "available": False,
+                            "live": False,
+                            "reason": (
+                                "Ollama embedding call failed "
+                                f"({type(exc).__name__})."
+                            ),
+                        }
+                    )
+            candidates.append(ollama_candidate)
         return {
             "available": True,
             "source": source,
@@ -1522,22 +1738,24 @@ class StudioRagLab:
             },
             "vector_preview_note": (
                 "Vector previews show the first 8 dimensions of the actual "
-                "returned vector; the full vector is not transported."
+                "returned vector; full vector values are included for "
+                "inspection."
             ),
             "note": (
-                "Offline candidates are deterministic fake-hash probes; live "
-                "providers are only reported when explicitly enabled and "
-                "configured."
+                "Offline candidates are deterministic fake-hash probes "
+                "(plumbing and timing only, not semantic quality); local "
+                "Ollama and live providers are only reported when actually "
+                "reachable and configured."
             ),
         }
 
     # -- vector store ------------------------------------------------------
     def _faiss_docstore_records(
-        self, access: RetrievalAccess
-    ) -> Tuple[List[Tuple[DocumentAccess, Dict[str, Any], str]], int, int]:
-        """Return authorized (access, metadata, content), denied, scanned."""
+        self, access: RetrievalAccess, *, with_ids: bool = False
+    ) -> Any:
+        """Return authorized (access, metadata, content[, docstore_id]), denied, scanned."""
 
-        records: List[Tuple[DocumentAccess, Dict[str, Any], str]] = []
+        records: List[Tuple[Any, ...]] = []
         denied = 0
         scanned = 0
         for vectorstore in _iter_faiss_vectorstores(self.retriever):
@@ -1545,7 +1763,7 @@ class StudioRagLab:
             mapping = getattr(docstore, "_dict", None)
             if not isinstance(mapping, Mapping):
                 continue
-            for document in list(mapping.values()):
+            for docstore_id, document in list(mapping.items()):
                 scanned += 1
                 metadata = dict(getattr(document, "metadata", None) or {})
                 try:
@@ -1557,15 +1775,47 @@ class StudioRagLab:
                 if not decision.allowed:
                     denied += 1
                     continue
-                records.append(
-                    (
-                        document_access,
-                        metadata,
-                        str(getattr(document, "page_content", "") or ""),
-                    )
+                row: Tuple[Any, ...] = (
+                    document_access,
+                    metadata,
+                    str(getattr(document, "page_content", "") or ""),
                 )
+                if with_ids:
+                    row = (*row, str(docstore_id))
+                records.append(row)
             break
         return records, denied, scanned
+
+    @staticmethod
+    def _faiss_vector_positions(vectorstore: Any) -> Dict[str, int]:
+        mapping = getattr(vectorstore, "index_to_docstore_id", None)
+        if not isinstance(mapping, Mapping):
+            return {}
+        positions: Dict[str, int] = {}
+        for position, docstore_id in mapping.items():
+            try:
+                positions[str(docstore_id)] = int(position)
+            except (TypeError, ValueError):
+                continue
+        return positions
+
+    @staticmethod
+    def _reconstruct_faiss_vector(
+        index: Any, position: int, dimension: int
+    ) -> Optional[List[float]]:
+        reconstruct = getattr(index, "reconstruct", None)
+        if not callable(reconstruct):
+            return None
+        try:
+            raw = reconstruct(int(position))
+            values = [float(value) for value in raw]
+        except Exception:  # noqa: BLE001 - unsupported index types fail closed
+            return None
+        if dimension > 0 and len(values) != dimension:
+            return None
+        if not values or not all(math.isfinite(value) for value in values):
+            return None
+        return [round(value, 6) for value in values]
 
     def vector_store(self, access: RetrievalAccess) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
@@ -1586,9 +1836,12 @@ class StudioRagLab:
                 index = getattr(vectorstore, "index", None)
                 total_vectors = int(getattr(index, "ntotal", 0) or 0)
                 dimension = int(getattr(index, "d", 0) or 0)
-                records, denied, scanned = self._faiss_docstore_records(access)
+                records, denied, scanned = self._faiss_docstore_records(
+                    access, with_ids=True
+                )
+                positions = self._faiss_vector_positions(vectorstore)
                 documents: Dict[str, Dict[str, Any]] = {}
-                for document_access, metadata, _content in records:
+                for document_access, metadata, _content, _docstore_id in records:
                     document_id = str(metadata.get("document_id") or "")
                     entry = documents.setdefault(
                         document_id,
@@ -1602,6 +1855,43 @@ class StudioRagLab:
                         },
                     )
                     entry["chunk_count"] += 1
+                chunk_payloads: List[Dict[str, Any]] = []
+                vectors_available = False
+                faiss_index = getattr(vectorstore, "index", None)
+                for index, (document_access, metadata, content, docstore_id) in enumerate(
+                    records[:50]
+                ):
+                    vector: Optional[List[float]] = None
+                    position = positions.get(docstore_id)
+                    if position is not None:
+                        vector = self._reconstruct_faiss_vector(
+                            faiss_index, position, dimension
+                        )
+                    if vector is not None:
+                        vectors_available = True
+                    entry: Dict[str, Any] = {
+                        "chunk_id": str(metadata.get("chunk_id") or ""),
+                        "document_id": str(metadata.get("document_id") or ""),
+                        "title": str(metadata.get("title") or ""),
+                        "version": str(metadata.get("version") or ""),
+                        "page": (
+                            metadata.get("page")
+                            if isinstance(metadata.get("page"), int)
+                            else None
+                        ),
+                        "section": str(metadata.get("section") or "")[:120],
+                        "tenant_id": document_access.tenant_id,
+                        "acl_tags": list(document_access.acl_tags),
+                        "strategy": str(metadata.get("strategy") or "")[:40],
+                        "content_preview": content[:240],
+                        "content_truncated": len(content) > 240,
+                    }
+                    if vector is not None:
+                        entry["vector_preview"] = vector[:12]
+                        entry["vector_dimension"] = len(vector)
+                        if index < 5:
+                            entry["vector_values"] = vector
+                    chunk_payloads.append(entry)
                 faiss_payload = {
                     "available": True,
                     "backend": "faiss",
@@ -1629,35 +1919,28 @@ class StudioRagLab:
                         )[:80],
                         "available": dimension > 0,
                     },
-                    "chunks": [
-                        {
-                            "chunk_id": str(metadata.get("chunk_id") or ""),
-                            "document_id": str(metadata.get("document_id") or ""),
-                            "title": str(metadata.get("title") or ""),
-                            "version": str(metadata.get("version") or ""),
-                            "page": (
-                                metadata.get("page")
-                                if isinstance(metadata.get("page"), int)
-                                else None
-                            ),
-                            "section": str(metadata.get("section") or "")[:120],
-                            "tenant_id": document_access.tenant_id,
-                            "acl_tags": list(document_access.acl_tags),
-                            "strategy": str(metadata.get("strategy") or "")[:40],
-                            "content_preview": content[:240],
-                            "content_truncated": len(content) > 240,
-                        }
-                        for document_access, metadata, content in records[:50]
-                    ],
+                    "chunks": chunk_payloads,
                     "chunk_count": len(records),
                     "chunks_truncated": len(records) > 50,
-                    "vectors": {
-                        "available": False,
-                        "reason": (
-                            "Raw vectors are held by the FAISS index and are "
-                            "not reconstructed by this read-only inspection."
-                        ),
-                    },
+                    "vectors": (
+                        {
+                            "available": True,
+                            "reason": (
+                                "Vectors are read directly from the FAISS index "
+                                "for authorized records only."
+                            ),
+                        }
+                        if vectors_available
+                        else {
+                            "available": False,
+                            "reason": (
+                                "Raw vectors are held by the FAISS index and "
+                                "are not reconstructed by this read-only "
+                                "inspection (or this index type does not "
+                                "support reconstruction)."
+                            ),
+                        }
+                    ),
                     "note": (
                         "Index metadata and authorized document identifiers only; "
                         "unauthorized and pre-migration records are excluded."

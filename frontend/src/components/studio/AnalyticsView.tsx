@@ -13,9 +13,7 @@ import {
   EmptyState,
   InlineError,
   KeyValueList,
-  StudioCard,
   StudioPill,
-  StudioStat,
   StudioViewHeader,
   UnavailableNotice,
 } from './StudioUi'
@@ -40,7 +38,8 @@ function LatencyTable({
 }) {
   const rows = latencyRows(groups)
   return (
-    <StudioCard title={title} wide>
+    <div className="learn-stack">
+      <h4 className="studio__subhead">{title}</h4>
       {rows.length ? (
         <div className="studio__table">
           <div className="studio__row studio__row--head studio__row--latency">
@@ -67,132 +66,85 @@ function LatencyTable({
       ) : (
         <p className="studio__muted">{emptyLabel}</p>
       )}
-    </StudioCard>
+    </div>
   )
 }
 
-function CallerPanels({ caller }: { caller: StudioAnalyticsResponse['caller'] }) {
+function CallerDetails({ caller }: { caller: StudioAnalyticsResponse['caller'] }) {
   const durations = caller.duration
   const toolRows = Object.entries(caller.tool_usage).sort(([left], [right]) =>
     left.localeCompare(right),
   )
-  const errorRows = Object.entries(caller.errors_by_type).sort(
-    (left, right) => right[1] - left[1],
-  )
+
   return (
     <>
-      <div className="studio__stats">
-        <StudioStat label="Traces" value={caller.trace_count} />
-        <StudioStat
-          label="Errors"
-          value={caller.error_count}
-          hint={`error rate ${formatPercent(caller.error_rate, 1)}`}
-        />
-        <StudioStat
-          label="Duration avg"
-          value={formatMs(durations.avg_ms)}
-          hint={`${durations.samples} sample(s)`}
-        />
-        <StudioStat label="p50" value={formatMs(durations.p50_ms)} />
-        <StudioStat label="p95" value={formatMs(durations.p95_ms)} />
-        <StudioStat
-          label="Min / max"
-          value={`${formatMs(durations.min_ms)} / ${formatMs(durations.max_ms)}`}
-        />
-        <StudioStat
-          label="Tokens"
-          value={formatTokens(caller.token_totals.total_tokens)}
-          hint={`in ${formatTokens(caller.token_totals.input_tokens)} · out ${formatTokens(caller.token_totals.output_tokens)}`}
-        />
-        <StudioStat label="Nodes" value={caller.node_count} />
-        <StudioStat label="LLM calls" value={caller.llm_calls} />
-        <StudioStat label="Tool calls" value={caller.tool_calls} />
-        <StudioStat
-          label="Verified"
-          value={caller.evaluations.verified}
-          hint={`failed ${caller.evaluations.failed} · approvals ${caller.evaluations.awaiting_approval}`}
-        />
-        <StudioStat label="Corrections" value={caller.corrections} />
-      </div>
+      <details className="studio__details">
+        <summary>Technical details: latency and timing</summary>
+        <div className="learn-stack">
+          <KeyValueList
+            data={{
+              samples: durations.samples,
+              avg_ms: durations.avg_ms,
+              p50_ms: durations.p50_ms,
+              p95_ms: durations.p95_ms,
+              min_ms: durations.min_ms,
+              max_ms: durations.max_ms,
+            }}
+          />
+          <LatencyTable
+            title="Latency by graph node"
+            groups={caller.latency_by_node}
+            emptyLabel="No node span timings have been captured yet."
+          />
+          <LatencyTable
+            title="Latency by LLM model"
+            groups={caller.latency_by_model}
+            emptyLabel="No LLM span timings have been captured yet."
+          />
+        </div>
+      </details>
 
-      <div className="studio__grid studio__grid--two">
-        <StudioCard title="Trace statuses" subtitle="Distribution of terminal trace statuses.">
-          {Object.keys(caller.statuses).length ? (
-            <div className="studio__list">
-              {Object.entries(caller.statuses)
-                .sort((left, right) => right[1] - left[1])
-                .map(([status, count]) => (
-                  <div className="studio__list-item studio__row-between" key={status}>
-                    <StudioPill tone={toneForStatus(status)}>{status}</StudioPill>
-                    <strong>{count}</strong>
-                  </div>
-                ))}
-            </div>
-          ) : (
-            <EmptyState title="No trace statuses recorded yet." />
-          )}
-        </StudioCard>
-
-        <StudioCard title="Errors by type" subtitle="Sanitized error types only.">
-          {errorRows.length ? (
-            <div className="studio__list">
-              {errorRows.map(([name, count]) => (
-                <div className="studio__list-item studio__row-between" key={name}>
-                  <span>{humanizeKey(name)}</span>
-                  <StudioPill tone="danger">{count}</StudioPill>
+      <details className="studio__details">
+        <summary>Technical details: tokens, calls, and tool usage</summary>
+        <div className="learn-stack">
+          <KeyValueList
+            data={{
+              input_tokens: caller.token_totals.input_tokens,
+              output_tokens: caller.token_totals.output_tokens,
+              total_tokens: caller.token_totals.total_tokens,
+              node_count: caller.node_count,
+              llm_calls: caller.llm_calls,
+              tool_calls: caller.tool_calls,
+            }}
+          />
+          {toolRows.length ? (
+            <div className="studio__table">
+              <div className="studio__row studio__row--head studio__row--tool-usage">
+                <span>Tool</span>
+                <span>Calls</span>
+                <span>Success</span>
+                <span>Failed</span>
+                <span>Blocked</span>
+                <span>Avg duration</span>
+              </div>
+              {toolRows.map(([name, stats]) => (
+                <div className="studio__row studio__row--tool-usage" key={name}>
+                  <code>{name}</code>
+                  <span>{valueText(stats.calls)}</span>
+                  <span>{valueText(stats.success)}</span>
+                  <span>{valueText(stats.failed)}</span>
+                  <span>{valueText(stats.blocked)}</span>
+                  <span>{formatMs(stats.avg_duration_ms)}</span>
                 </div>
               ))}
             </div>
           ) : (
-            <EmptyState title="No trace errors recorded." />
+            <EmptyState title="No tool activity captured yet.">
+              Run a chat turn that invokes a tool to populate this table.
+            </EmptyState>
           )}
-        </StudioCard>
-      </div>
-
-      <LatencyTable
-        title="Latency by graph node"
-        groups={caller.latency_by_node}
-        emptyLabel="No node span timings have been captured yet."
-      />
-
-      <LatencyTable
-        title="Latency by LLM model"
-        groups={caller.latency_by_model}
-        emptyLabel="No LLM span timings have been captured yet."
-      />
-
-      <StudioCard
-        title="Tool usage"
-        subtitle="Derived from tool spans in this caller's traces."
-        wide
-      >
-        {toolRows.length ? (
-          <div className="studio__table">
-            <div className="studio__row studio__row--head studio__row--tool-usage">
-              <span>Tool</span>
-              <span>Calls</span>
-              <span>Success</span>
-              <span>Failed</span>
-              <span>Blocked</span>
-              <span>Avg duration</span>
-            </div>
-            {toolRows.map(([name, stats]) => (
-              <div className="studio__row studio__row--tool-usage" key={name}>
-                <code>{name}</code>
-                <span>{valueText(stats.calls)}</span>
-                <span>{valueText(stats.success)}</span>
-                <span>{valueText(stats.failed)}</span>
-                <span>{valueText(stats.blocked)}</span>
-                <span>{formatMs(stats.avg_duration_ms)}</span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <EmptyState title="No tool spans captured yet.">
-            Run a chat turn that invokes a tool to populate this table.
-          </EmptyState>
-        )}
-      </StudioCard>
+        </div>
+      </details>
     </>
   )
 }
@@ -204,9 +156,9 @@ export default function AnalyticsView() {
   return (
     <div className="studio__view">
       <StudioViewHeader
-        eyebrow="Module 10"
+        eyebrow="See how it performs"
         title="Cost & Performance Analytics"
-        description="Caller trace latency, errors, tokens, and tool usage plus administrator-only process-wide platform usage, cost, cache, budget, and Prometheus snapshot data."
+        description="Understand how runs are behaving for your account: completion, quality checks, and self-corrections. Detailed latency, tokens, costs, and platform metrics are under technical details."
         onRefresh={analytics.reload}
         busy={analytics.busy}
       />
@@ -217,7 +169,7 @@ export default function AnalyticsView() {
       {analytics.busy && !data ? (
         <div className="studio__loading">
           <span className="spinner" aria-hidden="true" />
-          Computing analytics from caller traces…
+          Looking at your recent runs…
         </div>
       ) : null}
 
@@ -228,56 +180,184 @@ export default function AnalyticsView() {
         />
       ) : null}
 
-      {data ? (
-        <>
-          <StudioCard
-            title="Analytics scope"
-            subtitle={data.note}
-          >
-            <div className="studio__checks">
-              <StudioPill tone="info">scope: {data.scope}</StudioPill>
-              <StudioPill tone={data.is_admin ? 'ok' : 'muted'}>
-                {data.is_admin ? 'Administrator' : 'Authenticated caller'}
-              </StudioPill>
-              <StudioPill tone={data.process_local ? 'warn' : 'ok'}>
-                {data.process_local ? 'Process-local traces' : 'Durable traces'}
-              </StudioPill>
-            </div>
-            <KeyValueList data={data.trace_store} />
-          </StudioCard>
+      {data && data.available ? (
+        <div className="learn-lab">
+          <div className="learn-status-grid">
+            <article className="learn-status-card learn-status-card--info">
+              <header className="learn-status-card__head">
+                <strong>Runs observed</strong>
+                <StudioPill tone="info">{data.caller.trace_count}</StudioPill>
+              </header>
+              <p>
+                Chat turns traced for your account. Only your own runs are
+                included in these numbers.
+              </p>
+            </article>
 
-          <CallerPanels caller={data.caller} />
+            <article
+              className={
+                data.caller.error_count === 0
+                  ? 'learn-status-card learn-status-card--ok'
+                  : 'learn-status-card learn-status-card--warn'
+              }
+            >
+              <header className="learn-status-card__head">
+                <strong>Completed without errors</strong>
+                <StudioPill tone={data.caller.error_count === 0 ? 'ok' : 'warn'}>
+                  {formatPercent(1 - data.caller.error_rate, 1)}
+                </StudioPill>
+              </header>
+              <p>
+                {data.caller.error_count === 0
+                  ? 'No errors were recorded in your runs.'
+                  : `${data.caller.error_count} error(s) were recorded in your runs.`}
+              </p>
+            </article>
 
-          <div className="studio__grid studio__grid--two">
-            <AdminBoxCard
-              title="Platform usage"
-              box={data.platform_usage}
-              note="Process-wide model usage ledger; administrator-only."
-            />
-            <AdminBoxCard
-              title="Platform costs"
-              box={data.platform_costs}
-              note="Process-wide cost tracker summary; administrator-only."
-            />
-            <AdminBoxCard
-              title="LLM cache and budget"
-              box={data.platform_llm}
-              note="Executor cache, budget, routing, and safe optimization state; administrator-only."
-            />
-            <AdminBoxCard
-              title="Platform metrics and jobs"
-              box={data.platform_metrics}
-              note="Prometheus metrics snapshot and tenant job summary; administrator-only."
-            />
+            <article className="learn-status-card learn-status-card--ok">
+              <header className="learn-status-card__head">
+                <strong>Answers checked</strong>
+                <StudioPill tone="ok">{data.caller.evaluations.verified}</StudioPill>
+              </header>
+              <p>
+                {data.caller.evaluations.verified} checked,{' '}
+                {data.caller.evaluations.failed} needing review,{' '}
+                {data.caller.evaluations.awaiting_approval} awaiting approval.
+              </p>
+            </article>
+
+            <article className="learn-status-card learn-status-card--muted">
+              <header className="learn-status-card__head">
+                <strong>Self-corrections</strong>
+                <StudioPill tone="muted">{data.caller.corrections}</StudioPill>
+              </header>
+              <p>
+                Times the agent tried again to improve or fix an answer before
+                finishing.
+              </p>
+            </article>
           </div>
 
-          <StudioCard
-            title="Telemetry status"
-            subtitle="Prometheus/OpenTelemetry exporter configuration on this process."
-          >
-            <KeyValueList data={data.telemetry} />
-          </StudioCard>
-        </>
+          <section className="learn-panel">
+            <header className="learn-panel__head">
+              <span className="learn-step-badge">1</span>
+              <div>
+                <h3>Quality signals</h3>
+                <p>
+                  How your runs ended and what problems, if any, were reported.
+                </p>
+              </div>
+            </header>
+            <div className="learn-grid learn-grid--two">
+              <div className="learn-stack">
+                <p className="learn-kicker">Run outcomes</p>
+                {Object.keys(data.caller.statuses).length ? (
+                  <div className="studio__list">
+                    {Object.entries(data.caller.statuses)
+                      .sort((left, right) => right[1] - left[1])
+                      .map(([status, count]) => (
+                        <div
+                          className="studio__list-item studio__row-between"
+                          key={status}
+                        >
+                          <StudioPill tone={toneForStatus(status)}>
+                            {humanizeKey(status)}
+                          </StudioPill>
+                          <strong>{count}</strong>
+                        </div>
+                      ))}
+                  </div>
+                ) : (
+                  <EmptyState title="No run outcomes recorded yet." />
+                )}
+              </div>
+              <div className="learn-stack">
+                <p className="learn-kicker">Problems reported</p>
+                {Object.keys(data.caller.errors_by_type).length ? (
+                  <div className="studio__list">
+                    {Object.entries(data.caller.errors_by_type)
+                      .sort((left, right) => right[1] - left[1])
+                      .map(([name, count]) => (
+                        <div
+                          className="studio__list-item studio__row-between"
+                          key={name}
+                        >
+                          <span>{humanizeKey(name)}</span>
+                          <StudioPill tone="danger">{count}</StudioPill>
+                        </div>
+                      ))}
+                  </div>
+                ) : (
+                  <EmptyState title="No problems recorded.">
+                    None of your traced runs reported an error.
+                  </EmptyState>
+                )}
+              </div>
+            </div>
+          </section>
+
+          <section className="learn-panel">
+            <header className="learn-panel__head">
+              <span className="learn-step-badge">2</span>
+              <div>
+                <h3>Usage, latency, cost, and platform metrics</h3>
+                <p>
+                  Detailed timings, token counts, tool usage, trace storage,
+                  cost ledgers, and platform metrics are technical records.
+                  Open them when you want to dig in.
+                </p>
+              </div>
+            </header>
+
+            <CallerDetails caller={data.caller} />
+
+            <details className="studio__details">
+              <summary>Technical details: scope, trace store, and telemetry</summary>
+              <div className="learn-stack">
+                <KeyValueList
+                  data={{
+                    note: data.note,
+                    scope: data.scope,
+                    is_admin: data.is_admin,
+                    process_local: data.process_local,
+                    token_total: formatTokens(data.caller.token_totals.total_tokens),
+                  }}
+                />
+                <KeyValueList data={data.trace_store} />
+                <KeyValueList data={data.telemetry} />
+              </div>
+            </details>
+
+            <details className="studio__details">
+              <summary>
+                Technical details: platform usage, costs, cache, budget, and
+                metrics
+              </summary>
+              <div className="learn-grid learn-grid--two">
+                <AdminBoxCard
+                  title="Platform usage"
+                  box={data.platform_usage}
+                  note="Process-wide model usage ledger; administrator-only."
+                />
+                <AdminBoxCard
+                  title="Platform costs"
+                  box={data.platform_costs}
+                  note="Process-wide cost tracker summary; administrator-only."
+                />
+                <AdminBoxCard
+                  title="LLM cache and budget"
+                  box={data.platform_llm}
+                  note="Executor cache, budget, routing, and safe optimization state; administrator-only."
+                />
+                <AdminBoxCard
+                  title="Platform metrics and jobs"
+                  box={data.platform_metrics}
+                  note="Prometheus metrics snapshot and tenant job summary; administrator-only."
+                />
+              </div>
+            </details>
+          </section>
+        </div>
       ) : null}
     </div>
   )

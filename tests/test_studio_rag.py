@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import json
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from support_agent.platform.services import build_platform_services
 from support_agent.rag.access import AccessContextError, DocumentAccess, RetrievalAccess
+from support_agent.rag.embeddings import EmbeddingError, OllamaEmbeddingProvider
 from support_agent.rag.models import RetrievalHit
 from support_agent.rag.retrieval import InMemoryRetriever
 from support_agent.studio.rag_lab import StudioRagLab
@@ -1151,3 +1154,490 @@ def test_text_upload_keeps_the_original_sample_next_to_normalized_blocks(
         "Second paragraph.",
     ]
     assert detail["chunks"]
+
+
+# ---------------------------------------------------------------------------
+# Full vectors, Ollama local embeddings, FAISS reconstruction, full flow
+# ---------------------------------------------------------------------------
+
+
+class _FakeHttpResponse:
+    def __init__(self, payload: Any) -> None:
+        self._body = (
+            payload.encode("utf-8")
+            if isinstance(payload, str)
+            else json.dumps(payload).encode("utf-8")
+        )
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeHttpResponse":
+        return self
+
+    def __exit__(self, *_args: Any) -> bool:
+        return False
+
+
+def _ollama_vector(text: str, dimensions: int = 8) -> list[float]:
+    seed = sum(ord(char) for char in text) % 7
+    return [
+        round((((seed + index) % 5) - 2) * 0.25, 6)
+        for index in range(dimensions)
+    ]
+
+
+def _fake_ollama_urlopen(
+    *,
+    models: list[str] | None = None,
+    calls: list[dict[str, Any]] | None = None,
+):
+    available_models = models if models is not None else ["nomic-embed-text:latest"]
+
+    def fake_urlopen(request: Any, timeout: float | None = None):
+        del timeout
+        url = str(request.full_url)
+        method = request.get_method()
+        body = None
+        if getattr(request, "data", None):
+            body = json.loads(request.data.decode("utf-8"))
+        if calls is not None:
+            calls.append({"url": url, "method": method, "body": body})
+        if url.endswith("/api/tags"):
+            return _FakeHttpResponse(
+                {"models": [{"name": name} for name in available_models]}
+            )
+        if url.endswith("/api/embed"):
+            payload = body or {}
+            inputs = payload.get("input") or []
+            if isinstance(inputs, str):
+                inputs = [inputs]
+            return _FakeHttpResponse(
+                {
+                    "model": payload.get("model"),
+                    "embeddings": [_ollama_vector(str(item)) for item in inputs],
+                }
+            )
+        raise OSError(f"unexpected Ollama URL: {url}")
+
+    return fake_urlopen
+
+
+def _clear_embedding_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "ALLOW_LIVE_PROVIDER_CALLS",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENAI_API_KEY",
+        "OLLAMA_EMBEDDING_MODEL",
+        "OLLAMA_BASE_URL",
+        "OLLAMA_HOST",
+        "DATABASE_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_embedding_compare_returns_complete_vectors(temp_db, monkeypatch) -> None:
+    _clear_embedding_env(monkeypatch)
+    client = _client()
+
+    body = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={
+            "texts": ["restart the vpn client", "vpn tunnel down"],
+            "query": "restart vpn",
+            "dimensions": [16, 24],
+        },
+    ).json()
+
+    offline = [item for item in body["candidates"] if item["provider"] == "fake"]
+    assert [item["dimensions"] for item in offline] == [16, 24]
+    for candidate in offline:
+        dimensions = candidate["dimensions"]
+        assert len(candidate["vector_values"]) == dimensions
+        assert len(candidate["query_vector_values"]) == dimensions
+        assert candidate["vector_preview"] == candidate["vector_values"][:8]
+        assert (
+            candidate["query_vector_preview"]
+            == candidate["query_vector_values"][:8]
+        )
+        assert all(
+            isinstance(value, (int, float))
+            for value in candidate["vector_values"]
+        )
+        assert all(
+            round(value, 6) == value
+            for value in candidate["vector_values"]
+            + candidate["query_vector_values"]
+        )
+        assert candidate["vector_norm"] > 0
+    assert not any(item["provider"] == "ollama" for item in body["candidates"])
+
+
+def test_ollama_provider_uses_embed_api_and_discovers_dimensions(
+    monkeypatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _fake_ollama_urlopen(calls=calls),
+    )
+
+    provider = OllamaEmbeddingProvider(
+        "nomic-embed-text", base_url="http://127.0.0.1:11434"
+    )
+    vectors = provider.embed_documents(["install the vpn", "restart the tunnel"])
+    query = provider.embed_query("how do I install the vpn")
+
+    assert len(vectors) == 2
+    assert all(len(vector) == 8 for vector in vectors)
+    assert len(query) == 8
+    assert provider.dimensions == 8
+    assert vectors[0] == _ollama_vector("install the vpn")
+    assert query == _ollama_vector("how do I install the vpn")
+    embed_calls = [call for call in calls if call["url"].endswith("/api/embed")]
+    assert len(embed_calls) == 2
+    assert embed_calls[0]["method"] == "POST"
+    assert embed_calls[0]["body"] == {
+        "model": "nomic-embed-text",
+        "input": ["install the vpn", "restart the tunnel"],
+    }
+    assert embed_calls[1]["body"]["input"] == ["how do I install the vpn"]
+
+
+def test_ollama_provider_falls_back_to_legacy_embeddings_endpoint(
+    monkeypatch,
+) -> None:
+    paths: list[str] = []
+
+    def fake_urlopen(request: Any, timeout: float | None = None):
+        del timeout
+        url = str(request.full_url)
+        paths.append(url)
+        if url.endswith("/api/embed"):
+            raise OSError("404 not found")
+        if url.endswith("/api/embeddings"):
+            body = json.loads(request.data.decode("utf-8"))
+            return _FakeHttpResponse(
+                {"embedding": _ollama_vector(str(body["prompt"]), 6)}
+            )
+        raise OSError(f"unexpected URL: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = OllamaEmbeddingProvider("legacy-model")
+
+    vectors = provider.embed_documents(["alpha", "beta"])
+
+    assert paths.count("http://127.0.0.1:11434/api/embed") == 1
+    assert paths.count("http://127.0.0.1:11434/api/embeddings") == 2
+    assert len(vectors) == 2
+    assert provider.dimensions == 6
+
+
+def test_ollama_provider_fails_closed_on_malformed_vectors(monkeypatch) -> None:
+    def non_finite_urlopen(request: Any, timeout: float | None = None):
+        del timeout
+        url = str(request.full_url)
+        if url.endswith("/api/embed"):
+            body = json.loads(request.data.decode("utf-8"))
+            inputs = body.get("input") or []
+            return _FakeHttpResponse(
+                {"embeddings": [[float("nan")] * 4 for _ in inputs]}
+            )
+        return _FakeHttpResponse({"embedding": [float("nan"), 1.0]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", non_finite_urlopen)
+    provider = OllamaEmbeddingProvider("broken-model")
+
+    with pytest.raises(EmbeddingError, match="non-finite"):
+        provider.embed_documents(["hello"])
+
+    def malformed_urlopen(request: Any, timeout: float | None = None):
+        del timeout
+        url = str(request.full_url)
+        if url.endswith("/api/embed"):
+            body = json.loads(request.data.decode("utf-8"))
+            inputs = body.get("input") or []
+            return _FakeHttpResponse(
+                {"embeddings": [[float("nan")] * 4 for _ in inputs]}
+            )
+        if url.endswith("/api/embeddings"):
+            return _FakeHttpResponse({"embedding": ["not-a-number", 1.0]})
+        raise OSError(f"unexpected URL: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", malformed_urlopen)
+    with pytest.raises(EmbeddingError, match="malformed embedding vector"):
+        provider.embed_documents(["hello"])
+
+
+def test_ollama_status_is_absent_by_default_and_reports_configuration(
+    monkeypatch,
+) -> None:
+    _clear_embedding_env(monkeypatch)
+
+    absent = StudioRagLab._ollama_embedding_status()
+    assert absent["available"] is False
+    assert absent["configured"] is False
+    assert "no local ollama" in absent["reason"].casefold()
+
+    monkeypatch.setenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _fake_ollama_urlopen(calls=calls),
+    )
+    available = StudioRagLab._ollama_embedding_status()
+    assert available["available"] is True
+    assert available["configured"] is True
+    assert available["model"] == "nomic-embed-text"
+    assert available["reason"] == ""
+    assert calls[0]["url"] == "http://127.0.0.1:11434/api/tags"
+    assert calls[0]["method"] == "GET"
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _fake_ollama_urlopen(models=["other-model:latest"]),
+    )
+    missing_model = StudioRagLab._ollama_embedding_status()
+    assert missing_model["available"] is False
+    assert missing_model["configured"] is True
+    assert "not pulled" in missing_model["reason"]
+
+    def unreachable(*_args: Any, **_kwargs: Any):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    offline = StudioRagLab._ollama_embedding_status()
+    assert offline["available"] is False
+    assert offline["configured"] is True
+    assert "Could not reach Ollama" in offline["reason"]
+
+
+def test_embedding_compare_reports_live_local_ollama_when_reachable(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    monkeypatch.setenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _fake_ollama_urlopen(calls=calls),
+    )
+    client = _client()
+
+    overview = client.get("/api/studio/rag").json()
+    assert overview["embeddings"]["ollama"]["available"] is True
+    assert overview["embeddings"]["ollama"]["configured"] is True
+    assert overview["embeddings"]["ollama"]["model"] == "nomic-embed-text"
+
+    body = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={
+            "texts": ["install the vpn client", "restart the vpn client"],
+            "query": "how do I install the vpn",
+            "dimensions": [16],
+        },
+    ).json()
+
+    ollama = next(
+        item for item in body["candidates"] if item["provider"] == "ollama"
+    )
+    assert ollama["available"] is True, ollama["reason"]
+    assert ollama["live"] is True
+    assert ollama["model"] == "nomic-embed-text"
+    assert ollama["dimensions"] == 8
+    assert len(ollama["vector_values"]) == 8
+    assert len(ollama["query_vector_values"]) == 8
+    assert ollama["vector_values"] == _ollama_vector("install the vpn client")
+    assert ollama["query_vector_values"] == _ollama_vector(
+        "how do I install the vpn"
+    )
+    assert ollama["vector_preview"] == ollama["vector_values"][:8]
+    assert len(ollama["similarities"]) == 2
+    assert ollama["vector_bytes_estimate"] == 8 * 4
+    assert ollama["storage_bytes_estimate"] == 8 * 4 * 2
+    assert "Ollama" in ollama["note"]
+    assert sum(
+        1 for call in calls if call["url"].endswith("/api/embed")
+    ) == 2
+
+
+class _ReconstructingIndex:
+    ntotal = 3
+    d = 4
+
+    def __init__(self) -> None:
+        self.calls: list[int] = []
+
+    def reconstruct(self, position: int) -> list[float]:
+        self.calls.append(position)
+        return [float(position), 0.25, -0.5, 1.0]
+
+
+class _ReconstructingVectorStore(_FakeVectorStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.index = _ReconstructingIndex()
+        self.index_to_docstore_id = {0: "1", 1: "2", 2: "3"}
+        self.embedding_function = SimpleNamespace(model="fake-hash-v1")
+
+
+class _ReconstructingRetriever(_FakeRetriever):
+    def __init__(self) -> None:
+        self.vectorstore = _ReconstructingVectorStore()
+
+
+def test_vector_store_reconstructs_authorized_faiss_vectors_only(
+    tmp_path, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    lab = StudioRagLab(
+        retriever=_ReconstructingRetriever(),
+        project_root=tmp_path,
+        manifest_path=tmp_path / "missing-manifest.yaml",
+    )
+
+    employee = lab.vector_store(EMPLOYEE)
+    employee_faiss = employee["faiss"]
+    assert employee_faiss["available"] is True
+    assert employee_faiss["vectors"]["available"] is True
+    assert "FAISS index" in employee_faiss["vectors"]["reason"]
+    assert len(employee_faiss["chunks"]) == 1
+    chunk = employee_faiss["chunks"][0]
+    assert chunk["vector_values"] == [0.0, 0.25, -0.5, 1.0]
+    assert chunk["vector_preview"] == [0.0, 0.25, -0.5, 1.0]
+    assert chunk["vector_dimension"] == 4
+    assert employee_faiss["embedding"]["model"] == "fake-hash-v1"
+    # Unauthorized admin and other-tenant records are never reconstructed.
+    index = lab.retriever.vectorstore.index
+    assert index.calls == [0]
+
+    admin = lab.vector_store(ADMIN)
+    admin_faiss = admin["faiss"]
+    assert admin_faiss["vectors"]["available"] is True
+    assert admin_faiss["chunk_count"] == 2
+    assert admin_faiss["chunks"][0]["vector_values"] == [0.0, 0.25, -0.5, 1.0]
+    assert admin_faiss["chunks"][1]["vector_values"] == [
+        1.0,
+        0.25,
+        -0.5,
+        1.0,
+    ]
+    assert index.calls == [0, 0, 1]
+
+    # A dimension mismatch or missing reconstruct fails closed.
+    assert StudioRagLab._reconstruct_faiss_vector(index, 0, 8) is None
+    assert StudioRagLab._reconstruct_faiss_vector(SimpleNamespace(), 0, 4) is None
+
+
+def test_full_upload_chunk_embed_vector_retrieval_flow_is_honest(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    client = _client()
+
+    # 1. Upload: parsed, chunked, stored for lexical search only.
+    upload = _upload(client)
+    document_id = upload["document_id"]
+    assert upload["uploaded"] is True
+    assert upload["embedding"]["status"] == "not_run"
+    assert upload["indexing"]["backend"] == "uploads-bm25"
+    assert upload["indexing"]["vector_store"] == "none"
+
+    # 2. Chunking: every core learner strategy runs on the same upload.
+    chunking = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document_id,
+            "strategies": ["fixed", "recursive", "sentence", "heading"],
+        },
+    )
+    assert chunking.status_code == 200, chunking.text
+    strategies = {item["strategy"]: item for item in chunking.json()["strategies"]}
+    assert set(strategies) == {"fixed", "recursive", "sentence", "heading"}
+    for name, entry in strategies.items():
+        assert entry["available"] is True, name
+        assert entry["chunk_count"] >= 1
+        assert entry["total_chars"] > 0
+        assert entry["chunks"][0]["content"]
+
+    detail = client.get(
+        f"/api/studio/rag/documents/{document_id}"
+    ).json()
+    assert detail["chunks"]
+    assert detail["chunks"][0]["content"]
+    assert detail["indexing"]["backend"] == "uploads-bm25"
+
+    # 3. Embeddings: use the real stored chunk text in the offline probe.
+    chunk_text = detail["chunks"][0]["content"]
+    embeddings = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={
+            "texts": [chunk_text],
+            "query": "How do I install the VPN client?",
+            "dimensions": [32, 64],
+        },
+    )
+    assert embeddings.status_code == 200, embeddings.text
+    embedding_body = embeddings.json()
+    assert embedding_body["available"] is True
+    fake_candidates = [
+        item
+        for item in embedding_body["candidates"]
+        if item["provider"] == "fake"
+    ]
+    assert [item["dimensions"] for item in fake_candidates] == [32, 64]
+    for candidate in fake_candidates:
+        assert len(candidate["vector_values"]) == candidate["dimensions"]
+        assert len(candidate["query_vector_values"]) == candidate["dimensions"]
+        assert candidate["similarities"]
+    gemini = next(
+        item
+        for item in embedding_body["candidates"]
+        if item["provider"] == "gemini"
+    )
+    assert gemini["available"] is False
+    assert "ALLOW_LIVE_PROVIDER_CALLS" in gemini["reason"]
+    assert not any(
+        item["provider"] == "ollama"
+        for item in embedding_body["candidates"]
+    )
+
+    # 4. Vector storage: the upload is visible but honestly not indexed.
+    vector_store = client.get("/api/studio/rag/vector-store").json()
+    assert vector_store["available"] is True
+    assert vector_store["faiss"]["available"] is False
+    assert vector_store["faiss"]["reason"]
+    assert vector_store["uploads"]["count"] == 1
+    assert vector_store["uploads"]["documents"][0]["document_id"] == document_id
+    assert vector_store["uploads"]["chunk_count"] == upload["chunk_count"]
+
+    # 5. Retrieval: real BM25 search over the uploaded chunks.
+    retrieval = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install VPN client",
+            "source": "uploads",
+            "k": 3,
+        },
+    )
+    assert retrieval.status_code == 200, retrieval.text
+    retrieval_body = retrieval.json()
+    assert retrieval_body["available"] is True
+    assert retrieval_body["backend"] == "uploads-bm25"
+    assert retrieval_body["hit_count"] >= 1
+    assert retrieval_body["hits"][0]["document_id"] == document_id
+    assert retrieval_body["hits"][0]["snippet"]
+    assert retrieval_body["embedding"]["available"] is False
+    assert retrieval_body["embedding"]["backend"] == "bm25"
+    assert "does not embed" in retrieval_body["embedding"]["reason"]
+    assert (
+        retrieval_body["authorization"]["authorized_hits"]
+        == retrieval_body["hit_count"]
+    )

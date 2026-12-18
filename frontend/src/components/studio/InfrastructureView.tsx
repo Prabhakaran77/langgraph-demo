@@ -10,9 +10,7 @@ import {
   EmptyState,
   InlineError,
   KeyValueList,
-  StudioCard,
   StudioPill,
-  StudioStat,
   StudioViewHeader,
   TagList,
   UnavailableNotice,
@@ -22,22 +20,26 @@ import { useStudioResource } from './useStudioResource'
 export default function InfrastructureView() {
   const infra = useStudioResource(() => getStudioInfrastructure())
   const data = infra.data
+  const checkpointEnabled = Boolean(data?.checkpoint?.enabled)
+  const langsmithEnabled = Boolean(data?.langsmith?.enabled)
 
   return (
     <div className="studio__view">
       <StudioViewHeader
-        eyebrow="Module 09"
+        eyebrow="What keeps it running"
         title="Infrastructure & Deployment"
-        description="Runtime health, deployment topology, checkpoint and telemetry status, MCP federation, and local deployment artifact inventory."
+        description="A plain-language check of what is switched on in this runtime. Open the technical details when you want configuration facts."
         onRefresh={infra.reload}
         busy={infra.busy}
       />
 
-      {infra.error ? <InlineError message={infra.error} onRetry={infra.reload} /> : null}
+      {infra.error ? (
+        <InlineError message={infra.error} onRetry={infra.reload} />
+      ) : null}
       {infra.busy && !data ? (
         <div className="studio__loading">
           <span className="spinner" aria-hidden="true" />
-          Inspecting runtime infrastructure…
+          Checking the runtime…
         </div>
       ) : null}
 
@@ -48,153 +50,244 @@ export default function InfrastructureView() {
         />
       ) : null}
 
-      {data ? (
-        <>
-          <div className="studio__stats">
-            <StudioStat label="Environment" value={data.runtime.environment || '—'} />
-            <StudioStat label="Model" value={data.runtime.model || '—'} />
-            <StudioStat
-              label="Platform services"
-              value={
-                <StudioPill tone={data.runtime.platform_available ? 'ok' : 'warn'}>
-                  {data.runtime.platform_available ? 'Available' : 'Unavailable'}
-                </StudioPill>
+      {data && data.available ? (
+        <div className="learn-lab">
+          <div className="learn-status-grid">
+            <article
+              className={
+                data.runtime.platform_available
+                  ? 'learn-status-card learn-status-card--ok'
+                  : 'learn-status-card learn-status-card--warn'
               }
-            />
-            <StudioStat
-              label="Self-correction demo"
-              value={
-                <StudioPill tone={data.runtime.demo_available ? 'ok' : 'muted'}>
+            >
+              <header className="learn-status-card__head">
+                <strong>Platform services</strong>
+                <StudioPill
+                  tone={data.runtime.platform_available ? 'ok' : 'warn'}
+                >
+                  {data.runtime.platform_available ? 'Running' : 'Unavailable'}
+                </StudioPill>
+              </header>
+              <p>
+                {data.runtime.platform_available
+                  ? 'The shared platform services are available for this runtime.'
+                  : 'The shared platform services are not available on this runtime.'}
+              </p>
+            </article>
+
+            <article
+              className={
+                data.runtime.demo_available
+                  ? 'learn-status-card learn-status-card--info'
+                  : 'learn-status-card learn-status-card--muted'
+              }
+            >
+              <header className="learn-status-card__head">
+                <strong>Self-correction demo</strong>
+                <StudioPill tone={data.runtime.demo_available ? 'info' : 'muted'}>
                   {data.runtime.demo_available ? 'Available' : 'Unavailable'}
                 </StudioPill>
+              </header>
+              <p>
+                {data.runtime.demo_available
+                  ? 'The guided self-correction demo can run on this runtime.'
+                  : 'The guided self-correction demo is not enabled here.'}
+              </p>
+            </article>
+
+            <article
+              className={
+                data.runtime.tracing_enabled
+                  ? 'learn-status-card learn-status-card--ok'
+                  : 'learn-status-card learn-status-card--muted'
               }
-            />
-            <StudioStat
-              label="Tracing enabled"
-              value={
+            >
+              <header className="learn-status-card__head">
+                <strong>Execution tracing</strong>
                 <StudioPill tone={data.runtime.tracing_enabled ? 'ok' : 'muted'}>
-                  {data.runtime.tracing_enabled ? 'Yes' : 'No'}
+                  {data.runtime.tracing_enabled ? 'On' : 'Off'}
                 </StudioPill>
+              </header>
+              <p>
+                {data.runtime.tracing_enabled
+                  ? 'Chat runs are recorded so you can inspect their steps in Execution Tracing.'
+                  : 'Execution traces are switched off on this runtime.'}
+              </p>
+            </article>
+
+            <article
+              className={
+                checkpointEnabled
+                  ? 'learn-status-card learn-status-card--ok'
+                  : 'learn-status-card learn-status-card--warn'
               }
-            />
-            <StudioStat
-              label="Max corrections"
-              value={data.runtime.max_correction_attempts}
-            />
-            <StudioStat
-              label="Access"
-              value={data.is_admin ? 'Administrator' : 'Authenticated caller'}
-            />
-          </div>
-
-          <div className="studio__grid studio__grid--two">
-            <StudioCard title="Runtime" subtitle="Process facts scanned at request time.">
-              <KeyValueList data={data.runtime as unknown as Record<string, unknown>} />
-            </StudioCard>
-            <StudioCard title="Topology" subtitle="Configured stores and agent wiring.">
-              <KeyValueList data={data.topology} />
-            </StudioCard>
-            <StudioCard title="Checkpoint backend" subtitle="LangGraph checkpointer health.">
-              {data.checkpoint?.enabled ? (
-                <KeyValueList data={data.checkpoint} />
-              ) : (
-                <>
-                  <KeyValueList data={data.checkpoint} />
-                  <UnavailableNotice reason="No durable checkpointer is configured on this runtime." />
-                </>
-              )}
-            </StudioCard>
-            <StudioCard title="Telemetry" subtitle="OpenTelemetry / Prometheus status from this process.">
-              <KeyValueList data={data.telemetry} />
-            </StudioCard>
-            <StudioCard title="LangSmith tracing" subtitle="Optional export status; no network calls are made here.">
-              <KeyValueList data={data.langsmith} />
-              {!data.langsmith.enabled ? (
-                <UnavailableNotice reason="LangSmith tracing is disabled or missing credentials." />
-              ) : null}
-            </StudioCard>
-            <StudioCard title="Studio trace store" subtitle="Process-local bounded execution trace storage.">
-              <KeyValueList data={data.traces} />
-            </StudioCard>
-          </div>
-
-          <div className="studio__grid studio__grid--two">
-            <AdminBoxCard
-              title="Background jobs and worker"
-              box={data.jobs}
-              note="Job kinds, worker state, and tenant summary; administrator-only."
             >
-              {Array.isArray(data.jobs.kinds) ? (
-                <>
-                  <h4 className="studio__subhead">Job kinds</h4>
-                  <TagList values={data.jobs.kinds as string[]} />
-                </>
-              ) : null}
-              {data.jobs.worker && typeof data.jobs.worker === 'object' ? (
-                <>
-                  <h4 className="studio__subhead">Worker status</h4>
-                  <KeyValueList data={asRecord(data.jobs.worker)} />
-                </>
-              ) : null}
-              {data.jobs.summary && typeof data.jobs.summary === 'object' ? (
-                <>
-                  <h4 className="studio__subhead">Job summary</h4>
-                  <KeyValueList data={asRecord(data.jobs.summary)} />
-                </>
-              ) : null}
-            </AdminBoxCard>
+              <header className="learn-status-card__head">
+                <strong>Saved progress</strong>
+                <StudioPill tone={checkpointEnabled ? 'ok' : 'warn'}>
+                  {checkpointEnabled ? 'On' : 'Not configured'}
+                </StudioPill>
+              </header>
+              <p>
+                {checkpointEnabled
+                  ? 'Conversations can save checkpoints and resume later.'
+                  : 'No durable checkpointer is configured. Conversations may not survive a restart.'}
+              </p>
+            </article>
 
-            <AdminBoxCard
-              title="MCP federation"
-              box={data.mcp}
-              note="Model Context Protocol federation status."
+            <article
+              className={
+                langsmithEnabled
+                  ? 'learn-status-card learn-status-card--info'
+                  : 'learn-status-card learn-status-card--muted'
+              }
             >
-              {data.mcp.status ? (
-                <KeyValueList data={asRecord(data.mcp.status)} />
-              ) : (
-                <p className="studio__muted">No MCP status returned.</p>
-              )}
-            </AdminBoxCard>
+              <header className="learn-status-card__head">
+                <strong>External trace export</strong>
+                <StudioPill tone={langsmithEnabled ? 'info' : 'muted'}>
+                  {langsmithEnabled ? 'On' : 'Off'}
+                </StudioPill>
+              </header>
+              <p>
+                {langsmithEnabled
+                  ? 'Run traces can also be exported to LangSmith.'
+                  : 'Traces stay local; LangSmith export is disabled or missing credentials.'}
+              </p>
+            </article>
           </div>
 
-          <StudioCard
-            title="Deployment artifacts"
-            subtitle={`${data.artifacts.existing_count} of ${data.artifacts.total_count} expected repository artifacts present; metadata only.`}
-            wide
-          >
-            {data.artifacts.items.length ? (
-              <div className="studio__table">
-                <div className="studio__row studio__row--head studio__row--artifacts">
-                  <span>Path</span>
-                  <span>Present</span>
-                  <span>Kind</span>
-                  <span>Size</span>
-                  <span>Modified</span>
-                </div>
-                {data.artifacts.items.map((item) => (
-                  <div className="studio__row studio__row--artifacts" key={item.path}>
-                    <code>{item.path}</code>
-                    <span>
-                      <StudioPill tone={item.exists ? 'ok' : 'warn'}>
-                        {item.exists ? 'Present' : 'Missing'}
-                      </StudioPill>
-                    </span>
-                    <span>{valueText(item.kind)}</span>
-                    <span>{formatBytes(item.size_bytes)}</span>
-                    <span>{formatDateTime(item.modified_at)}</span>
-                  </div>
-                ))}
+          <section className="learn-panel">
+            <header className="learn-panel__head">
+              <span className="learn-step-badge">1</span>
+              <div>
+                <h3>Technical configuration</h3>
+                <p>
+                  Environment, model names, topology, exporter settings, and
+                  trace storage details all live here so the main view stays
+                  readable.
+                </p>
               </div>
-            ) : (
-              <EmptyState title="No deployment artifact paths configured." />
-            )}
-            {data.artifacts.note ? (
-              <p className="studio__muted">{data.artifacts.note}</p>
-            ) : null}
-          </StudioCard>
+            </header>
 
-          {data.note ? <p className="studio__muted">{data.note}</p> : null}
-        </>
+            <details className="studio__details">
+              <summary>Technical details: runtime and topology</summary>
+              <div className="learn-stack">
+                <KeyValueList data={data.runtime as unknown as Record<string, unknown>} />
+                <KeyValueList data={data.topology} />
+              </div>
+            </details>
+
+            <details className="studio__details">
+              <summary>
+                Technical details: checkpoints, telemetry, tracing, and export
+              </summary>
+              <div className="learn-stack">
+                <h4 className="studio__subhead">Checkpoint backend</h4>
+                <KeyValueList data={data.checkpoint} />
+                {!checkpointEnabled ? (
+                  <UnavailableNotice reason="No durable checkpointer is configured on this runtime." />
+                ) : null}
+                <h4 className="studio__subhead">Telemetry</h4>
+                <KeyValueList data={data.telemetry} />
+                <h4 className="studio__subhead">LangSmith tracing</h4>
+                <KeyValueList data={data.langsmith} />
+                <h4 className="studio__subhead">Studio trace store</h4>
+                <KeyValueList data={data.traces} />
+              </div>
+            </details>
+
+            <details className="studio__details">
+              <summary>Technical details: deployment files</summary>
+              <p className="studio__muted">
+                {data.artifacts.existing_count} of {data.artifacts.total_count}{' '}
+                expected repository files are present. Metadata only.
+              </p>
+              {data.artifacts.items.length ? (
+                <div className="studio__table">
+                  <div className="studio__row studio__row--head studio__row--artifacts">
+                    <span>Path</span>
+                    <span>Present</span>
+                    <span>Kind</span>
+                    <span>Size</span>
+                    <span>Modified</span>
+                  </div>
+                  {data.artifacts.items.map((item) => (
+                    <div className="studio__row studio__row--artifacts" key={item.path}>
+                      <code>{item.path}</code>
+                      <span>
+                        <StudioPill tone={item.exists ? 'ok' : 'warn'}>
+                          {item.exists ? 'Present' : 'Missing'}
+                        </StudioPill>
+                      </span>
+                      <span>{valueText(item.kind)}</span>
+                      <span>{formatBytes(item.size_bytes)}</span>
+                      <span>{formatDateTime(item.modified_at)}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState title="No deployment artifact paths configured." />
+              )}
+              {data.artifacts.note ? (
+                <p className="studio__muted">{data.artifacts.note}</p>
+              ) : null}
+            </details>
+
+            <details className="studio__details">
+              <summary>
+                Technical details: background jobs and MCP federation
+              </summary>
+              <div className="learn-stack">
+                <AdminBoxCard
+                  title="Background jobs and worker"
+                  box={data.jobs}
+                  note="Job kinds, worker state, and tenant summary; administrator-only."
+                >
+                  {Array.isArray(data.jobs.kinds) ? (
+                    <>
+                      <h4 className="studio__subhead">Job kinds</h4>
+                      <TagList values={data.jobs.kinds as string[]} />
+                    </>
+                  ) : null}
+                  {data.jobs.worker && typeof data.jobs.worker === 'object' ? (
+                    <>
+                      <h4 className="studio__subhead">Worker status</h4>
+                      <KeyValueList data={asRecord(data.jobs.worker)} />
+                    </>
+                  ) : null}
+                  {data.jobs.summary && typeof data.jobs.summary === 'object' ? (
+                    <>
+                      <h4 className="studio__subhead">Job summary</h4>
+                      <KeyValueList data={asRecord(data.jobs.summary)} />
+                    </>
+                  ) : null}
+                </AdminBoxCard>
+
+                <AdminBoxCard
+                  title="MCP federation"
+                  box={data.mcp}
+                  note="Model Context Protocol federation status."
+                >
+                  {data.mcp.status ? (
+                    <KeyValueList data={asRecord(data.mcp.status)} />
+                  ) : (
+                    <p className="studio__muted">No MCP status returned.</p>
+                  )}
+                </AdminBoxCard>
+              </div>
+            </details>
+
+            <details className="studio__details">
+              <summary>Technical details: inspection notes</summary>
+              <KeyValueList
+                data={{
+                  is_admin: data.is_admin,
+                  note: data.note || '',
+                }}
+              />
+            </details>
+          </section>
+        </div>
       ) : null}
     </div>
   )

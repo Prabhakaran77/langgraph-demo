@@ -6,7 +6,8 @@ import {
   listStudioExperiments,
 } from '../../api/studio'
 import type { StudioExperimentCompare } from '../../api/studio'
-import { formatDateTime, formatNumber, humanizeKey, valueText } from '../../lib/studio'
+import { classNames } from '../../lib/format'
+import { formatNumber, humanizeKey } from '../../lib/studio'
 import { useStudioResource } from './useStudioResource'
 import {
   EmptyState,
@@ -15,28 +16,81 @@ import {
   LoadingBlock,
   StudioCard,
   StudioPill,
-  StudioStat,
 } from './StudioUi'
 
-function MetricsTags({ metrics }: { metrics: Record<string, unknown> }) {
-  const entries = Object.entries(metrics).filter(
-    ([, value]) =>
-      value === null ||
-      typeof value === 'string' ||
-      typeof value === 'number' ||
-      typeof value === 'boolean',
-  )
-  if (!entries.length) return <span className="studio__muted">No metrics.</span>
+const KIND_LABELS: Record<string, string> = {
+  chunking: 'Chunking',
+  embedding: 'Embedding',
+  retrieval: 'Retrieval',
+  pipeline: 'Pipeline',
+}
+
+const STAGE_LABELS: Record<string, string> = {
+  chunking: 'Chunking',
+  embedding: 'Embedding',
+  vector_store: 'Vector store',
+  index: 'Vector index',
+  retrieval: 'Retrieval',
+}
+
+function kindLabel(kind: string): string {
+  return KIND_LABELS[kind] ?? humanizeKey(kind || 'Experiment')
+}
+
+function stageLabel(stage: string): string {
+  return STAGE_LABELS[stage] ?? humanizeKey(stage)
+}
+
+function statusLabel(status: string): {
+  label: string
+  tone: 'ok' | 'warn' | 'danger' | 'muted'
+} {
+  if (status === 'completed') return { label: 'Ready', tone: 'ok' }
+  if (status === 'partial') return { label: 'Partial', tone: 'warn' }
+  if (status === 'failed') return { label: 'Failed', tone: 'danger' }
+  return { label: humanizeKey(status || 'Saved'), tone: 'muted' }
+}
+
+function friendlyMetrics(metrics: Record<string, unknown>): string[] {
+  const parts: string[] = []
+  const count = (key: string, label: string) => {
+    const value = metrics[key]
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      parts.push(`${formatNumber(value)} ${label}`)
+    }
+  }
+  const score = (key: string, label: string) => {
+    const value = metrics[key]
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      parts.push(`${label} ${value.toFixed(3)}`)
+    }
+  }
+  count('chunks', 'chunks')
+  count('strategies', 'strategies')
+  count('hits', 'matches')
+  count('samples', 'samples')
+  count('candidates', 'models')
+  score('top_score', 'Top score')
+  score('top_similarity', 'Top similarity')
+  return parts
+}
+
+function MetricList({
+  metrics,
+}: {
+  metrics: Record<string, unknown>
+}) {
+  const parts = friendlyMetrics(metrics)
+  if (!parts.length) {
+    return <span className="studio__muted">No summary metrics recorded.</span>
+  }
   return (
     <span className="studio__tags">
-      {entries.slice(0, 5).map(([key, value]) => (
-        <span className="studio__tag" key={key}>
-          {humanizeKey(key)}: {valueText(value)}
+      {parts.map((part) => (
+        <span className="studio__tag" key={part}>
+          {part}
         </span>
       ))}
-      {entries.length > 5 ? (
-        <span className="studio__tag">+{entries.length - 5} more</span>
-      ) : null}
     </span>
   )
 }
@@ -94,8 +148,8 @@ export default function RagExperimentsStage() {
 
   return (
     <StudioCard
-      title="Experiments"
-      subtitle="Saved chunking, embedding, and retrieval runs for this caller, durable in the existing SQLite database."
+      title="Compare experiments"
+      subtitle="Pick two saved runs to see what changed and which later results may be stale. Only your saved runs appear here."
       wide
       actions={
         <button
@@ -118,50 +172,71 @@ export default function RagExperimentsStage() {
         <>
           {!items.length ? (
             <EmptyState title="No saved experiments yet.">
-              Run chunking or retrieval above and use “Save experiment” to keep
-              the configuration and measured metrics.
+              Run chunking, embeddings, or retrieval above and use “Save this
+              experiment” to keep the configuration and measured results.
             </EmptyState>
           ) : (
             <>
               <p className="studio__muted">
-                Select two experiments to compare. {formatNumber(items.length)}{' '}
-                saved for this access context.
+                Select two runs to compare. Changing an earlier stage can make
+                later saved results stale.
               </p>
               <div className="studio__experiment-list">
                 {items.map((item) => {
                   const active = selected.includes(item.id)
+                  const status = statusLabel(item.status)
                   return (
-                    <div
-                      className={`studio__experiment${active ? ' studio__experiment--active' : ''}`}
+                    <article
+                      className={classNames(
+                        'learn-experiment',
+                        active && 'learn-experiment--active',
+                      )}
                       key={item.id}
                     >
-                      <button
-                        type="button"
-                        className="studio__experiment-main"
-                        aria-pressed={active}
-                        onClick={() => toggle(item.id)}
-                      >
-                        <span className="studio__experiment-name">{item.name}</span>
-                        <span className="studio__experiment-meta">
-                          {item.kind} · {item.document_title || item.document_id || 'no document'} ·{' '}
-                          {formatDateTime(item.created_at)}
-                        </span>
-                        <MetricsTags metrics={item.metrics} />
-                      </button>
-                      <div className="studio__experiment-side">
-                        <StudioPill tone={item.status === 'completed' ? 'ok' : 'warn'}>
-                          {item.status}
-                        </StudioPill>
+                      <div className="learn-experiment__row">
                         <button
                           type="button"
-                          className="studio__button studio__button--ghost studio__button--small"
-                          disabled={busy}
-                          onClick={() => void handleDelete(item.id)}
+                          className="studio__experiment-main"
+                          aria-pressed={active}
+                          onClick={() => toggle(item.id)}
                         >
-                          Delete
+                          <span className="studio__experiment-name">{item.name}</span>
+                          <span className="studio__experiment-meta">
+                            {kindLabel(item.kind)} ·{' '}
+                            {item.document_title || 'No document'} · select to
+                            compare
+                          </span>
+                          <MetricList metrics={item.metrics} />
                         </button>
+                        <div className="studio__experiment-side">
+                          <StudioPill tone={status.tone}>{status.label}</StudioPill>
+                          <button
+                            type="button"
+                            className="studio__button studio__button--ghost studio__button--small"
+                            disabled={busy}
+                            onClick={() => void handleDelete(item.id)}
+                          >
+                            Delete
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                      <details className="studio__details">
+                        <summary>Technical details for this run</summary>
+                        <KeyValueList
+                          data={{
+                            id: item.id,
+                            kind: item.kind,
+                            document_id: item.document_id,
+                            created_at: item.created_at,
+                            status: item.status,
+                            durable: item.durable,
+                            error: item.error,
+                            config: item.config,
+                            metrics: item.metrics,
+                          }}
+                        />
+                      </details>
+                    </article>
                   )
                 })}
               </div>
@@ -172,73 +247,115 @@ export default function RagExperimentsStage() {
                   disabled={busy || selected.length !== 2}
                   onClick={() => void handleCompare()}
                 >
-                  {busy ? 'Working…' : `Compare selected (${selected.length}/2)`}
+                  {busy
+                    ? 'Comparing…'
+                    : `Compare selected (${selected.length}/2)`}
                 </button>
               </div>
             </>
           )}
           {error ? <InlineError message={error} /> : null}
           {comparison ? (
-            <section className="studio__comparison">
-              <header className="studio__row-between">
-                <h3>Comparison</h3>
-                <StudioPill tone={comparison.requires_reprocessing ? 'warn' : 'ok'}>
-                  {comparison.requires_reprocessing
-                    ? 'Downstream artifacts stale'
-                    : 'Configurations match'}
-                </StudioPill>
-              </header>
-              <p className="studio__muted">{comparison.summary}</p>
-              {!comparison.same_document ? (
-                <p className="studio__muted">
-                  These experiments were run on different documents; metric
-                  differences also reflect the source document.
-                </p>
-              ) : null}
-              <div className="studio__stats studio__stats--compact">
-                {Object.entries(comparison.changed).map(([stage, changed]) => (
-                  <StudioStat
-                    key={stage}
-                    label={humanizeKey(stage)}
-                    value={
-                      <StudioPill tone={changed ? 'warn' : 'ok'}>
-                        {changed ? 'changed' : 'same'}
-                      </StudioPill>
-                    }
-                  />
-                ))}
-              </div>
-              {comparison.stale_downstream.length ? (
-                <div className="studio__tags">
-                  <span className="studio__muted">Stale downstream stages:</span>
-                  {comparison.stale_downstream.map((stage) => (
-                    <span className="studio__tag studio__tag--warn" key={stage}>
-                      {stage}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-              <div className="studio__grid studio__grid--two">
-                <div className="studio__list-item">
-                  <strong>{comparison.left.name}</strong>
-                  <KeyValueList data={comparison.left.metrics} emptyLabel="No metrics recorded." />
-                </div>
-                <div className="studio__list-item">
-                  <strong>{comparison.right.name}</strong>
-                  <KeyValueList data={comparison.right.metrics} emptyLabel="No metrics recorded." />
-                </div>
-              </div>
-              <details className="studio__details">
-                <summary>Configuration details</summary>
-                <div className="studio__grid studio__grid--two">
-                  <KeyValueList data={comparison.left.config} />
-                  <KeyValueList data={comparison.right.config} />
-                </div>
-              </details>
-            </section>
+            <ComparisonPanel comparison={comparison} />
           ) : null}
         </>
       ) : null}
     </StudioCard>
+  )
+}
+
+function ComparisonPanel({
+  comparison,
+}: {
+  comparison: StudioExperimentCompare
+}) {
+  const changedStages = Object.entries(comparison.changed)
+    .filter(([, changed]) => changed)
+    .map(([stage]) => stageLabel(stage))
+  const staleStages = comparison.stale_downstream.map(stageLabel)
+  return (
+    <section className="learn-comparison">
+      <header className="studio__row-between">
+        <div>
+          <p className="learn-kicker">Comparison</p>
+          <h3>What changed between these runs</h3>
+        </div>
+        <StudioPill tone={comparison.requires_reprocessing ? 'warn' : 'ok'}>
+          {comparison.requires_reprocessing
+            ? 'Later results may be stale'
+            : 'Configurations match'}
+        </StudioPill>
+      </header>
+      {changedStages.length ? (
+        <p className="studio__muted">
+          Changed configuration: {changedStages.join(', ')}.
+          {staleStages.length
+            ? ` Because an earlier stage changed, these later results may not describe the same setup: ${staleStages.join(', ')}.`
+            : ''}
+        </p>
+      ) : (
+        <p className="studio__muted">
+          Both runs used the same configuration; only the recorded results
+          differ.
+        </p>
+      )}
+      {!comparison.same_document ? (
+        <p className="learn-note learn-note--warn">
+          These runs used different documents, so differences in the recorded
+          results may also come from the source document.
+        </p>
+      ) : null}
+      <div className="learn-chip-row">
+        {Object.entries(comparison.changed).map(([stage, changed]) => (
+          <span
+            className={classNames(
+              'learn-chip',
+              changed && 'learn-chip--warn',
+            )}
+            key={stage}
+          >
+            {stageLabel(stage)}: {changed ? 'changed' : 'same'}
+          </span>
+        ))}
+      </div>
+      {staleStages.length ? (
+        <div className="learn-chip-row">
+          <span className="studio__muted">May be stale:</span>
+          {staleStages.map((stage) => (
+            <span className="learn-chip learn-chip--warn" key={stage}>
+              {stage}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      <div className="learn-grid learn-grid--two">
+        {[comparison.left, comparison.right].map((item, index) => (
+          <article className="learn-compare-card" key={item.id}>
+            <p className="learn-kicker">{index === 0 ? 'Run A' : 'Run B'}</p>
+            <strong>{item.name}</strong>
+            <span className="studio__muted">
+              {kindLabel(item.kind)} · {item.document_title || 'No document'}
+            </span>
+            <MetricList metrics={item.metrics} />
+            <details className="studio__details">
+              <summary>Technical details for {index === 0 ? 'Run A' : 'Run B'}</summary>
+              <KeyValueList
+                data={{
+                  id: item.id,
+                  kind: item.kind,
+                  document_id: item.document_id,
+                  created_at: item.created_at,
+                  status: item.status,
+                  durable: item.durable,
+                  error: item.error,
+                  config: item.config,
+                  metrics: item.metrics,
+                }}
+              />
+            </details>
+          </article>
+        ))}
+      </div>
+    </section>
   )
 }

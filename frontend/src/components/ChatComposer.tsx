@@ -9,7 +9,6 @@ interface ChatComposerProps {
   disabled: boolean
   streaming: boolean
   currentStatus: string
-  model: string
   onSend: (message: string) => void
   onStop: () => void
 }
@@ -18,7 +17,6 @@ export default function ChatComposer({
   disabled,
   streaming,
   currentStatus,
-  model,
   onSend,
   onStop,
 }: ChatComposerProps) {
@@ -95,11 +93,6 @@ export default function ChatComposer({
                   <span className="composer__hint-sep">·</span>
                   <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line
                 </span>
-                {model ? (
-                  <span className="composer__model" title="Active model">
-                    {model}
-                  </span>
-                ) : null}
               </>
             )}
           </div>

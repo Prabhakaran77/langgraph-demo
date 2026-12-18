@@ -21,14 +21,14 @@ export default function SaveExperimentForm({
   const [name, setName] = useState(defaultName)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [savedId, setSavedId] = useState('')
+  const [saved, setSaved] = useState(false)
 
   async function handleSave(): Promise<void> {
     setBusy(true)
     setError('')
-    setSavedId('')
+    setSaved(false)
     try {
-      const saved = await saveStudioExperiment({
+      await saveStudioExperiment({
         name: name.trim() || defaultName,
         kind,
         document_id: documentId,
@@ -36,7 +36,7 @@ export default function SaveExperimentForm({
         config,
         metrics,
       })
-      setSavedId(saved.id)
+      setSaved(true)
     } catch (caught) {
       setError(
         caught instanceof Error ? caught.message : 'Unable to save experiment.',
@@ -66,10 +66,9 @@ export default function SaveExperimentForm({
           {busy ? 'Saving…' : 'Save experiment'}
         </button>
       </div>
-      {savedId ? (
+      {saved ? (
         <p className="studio__muted">
-          Saved as <code>{savedId}</code>. Open the Experiments stage to compare
-          it with another run.
+          Saved. Open the Compare step to compare this run with another one.
         </p>
       ) : null}
       {error ? <InlineError message={error} /> : null}

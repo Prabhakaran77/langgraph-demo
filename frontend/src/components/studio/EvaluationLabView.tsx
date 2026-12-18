@@ -13,8 +13,7 @@ import type {
 } from '../../api/studio'
 import {
   asRecord,
-  formatDateTime,
-  formatMs,
+  humanizeKey,
   valueText,
 } from '../../lib/studio'
 import {
@@ -22,16 +21,14 @@ import {
   InlineError,
   KeyValueList,
   MetricGrid,
-  StudioCard,
   StudioPill,
-  StudioStat,
   StudioViewHeader,
   TagList,
   UnavailableNotice,
 } from './StudioUi'
 import { useStudioResource } from './useStudioResource'
 
-function DatasetCard({
+function DatasetPanel({
   title,
   dataset,
   note,
@@ -41,7 +38,24 @@ function DatasetCard({
   note: string
 }) {
   return (
-    <StudioCard title={title} subtitle={dataset.path} wide>
+    <section className="learn-panel">
+      <div className="learn-doc-head">
+        <div>
+          <p className="learn-kicker">Evaluation dataset</p>
+          <h3>{title}</h3>
+          <p className="studio__muted">{note}</p>
+        </div>
+        <div className="learn-upload-card__actions">
+          {dataset.available ? (
+            <StudioPill tone="ok">
+              {dataset.case_count} {dataset.case_count === 1 ? 'case' : 'cases'}
+            </StudioPill>
+          ) : (
+            <StudioPill tone="warn">Unavailable</StudioPill>
+          )}
+        </div>
+      </div>
+
       {!dataset.available ? (
         <UnavailableNotice
           title="Dataset unavailable"
@@ -49,65 +63,29 @@ function DatasetCard({
         />
       ) : (
         <>
-          <div className="studio__stats">
-            <StudioStat label="Cases" value={dataset.case_count} />
-            <StudioStat label="Version" value={dataset.version || '—'} />
-            <StudioStat label="Dataset id" value={dataset.dataset_id || '—'} />
-            <StudioStat
-              label="Status"
-              value={
-                <StudioPill tone={dataset.status === 'final' ? 'ok' : 'info'}>
-                  {dataset.status || '—'}
-                </StudioPill>
-              }
-            />
-            <StudioStat
-              label="Labels reviewed"
-              value={
-                <StudioPill tone={dataset.labels_reviewed ? 'ok' : 'warn'}>
-                  {dataset.labels_reviewed ? 'Yes' : 'No'}
-                </StudioPill>
-              }
-            />
-            {dataset.created ? (
-              <StudioStat label="Created" value={formatDateTime(dataset.created)} />
-            ) : null}
-          </div>
           {dataset.notes ? <p className="studio__muted">{dataset.notes}</p> : null}
-          {dataset.coverage && Object.keys(dataset.coverage).length ? (
-            <>
-              <h4 className="studio__subhead">Coverage</h4>
-              <KeyValueList data={asRecord(dataset.coverage)} />
-            </>
-          ) : null}
-          {dataset.manifest ? (
-            <p className="studio__muted">Manifest: {dataset.manifest}</p>
-          ) : null}
           {dataset.cases.length ? (
-            <details className="studio__details" open>
-              <summary>Cases ({dataset.case_count})</summary>
+            <details className="studio__details">
+              <summary>Look at the {dataset.case_count} evaluation cases</summary>
               <div className="studio__list">
                 {dataset.cases.map((item, index) => (
                   <div className="studio__list-item" key={item.id ?? index}>
                     <div className="studio__row-between">
-                      <strong>
-                        {item.id ? `${item.id} · ` : ''}
-                        {item.question || '(no question)'}
-                      </strong>
+                      <strong>{item.question || '(no question)'}</strong>
                       {item.expected_terms?.length ? (
                         <span className="studio__muted">
-                          {item.expected_terms.length} expected term(s)
+                          expects {item.expected_terms.length} term(s)
                         </span>
                       ) : null}
                     </div>
                     {item.answer_preview ? (
                       <span className="studio__muted">
-                        answer preview: {item.answer_preview}
+                        expected answer: {item.answer_preview}
                       </span>
                     ) : null}
                     {item.context_preview ? (
                       <span className="studio__muted">
-                        context preview: {item.context_preview}
+                        context: {item.context_preview}
                       </span>
                     ) : null}
                     {item.expected?.length ? (
@@ -126,7 +104,7 @@ function DatasetCard({
                     {item.tags?.length ? <TagList values={item.tags} /> : null}
                     {item.forbidden_document_ids?.length ? (
                       <span className="studio__muted">
-                        forbidden docs: {item.forbidden_document_ids.join(', ')}
+                        must not cite: {item.forbidden_document_ids.join(', ')}
                       </span>
                     ) : null}
                   </div>
@@ -134,16 +112,33 @@ function DatasetCard({
               </div>
             </details>
           ) : (
-            <EmptyState title="No cases in dataset." />
+            <EmptyState title="No cases in this dataset." />
           )}
-          <p className="studio__muted">{note}</p>
+          <details className="studio__details">
+            <summary>Technical details for this dataset</summary>
+            <KeyValueList
+              data={{
+                path: dataset.path,
+                version: dataset.version || '',
+                dataset_id: dataset.dataset_id || '',
+                status: dataset.status || '',
+                labels_reviewed: dataset.labels_reviewed ?? false,
+                created: dataset.created || '',
+                manifest: dataset.manifest || '',
+                notes: dataset.notes || '',
+                coverage: asRecord(dataset.coverage),
+                case_count: dataset.case_count,
+                note,
+              }}
+            />
+          </details>
         </>
       )}
-    </StudioCard>
+    </section>
   )
 }
 
-function ReportView({ report }: { report: StudioEvaluationReport }) {
+export function ReportView({ report }: { report: StudioEvaluationReport }) {
   if (!report.available) {
     return (
       <UnavailableNotice
@@ -157,148 +152,189 @@ function ReportView({ report }: { report: StudioEvaluationReport }) {
   const gate = report.release_gate
   const contamination = report.contamination
   return (
-    <>
-      <div className="studio__stats">
-        <StudioStat label="k" value={report.k ?? retrieval?.k ?? '—'} />
-        <StudioStat label="Gold version" value={report.gold_version || '—'} />
-        <StudioStat
-          label="Evidence"
-          value={
-            <StudioPill tone={report.live ? 'ok' : 'info'}>
-              {report.evidence || 'offline-local'}
-            </StudioPill>
+    <div className="learn-stack">
+      <div className="learn-status-grid">
+        <article
+          className={
+            gate
+              ? gate.passed
+                ? 'learn-status-card learn-status-card--ok'
+                : 'learn-status-card learn-status-card--warn'
+              : 'learn-status-card learn-status-card--muted'
           }
-        />
-        <StudioStat
-          label="Release gate"
-          value={
+        >
+          <header className="learn-status-card__head">
+            <strong>Release gate</strong>
             <StudioPill tone={gate ? (gate.passed ? 'ok' : 'danger') : 'muted'}>
-              {gate ? (gate.passed ? 'Passed' : 'Failed') : '—'}
+              {gate ? (gate.passed ? 'Passed' : 'Failed') : 'Not reported'}
             </StudioPill>
+          </header>
+          <p>
+            {gate
+              ? gate.passed
+                ? 'All required quality checks passed for this evaluation.'
+                : 'One or more quality checks did not pass yet.'
+              : 'No release gate result was returned.'}
+          </p>
+        </article>
+
+        <article
+          className={
+            contamination
+              ? contamination.contaminated
+                ? 'learn-status-card learn-status-card--warn'
+                : 'learn-status-card learn-status-card--ok'
+              : 'learn-status-card learn-status-card--muted'
           }
-        />
-        {report.measured ? (
-          <StudioStat
-            label="Measured duration"
-            value={formatMs(report.measured.duration_ms)}
-            hint={`${report.measured.source} · ${formatDateTime(report.measured.timestamp)}`}
-          />
-        ) : null}
+        >
+          <header className="learn-status-card__head">
+            <strong>Dataset overlap</strong>
+            <StudioPill
+              tone={
+                contamination
+                  ? contamination.contaminated
+                    ? 'danger'
+                    : 'ok'
+                  : 'muted'
+              }
+            >
+              {contamination
+                ? contamination.contaminated
+                  ? 'Overlap found'
+                  : 'No overlap'
+                : 'Not reported'}
+            </StudioPill>
+          </header>
+          <p>
+            {contamination
+              ? contamination.contaminated
+                ? 'Some evaluation questions also appear in the local corpus, which can inflate scores.'
+                : 'Evaluation questions are separate from the local corpus, so scores are not inflated by memorized text.'
+              : 'No dataset contamination report was returned.'}
+          </p>
+        </article>
       </div>
 
-      <div className="studio__grid studio__grid--two">
-        <StudioCard title="Retrieval metrics" subtitle={`${retrieval?.cases ?? 0} case(s) · k=${retrieval?.k ?? report.k ?? '—'}`}>
+      <div className="learn-grid learn-grid--two">
+        <section className="learn-panel">
+          <p className="learn-kicker">Retrieval quality</p>
+          <h3>Did we find the right passages?</h3>
           {retrieval ? (
             <>
+              <p className="studio__muted">
+                Measured across {retrieval.cases} case(s) looking at the top{' '}
+                {retrieval.k} result(s) per question.
+              </p>
               <MetricGrid metrics={retrieval.metrics} />
-              {retrieval.per_case?.length ? (
-                <details className="studio__details">
-                  <summary>Per-case retrieval results</summary>
-                  <div className="studio__list">
-                    {retrieval.per_case.map((item, index) => (
-                      <div className="studio__list-item" key={String(item.id ?? index)}>
-                        <strong>{valueText(item.id ?? item.question, `case ${index + 1}`)}</strong>
-                        <KeyValueList data={asRecord(item)} />
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              ) : null}
             </>
           ) : (
-            <p className="studio__muted">No retrieval metrics returned.</p>
+            <p className="studio__muted">No retrieval metrics were returned.</p>
           )}
-        </StudioCard>
+        </section>
 
-        <StudioCard title="Answer metrics" subtitle={`${answers?.cases ?? 0} case(s)`}>
+        <section className="learn-panel">
+          <p className="learn-kicker">Answer quality</p>
+          <h3>Did the answer match what was expected?</h3>
           {answers ? (
             <>
+              <p className="studio__muted">
+                Measured across {answers.cases} answer case(s).
+              </p>
               <MetricGrid metrics={answers.metrics} />
-              {answers.hallucination_risk ? (
-                <>
-                  <h4 className="studio__subhead">Hallucination risk</h4>
-                  <MetricGrid metrics={answers.hallucination_risk} />
-                </>
-              ) : null}
-              {answers.per_case?.length ? (
-                <details className="studio__details">
-                  <summary>Per-case answer results</summary>
-                  <div className="studio__list">
-                    {answers.per_case.map((item, index) => (
-                      <div className="studio__list-item" key={String(item.id ?? index)}>
-                        <strong>{valueText(item.id ?? item.question, `case ${index + 1}`)}</strong>
-                        <KeyValueList data={asRecord(item)} />
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              ) : null}
             </>
           ) : (
-            <p className="studio__muted">No answer metrics returned.</p>
+            <p className="studio__muted">No answer metrics were returned.</p>
           )}
-        </StudioCard>
+        </section>
       </div>
 
-      <div className="studio__grid studio__grid--two">
-        <StudioCard title="Release gate" subtitle="Boolean checks computed by the platform evaluator.">
-          {gate ? (
-            <div className="studio__list">
-              {Object.entries(gate.checks).map(([name, passed]) => (
-                <div className="studio__list-item studio__row-between" key={name}>
-                  <span>{name}</span>
-                  <StudioPill tone={passed ? 'ok' : 'danger'}>
-                    {passed ? 'Passed' : 'Failed'}
-                  </StudioPill>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="studio__muted">No release gate checks returned.</p>
-          )}
-        </StudioCard>
+      <details className="studio__details">
+        <summary>Technical details: report settings and measured run</summary>
+        <KeyValueList
+          data={{
+            k: report.k ?? retrieval?.k ?? null,
+            gold_version: report.gold_version || '',
+            evidence: report.evidence || 'offline-local',
+            live: report.live ?? false,
+            measured_duration_ms: report.measured?.duration_ms ?? null,
+            measured_timestamp: report.measured?.timestamp || '',
+            measured_source: report.measured?.source || '',
+            measured_k: report.measured?.k ?? null,
+            note: report.note || '',
+          }}
+        />
+      </details>
 
-        <StudioCard
-          title="Dataset contamination"
-          subtitle="Overlap between evaluation cases and local corpus."
-        >
-          {contamination ? (
-            <>
-              <div className="studio__stats">
-                <StudioStat label="Dataset items" value={contamination.dataset_items ?? '—'} />
-                <StudioStat label="Corpus items" value={contamination.corpus_items ?? '—'} />
-                <StudioStat
-                  label="Contaminated"
-                  value={
-                    <StudioPill tone={contamination.contaminated ? 'danger' : 'ok'}>
-                      {contamination.contaminated ? 'Yes' : 'No'}
-                    </StudioPill>
-                  }
-                />
-                <StudioStat
-                  label="Overlap ratio"
-                  value={`${(contamination.overlap_ratio * 100).toFixed(1)}%`}
-                />
+      {answers?.hallucination_risk ? (
+        <details className="studio__details">
+          <summary>Technical details: hallucination risk breakdown</summary>
+          <MetricGrid metrics={answers.hallucination_risk} />
+        </details>
+      ) : null}
+
+      {gate ? (
+        <details className="studio__details">
+          <summary>Technical details: release gate checks</summary>
+          <div className="studio__list">
+            {Object.entries(gate.checks).map(([name, passed]) => (
+              <div className="studio__list-item studio__row-between" key={name}>
+                <span>{humanizeKey(name)}</span>
+                <StudioPill tone={passed ? 'ok' : 'danger'}>
+                  {passed ? 'Passed' : 'Failed'}
+                </StudioPill>
               </div>
-              {contamination.overlap.length ? (
-                <div className="studio__checks">
-                  {contamination.overlap.map((item) => (
-                    <span className="studio__tag" key={item}>
-                      {item}
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <p className="studio__muted">No overlapping items reported.</p>
-              )}
-            </>
-          ) : (
-            <p className="studio__muted">No contamination report returned.</p>
-          )}
-        </StudioCard>
-      </div>
-      {report.note ? <p className="studio__muted">{report.note}</p> : null}
-    </>
+            ))}
+          </div>
+        </details>
+      ) : null}
+
+      {contamination ? (
+        <details className="studio__details">
+          <summary>Technical details: dataset overlap report</summary>
+          <KeyValueList
+            data={{
+              dataset_items: contamination.dataset_items ?? null,
+              corpus_items: contamination.corpus_items ?? null,
+              contaminated: contamination.contaminated,
+              overlap_ratio: contamination.overlap_ratio,
+              overlap: contamination.overlap,
+            }}
+          />
+        </details>
+      ) : null}
+
+      {retrieval?.per_case?.length ? (
+        <details className="studio__details">
+          <summary>Per-case retrieval results</summary>
+          <div className="studio__list">
+            {retrieval.per_case.map((item, index) => (
+              <div className="studio__list-item" key={String(item.id ?? index)}>
+                <strong>
+                  {valueText(item.id ?? item.question, `case ${index + 1}`)}
+                </strong>
+                <KeyValueList data={asRecord(item)} />
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : null}
+
+      {answers?.per_case?.length ? (
+        <details className="studio__details">
+          <summary>Per-case answer results</summary>
+          <div className="studio__list">
+            {answers.per_case.map((item, index) => (
+              <div className="studio__list-item" key={String(item.id ?? index)}>
+                <strong>
+                  {valueText(item.id ?? item.question, `case ${index + 1}`)}
+                </strong>
+                <KeyValueList data={asRecord(item)} />
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : null}
+    </div>
   )
 }
 
@@ -356,13 +392,17 @@ export default function EvaluationLabView() {
   return (
     <div className="studio__view">
       <StudioViewHeader
-        eyebrow="Module 07"
+        eyebrow="Measure quality"
         title="Evaluation Lab"
-        description="Actual repository evaluation datasets, offline retrieval and answer metrics, contamination checks, and measured evaluation runs."
+        description="Check how well retrieval finds the right passages and how well answers match expectations. Load a saved report or run a fresh evaluation."
         onRefresh={() => {
           datasets.reload()
           setRunReport(null)
-          if (report) void getStudioEvaluationReport(parsedK()).then(setReport).catch(() => undefined)
+          if (report) {
+            void getStudioEvaluationReport(parsedK())
+              .then(setReport)
+              .catch(() => undefined)
+          }
         }}
         busy={datasets.busy || reportBusy || runBusy}
       />
@@ -377,67 +417,114 @@ export default function EvaluationLabView() {
         </div>
       ) : null}
 
-      <StudioCard
-        title="Evaluation execution"
-        subtitle="Load the platform report at k or execute a measured evaluation run."
-        wide
-      >
-        <form className="studio__form studio__form--row" onSubmit={(event) => void loadReport(event)}>
-          <label className="studio__field studio__field--narrow">
-            <span>Retrieval k (1–20)</span>
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={k}
-              onChange={(event) => setK(event.target.value)}
-            />
-          </label>
-          <div className="studio__form-actions">
-            <button type="submit" className="studio__button" disabled={reportBusy || runBusy}>
-              {reportBusy ? 'Loading report…' : 'Load report'}
-            </button>
-            <button
-              type="button"
-              className="studio__button studio__button--ghost"
-              onClick={() => void executeRun()}
-              disabled={runBusy || reportBusy}
-            >
-              {runBusy ? 'Running evaluation…' : 'Run evaluation'}
-            </button>
-          </div>
-        </form>
-        {reportError ? <InlineError message={reportError} /> : null}
-        {runError ? <InlineError message={runError} /> : null}
-        {!activeReport && !reportBusy && !runBusy ? (
-          <EmptyState title="No evaluation report loaded yet.">
-            Load the report at the requested k or run an offline-local evaluation.
-          </EmptyState>
-        ) : null}
-        {activeReport ? <ReportView report={activeReport} /> : null}
-      </StudioCard>
-
-      {datasetData ? (
-        <>
-          {!datasetData.available ? (
-            <UnavailableNotice
-              title="Evaluation datasets unavailable"
-              reason={datasetData.reason || 'No dataset files were found in the repository.'}
-            />
+      <div className="learn-lab">
+        <section className="learn-panel">
+          <header className="learn-panel__head">
+            <span className="learn-step-badge">1</span>
+            <div>
+              <h3>Run or load an evaluation</h3>
+              <p>
+                Pick how many results to check for each question. Loading the
+                report shows the latest saved result; running evaluates the
+                current system again.
+              </p>
+            </div>
+          </header>
+          <form
+            className="studio__form studio__form--row"
+            onSubmit={(event) => void loadReport(event)}
+          >
+            <label className="studio__field studio__field--narrow">
+              <span>Results to check per question (1–20)</span>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={k}
+                onChange={(event) => setK(event.target.value)}
+              />
+            </label>
+            <div className="learn-form-actions">
+              <button
+                type="submit"
+                className="studio__button"
+                disabled={reportBusy || runBusy}
+              >
+                {reportBusy ? 'Loading report…' : 'Load report'}
+              </button>
+              <button
+                type="button"
+                className="studio__button studio__button--ghost"
+                onClick={() => void executeRun()}
+                disabled={runBusy || reportBusy}
+              >
+                {runBusy ? 'Running evaluation…' : 'Run evaluation'}
+              </button>
+            </div>
+          </form>
+          {reportError ? <InlineError message={reportError} /> : null}
+          {runError ? <InlineError message={runError} /> : null}
+          {!activeReport && !reportBusy && !runBusy ? (
+            <EmptyState title="No evaluation report loaded yet.">
+              Load the saved report or run a fresh evaluation to see scores.
+            </EmptyState>
           ) : null}
-          <DatasetCard
-            title="Gold retrieval dataset"
-            dataset={datasetData.gold_set}
-            note="Expected document/section labels from the local repository."
-          />
-          <DatasetCard
-            title="Answer cases dataset"
-            dataset={datasetData.answer_cases}
-            note="Answer and context previews are clipped by the backend."
-          />
-          <p className="studio__muted">{datasetData.note}</p>
-        </>
-      ) : null}
+        </section>
+
+        {activeReport ? (
+          <section className="learn-panel">
+            <header className="learn-panel__head">
+              <span className="learn-step-badge">2</span>
+              <div>
+                <h3>Evaluation results</h3>
+                <p>
+                  Scores come from the real evaluation run. Open the technical
+                  details to inspect per-case results and measured timings.
+                </p>
+              </div>
+            </header>
+            <ReportView report={activeReport} />
+          </section>
+        ) : null}
+
+        {datasetData ? (
+          <section className="learn-panel">
+            <header className="learn-panel__head">
+              <span className="learn-step-badge">3</span>
+              <div>
+                <h3>Datasets behind the evaluation</h3>
+                <p>
+                  These repository datasets define the expected documents and
+                  answers. Open them to see the exact test cases.
+                </p>
+              </div>
+            </header>
+            {!datasetData.available ? (
+              <UnavailableNotice
+                title="Evaluation datasets unavailable"
+                reason={
+                  datasetData.reason ||
+                  'No dataset files were found in the repository.'
+                }
+              />
+            ) : null}
+            <DatasetPanel
+              title="Gold retrieval dataset"
+              dataset={datasetData.gold_set}
+              note="Expected document and section labels from the local repository."
+            />
+            <DatasetPanel
+              title="Answer cases dataset"
+              dataset={datasetData.answer_cases}
+              note="Answer and context previews are clipped by the backend."
+            />
+            <details className="studio__details">
+              <summary>Technical details: dataset source note</summary>
+              <p className="studio__muted">{datasetData.note}</p>
+            </details>
+          </section>
+        ) : null}
+      </div>
     </div>
   )
 }

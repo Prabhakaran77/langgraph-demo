@@ -3,9 +3,22 @@ import type { KeyboardEvent } from 'react'
 
 import { getStudioWorkflow } from '../../api/studio'
 import { classNames, truncate } from '../../lib/format'
-import { layoutWorkflowGraph } from '../../lib/studio'
-import { KeyValueList, StudioCard, StudioPill, StudioStat, StudioViewHeader, TagList, UnavailableNotice } from './StudioUi'
+import { humanizeKey, layoutWorkflowGraph } from '../../lib/studio'
+import {
+  EmptyState,
+  InlineError,
+  KeyValueList,
+  StudioPill,
+  StudioViewHeader,
+  UnavailableNotice,
+} from './StudioUi'
 import { useStudioResource } from './useStudioResource'
+
+function nodeLabel(node: { id: string; name: string; is_entry: boolean; is_exit: boolean }): string {
+  if (node.is_entry) return 'Start'
+  if (node.is_exit) return 'End'
+  return humanizeKey(node.name || node.id)
+}
 
 export default function WorkflowExplorerView() {
   const workflow = useStudioResource(() => getStudioWorkflow())
@@ -13,16 +26,13 @@ export default function WorkflowExplorerView() {
   const data = workflow.data
 
   const layout = useMemo(
-    () =>
-      layoutWorkflowGraph(
-        data?.nodes ?? [],
-        data?.edges ?? [],
-      ),
+    () => layoutWorkflowGraph(data?.nodes ?? [], data?.edges ?? []),
     [data],
   )
 
   const nodes = data?.nodes ?? []
   const edges = data?.edges ?? []
+  const nodeNames = new Map(nodes.map((node) => [node.id, nodeLabel(node)]))
   const selectedNode =
     nodes.find((node) => node.id === selectedNodeId) ?? null
   const selectedIncoming = selectedNode
@@ -48,55 +58,43 @@ export default function WorkflowExplorerView() {
   return (
     <div className="studio__view">
       <StudioViewHeader
-        eyebrow="Module 02"
-        title="Agent Workflow Explorer"
-        description="Rendered from the compiled LangGraph runnable attached to this runtime. No topology is hardcoded in the UI."
+        eyebrow="Follow the flow"
+        title="Agent Workflow"
+        description="See how a question moves through the agent. Click any step to inspect what comes before and after it."
         onRefresh={workflow.reload}
         busy={workflow.busy}
       />
 
       {workflow.error ? (
-        <div className="studio__error" role="alert">{workflow.error}</div>
+        <InlineError message={workflow.error} onRetry={workflow.reload} />
       ) : null}
       {workflow.busy && !data ? (
-        <div className="studio__loading"><span className="spinner" aria-hidden="true" />Loading compiled graph…</div>
+        <div className="studio__loading">
+          <span className="spinner" aria-hidden="true" />
+          Loading the workflow…
+        </div>
       ) : null}
 
       {data && !data.available ? (
-        <>
-          <UnavailableNotice
-            title="Compiled graph inspection unavailable"
-            reason={data.reason || 'The runtime agent does not expose graph inspection.'}
-          />
-          <StudioCard title="Runtime metadata">
-            <KeyValueList data={data.runtime as unknown as Record<string, unknown>} />
-          </StudioCard>
-        </>
+        <UnavailableNotice
+          title="Workflow map unavailable"
+          reason="The compiled agent graph is not available on this runtime."
+        />
       ) : null}
 
       {data && data.available ? (
-        <>
-          <div className="studio__stats">
-            <StudioStat label="Nodes" value={data.node_count ?? nodes.length} />
-            <StudioStat label="Edges" value={data.edge_count ?? edges.length} />
-            <StudioStat label="Conditional sources" value={routes.length} />
-            <StudioStat label="State fields" value={schema?.field_count ?? schema?.fields.length ?? 0} />
-            <StudioStat
-              label="Checkpointed"
-              value={
-                <StudioPill tone={data.runtime.checkpointed ? 'ok' : 'warn'}>
-                  {data.runtime.checkpointed ? 'Yes' : 'No'}
-                </StudioPill>
-              }
-            />
-            <StudioStat label="Model" value={data.runtime.model || '—'} />
-          </div>
-
-          <StudioCard
-            title="Compiled graph"
-            subtitle={`${layout.layers} layer(s) · click a node to inspect edges`}
-            wide
-          >
+        <div className="learn-lab">
+          <section className="learn-panel">
+            <header className="learn-panel__head">
+              <span className="learn-step-badge">1</span>
+              <div>
+                <h3>How a question flows</h3>
+                <p>
+                  Each box is a real step in the agent. Arrows show which step
+                  runs next; dashed arrows are conditional branches.
+                </p>
+              </div>
+            </header>
             {nodes.length ? (
               <div className="studio__graph-scroll">
                 <svg
@@ -105,7 +103,7 @@ export default function WorkflowExplorerView() {
                   height={layout.height}
                   viewBox={`0 0 ${layout.width} ${layout.height}`}
                   role="img"
-                  aria-label="Compiled LangGraph node and edge diagram"
+                  aria-label="Agent workflow diagram"
                 >
                   <defs>
                     <marker
@@ -136,144 +134,251 @@ export default function WorkflowExplorerView() {
                       ) : null}
                     </g>
                   ))}
-                  {layout.nodes.map((node) => (
-                    <g
-                      key={node.id}
-                      className={classNames(
-                        'studio__graph-node',
-                        selectedNodeId === node.id && 'studio__graph-node--selected',
-                        node.is_entry && 'studio__graph-node--entry',
-                        node.is_exit && 'studio__graph-node--exit',
-                      )}
-                      transform={`translate(${node.x} ${node.y})`}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Inspect node ${node.name}`}
-                      onClick={() => selectNode(node.id)}
-                      onKeyDown={(event) => handleNodeKey(event, node.id)}
-                    >
-                      <rect width={node.width} height={node.height} rx="12" />
-                      <text className="studio__graph-node-name" x={node.width / 2} y={24} textAnchor="middle">
-                        {truncate(node.name, 20)}
-                      </text>
-                      <text className="studio__graph-node-type" x={node.width / 2} y={41} textAnchor="middle">
-                        {truncate(node.type, 23)}
-                      </text>
-                    </g>
-                  ))}
+                  {layout.nodes.map((node) => {
+                    const source = nodes.find((item) => item.id === node.id)
+                    const label = source ? nodeLabel(source) : humanizeKey(node.name)
+                    return (
+                      <g
+                        key={node.id}
+                        className={classNames(
+                          'studio__graph-node',
+                          selectedNodeId === node.id && 'studio__graph-node--selected',
+                          node.is_entry && 'studio__graph-node--entry',
+                          node.is_exit && 'studio__graph-node--exit',
+                        )}
+                        transform={`translate(${node.x} ${node.y})`}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Inspect step ${label}`}
+                        onClick={() => selectNode(node.id)}
+                        onKeyDown={(event) => handleNodeKey(event, node.id)}
+                      >
+                        <rect width={node.width} height={node.height} rx="12" />
+                        <text
+                          className="studio__graph-node-name"
+                          x={node.width / 2}
+                          y={24}
+                          textAnchor="middle"
+                        >
+                          {truncate(label, 20)}
+                        </text>
+                        <text
+                          className="studio__graph-node-type"
+                          x={node.width / 2}
+                          y={41}
+                          textAnchor="middle"
+                        >
+                          {node.is_entry
+                            ? 'Entry point'
+                            : node.is_exit
+                              ? 'Exit point'
+                              : 'Agent step'}
+                        </text>
+                      </g>
+                    )
+                  })}
                 </svg>
               </div>
             ) : (
-              <div className="studio__empty">
-                <strong>No nodes returned by the compiled graph.</strong>
-              </div>
+              <EmptyState title="No workflow steps were returned." />
             )}
-            <p className="studio__muted">{data.note || data.process_local ? 'Rendered from this process.' : ''}</p>
-          </StudioCard>
+          </section>
 
-          <div className="studio__grid studio__grid--two">
-            <StudioCard title="Selected node" subtitle="Id, type and connected edges">
+          <div className="learn-grid learn-grid--two">
+            <section className="learn-panel">
+              <header className="learn-panel__head">
+                <span className="learn-step-badge">2</span>
+                <div>
+                  <h3>Selected step</h3>
+                  <p>Click a box in the map to see how it connects.</p>
+                </div>
+              </header>
               {selectedNode ? (
-                <dl className="studio__kv">
-                  <div className="studio__kv-row"><dt>Name</dt><dd>{selectedNode.name}</dd></div>
-                  <div className="studio__kv-row"><dt>Id</dt><dd><code>{selectedNode.id}</code></dd></div>
-                  <div className="studio__kv-row"><dt>Type</dt><dd>{selectedNode.type}</dd></div>
-                  <div className="studio__kv-row">
-                    <dt>Flags</dt>
-                    <dd>
-                      {selectedNode.is_entry ? <StudioPill tone="info">entry</StudioPill> : null}
-                      {selectedNode.is_exit ? <StudioPill tone="info">exit</StudioPill> : null}
-                      {!selectedNode.is_entry && !selectedNode.is_exit ? <span className="studio__muted">node</span> : null}
-                    </dd>
+                <>
+                  <div className="learn-result-head">
+                    <div>
+                      <p className="learn-kicker">Selected step</p>
+                      <h4>{nodeLabel(selectedNode)}</h4>
+                    </div>
+                    <StudioPill
+                      tone={
+                        selectedNode.is_entry || selectedNode.is_exit
+                          ? 'info'
+                          : 'muted'
+                      }
+                    >
+                      {selectedNode.is_entry
+                        ? 'Start'
+                        : selectedNode.is_exit
+                          ? 'End'
+                          : 'Step'}
+                    </StudioPill>
                   </div>
-                  <div className="studio__kv-row">
-                    <dt>Incoming</dt>
-                    <dd>
-                      {selectedIncoming.length
-                        ? selectedIncoming.map((edge) => (
-                            <span key={`${edge.source}-${edge.target}`} className="studio__tag">
-                              {edge.source}{edge.label ? ` (${edge.label})` : ''}
-                            </span>
-                          ))
-                        : 'None'}
-                    </dd>
-                  </div>
-                  <div className="studio__kv-row">
-                    <dt>Outgoing</dt>
-                    <dd>
-                      {selectedOutgoing.length
-                        ? selectedOutgoing.map((edge) => (
-                            <span key={`${edge.source}-${edge.target}`} className="studio__tag">
-                              {edge.target}{edge.label ? ` (${edge.label})` : ''}
-                            </span>
-                          ))
-                        : 'None'}
-                    </dd>
-                  </div>
-                </dl>
+                  <dl className="learn-facts">
+                    <div>
+                      <dt>Comes after</dt>
+                      <dd>
+                        {selectedIncoming.length ? (
+                          <span className="studio__tags">
+                            {selectedIncoming.map((edge) => (
+                              <span
+                                className="learn-chip"
+                                key={`${edge.source}-${edge.target}`}
+                              >
+                                {nodeNames.get(edge.source) || humanizeKey(edge.source)}
+                                {edge.label ? ` · ${edge.label}` : ''}
+                              </span>
+                            ))}
+                          </span>
+                        ) : (
+                          'Nothing — this is where the run begins.'
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Goes to</dt>
+                      <dd>
+                        {selectedOutgoing.length ? (
+                          <span className="studio__tags">
+                            {selectedOutgoing.map((edge) => (
+                              <span
+                                className="learn-chip"
+                                key={`${edge.source}-${edge.target}`}
+                              >
+                                {nodeNames.get(edge.target) || humanizeKey(edge.target)}
+                                {edge.label ? ` · ${edge.label}` : ''}
+                              </span>
+                            ))}
+                          </span>
+                        ) : (
+                          'Nothing — this is where the run ends.'
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                  <details className="studio__details">
+                    <summary>Technical details for this step</summary>
+                    <KeyValueList
+                      data={{
+                        id: selectedNode.id,
+                        name: selectedNode.name,
+                        type: selectedNode.type,
+                        is_entry: selectedNode.is_entry,
+                        is_exit: selectedNode.is_exit,
+                        incoming: selectedIncoming.map((edge) => ({
+                          source: edge.source,
+                          target: edge.target,
+                          label: edge.label || '',
+                        })),
+                        outgoing: selectedOutgoing.map((edge) => ({
+                          source: edge.source,
+                          target: edge.target,
+                          label: edge.label || '',
+                        })),
+                      }}
+                    />
+                  </details>
+                </>
               ) : (
-                <p className="studio__muted">Select a node in the graph to inspect its edges.</p>
+                <EmptyState title="No step selected yet.">
+                  Click a box in the workflow map above to follow its
+                  connections.
+                </EmptyState>
               )}
-            </StudioCard>
+            </section>
 
-            <StudioCard title="Conditional routes" subtitle="From compiled branch targets">
+            <section className="learn-panel">
+              <header className="learn-panel__head">
+                <span className="learn-step-badge">3</span>
+                <div>
+                  <h3>Branching decisions</h3>
+                  <p>
+                    Some steps can send the conversation down different paths.
+                    These are the real branches in this workflow.
+                  </p>
+                </div>
+              </header>
               {routes.length ? (
                 <div className="studio__list">
                   {routes.map((entry) => (
                     <div className="studio__list-item" key={entry.source}>
-                      <strong>{entry.source}</strong>
-                      <div className="studio__tags">
+                      <strong>
+                        {nodeNames.get(entry.source) || humanizeKey(entry.source)}
+                      </strong>
+                      <div className="learn-chip-row">
                         {entry.routes.map((route) => (
-                          <StudioPill tone="info" key={`${entry.source}-${route.target}-${route.label}`}>
-                            {route.target}{route.label ? ` · ${route.label}` : ''}
-                          </StudioPill>
+                          <span
+                            className="learn-chip learn-chip--info"
+                            key={`${entry.source}-${route.target}-${route.label}`}
+                          >
+                            {route.label
+                              ? `${route.label} → `
+                              : 'Branch → '}
+                            {nodeNames.get(route.target) ||
+                              humanizeKey(route.target)}
+                          </span>
                         ))}
                       </div>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p className="studio__muted">No conditional routes reported.</p>
+                <p className="studio__muted">
+                  This workflow moves straight through its steps without
+                  conditional branches.
+                </p>
               )}
-            </StudioCard>
+              <details className="studio__details">
+                <summary>Technical details: routes and runtime</summary>
+                <p className="studio__muted">{data.note || ''}</p>
+                <KeyValueList
+                  data={{
+                    node_count: data.node_count ?? nodes.length,
+                    edge_count: data.edge_count ?? edges.length,
+                    conditional_routes: routes,
+                    runtime: data.runtime,
+                    process_local: data.process_local ?? false,
+                    note: data.note || '',
+                  }}
+                />
+              </details>
+            </section>
           </div>
 
-          <StudioCard
-            title="State schema and channels"
-            subtitle="Field and channel names only; no runtime values are returned."
-            wide
-          >
+          <section className="learn-panel">
+            <header className="learn-panel__head">
+              <span className="learn-step-badge">4</span>
+              <div>
+                <h3>What the agent remembers between steps</h3>
+                <p>
+                  The workflow shares a state schema while it runs. Only field
+                  and channel names are shown — never live values.
+                </p>
+              </div>
+            </header>
             {schema?.available ? (
-              <>
-                <div className="studio__stats">
-                  <StudioStat label="Fields" value={schema.field_count ?? schema.fields.length} />
-                  <StudioStat label="Channels" value={schema.channel_count ?? schema.channels.length} />
-                  <StudioStat label="Internal channels hidden" value={schema.internal_channel_count ?? 0} />
-                </div>
-                <div className="studio__grid studio__grid--two">
-                  <div>
-                    <h4 className="studio__subhead">State fields</h4>
-                    <div className="studio__table studio__table--fields">
-                      {schema.fields.map((field) => (
-                        <div className="studio__row studio__row--fields" key={field.name}>
-                          <code>{field.name}</code>
-                          <span>{field.type || 'unknown'}</span>
-                          <span className="studio__muted">{field.title || ''}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <h4 className="studio__subhead">Channels</h4>
-                    <TagList values={schema.channels} emptyLabel="No channels exposed." />
-                  </div>
-                </div>
-              </>
+              <details className="studio__details">
+                <summary>
+                  Technical details: state schema and channels
+                </summary>
+                <p className="studio__muted">{schema.note || ''}</p>
+                <KeyValueList
+                  data={{
+                    field_count: schema.field_count ?? schema.fields.length,
+                    channel_count:
+                      schema.channel_count ?? schema.channels.length,
+                    internal_channel_count:
+                      schema.internal_channel_count ?? 0,
+                    fields: schema.fields,
+                    channels: schema.channels,
+                  }}
+                />
+              </details>
             ) : (
-              <UnavailableNotice reason="State schema was not available from the compiled graph." />
+              <UnavailableNotice reason="State schema details are not available for this workflow." />
             )}
-          </StudioCard>
-        </>
+          </section>
+        </div>
       ) : null}
     </div>
   )
