@@ -64,7 +64,7 @@ def test_committed_index_has_complete_p01_authorization_metadata(vectorstore) ->
     assert len(documents) == vectorstore.index.ntotal
     assert documents
     assert {document.metadata.get("document_id") for document in documents} == {
-        spec.id for spec in manifest.documents
+        spec.id for spec in manifest.active_documents
     }
     for document in documents:
         metadata = document.metadata

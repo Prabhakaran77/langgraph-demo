@@ -46,6 +46,7 @@ def ingest_manifest(
     report_dir: str | Path | None = "reports/ingestion",
 ) -> Dict[str, Any]:
     manifest = load_manifest(manifest_path)
+    active_documents = manifest.active_documents
     run_id = _new_run_id()
     started = time.perf_counter()
     if not dry_run and (store is None or embedder is None):
@@ -64,7 +65,7 @@ def ingest_manifest(
     total_chunks = 0
     total_tokens = 0
 
-    for spec in manifest.documents:
+    for spec in active_documents:
         document_started = time.perf_counter()
         try:
             loaded = load_document(spec)
@@ -131,7 +132,7 @@ def ingest_manifest(
             )
 
     duration_ms = round((time.perf_counter() - started) * 1000, 2)
-    if errors and len(errors) == len(manifest.documents):
+    if errors and len(errors) == len(active_documents):
         status = "failed"
     elif errors:
         status = "partial"
@@ -147,7 +148,7 @@ def ingest_manifest(
         "strategy": strategy,
         "embedding_provider": getattr(embedder, "model", "none"),
         "embedding_dim": getattr(embedder, "dimensions", 0),
-        "document_count": len(manifest.documents),
+        "document_count": len(active_documents),
         "ingested_documents": sum(
             1
             for item in document_reports
@@ -164,7 +165,7 @@ def ingest_manifest(
         store.finish_ingestion_run(
             run_id,
             status=status,
-            document_count=len(manifest.documents),
+            document_count=len(active_documents),
             chunk_count=total_chunks,
             embedding_tokens=total_tokens,
             errors=errors,

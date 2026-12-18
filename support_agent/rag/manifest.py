@@ -37,10 +37,31 @@ class Manifest:
     base_dir: Path
     defaults: ManifestDefaults
     documents: Tuple[DocumentSpec, ...]
+    active_document_ids: Tuple[str, ...] = ()
+
+    @property
+    def active_documents(self) -> Tuple[DocumentSpec, ...]:
+        """Documents enabled for the active knowledge base.
+
+        The manifest keeps the full corpus inventory for loaders and
+        experiments; ``active_documents`` is the subset that ingestion and
+        runtime retrieval may use.
+        """
+
+        if not self.active_document_ids:
+            return self.documents
+        active = set(self.active_document_ids)
+        return tuple(doc for doc in self.documents if doc.id in active)
 
     def document(self, document_id: str) -> Optional[DocumentSpec]:
         return next(
             (doc for doc in self.documents if doc.id == document_id),
+            None,
+        )
+
+    def active_document(self, document_id: str) -> Optional[DocumentSpec]:
+        return next(
+            (doc for doc in self.active_documents if doc.id == document_id),
             None,
         )
 
@@ -195,12 +216,39 @@ def load_manifest(
 
     if len(documents) > MAX_DOCUMENTS:
         raise ManifestError(f"manifest exceeds the {MAX_DOCUMENTS}-document limit")
+
+    active_raw = raw.get("active_documents")
+    if active_raw is None:
+        active_ids = tuple(document.id for document in documents)
+    else:
+        if not isinstance(active_raw, list) or not active_raw:
+            raise ManifestError("active_documents must be a non-empty list")
+        active_list: list[str] = []
+        for index, item in enumerate(active_raw):
+            if not isinstance(item, str) or not item.strip():
+                raise ManifestError(
+                    f"active_documents[{index}] must be a document id"
+                )
+            document_id = item.strip()
+            if document_id not in seen_ids:
+                raise ManifestError(
+                    f"active_documents[{index}] references an unknown document: "
+                    f"{document_id}"
+                )
+            if document_id in active_list:
+                raise ManifestError(
+                    f"active_documents contains a duplicate: {document_id}"
+                )
+            active_list.append(document_id)
+        active_ids = tuple(active_list)
+
     return Manifest(
         version=version,
         path=manifest_path,
         base_dir=root,
         defaults=defaults,
         documents=tuple(documents),
+        active_document_ids=active_ids,
     )
 
 
@@ -208,10 +256,18 @@ def manifest_summary(manifest: Manifest) -> Dict[str, Any]:
     by_type: Dict[str, int] = {}
     for document in manifest.documents:
         by_type[document.source_type] = by_type.get(document.source_type, 0) + 1
+    active_by_type: Dict[str, int] = {}
+    for document in manifest.active_documents:
+        active_by_type[document.source_type] = (
+            active_by_type.get(document.source_type, 0) + 1
+        )
     return {
         "version": manifest.version,
         "documents": len(manifest.documents),
         "documents_by_type": by_type,
+        "active_documents": len(manifest.active_documents),
+        "active_document_ids": [doc.id for doc in manifest.active_documents],
+        "active_documents_by_type": active_by_type,
         "synthetic_documents": sum(
             1 for document in manifest.documents if document.synthetic
         ),

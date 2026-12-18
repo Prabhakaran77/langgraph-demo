@@ -167,7 +167,7 @@ flowchart TD
 **Flow:**
 
 1. `load_dotenv(override=True)`.
-2. `load_manifest("corpus/manifest.yaml")` and `load_document(spec)` for each document.
+2. `load_manifest("corpus/manifest.yaml")` and `load_document(spec)` for each active document.
 3. `chunk_document(..., strategy="recursive")`.
 4. `OpenAIEmbeddings` with the same Gemini-compatible configuration used at runtime.
 5. Batch-embed all chunks, validate finite/consistent vectors, and build

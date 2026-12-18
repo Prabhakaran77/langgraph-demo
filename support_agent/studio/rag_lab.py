@@ -795,7 +795,7 @@ class StudioRagLab:
         if manifest is None:
             return []
         accessible: List[DocumentSpec] = []
-        for spec in manifest.documents:
+        for spec in manifest.active_documents:
             try:
                 decision = authorize_document(
                     DocumentAccess(spec.tenant_id, spec.acl_tags), access

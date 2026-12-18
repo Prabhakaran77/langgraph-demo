@@ -139,7 +139,7 @@ def build_corpus_documents(
 
     manifest = load_manifest(manifest_path)
     documents: List[Document] = []
-    for spec in manifest.documents:
+    for spec in manifest.active_documents:
         loaded = load_document(spec)
         chunks = chunk_document(
             loaded,
@@ -177,7 +177,7 @@ def corpus_fingerprint(
     digest.update(
         f"{strategy}|{chunk_size}|{chunk_overlap}".encode("utf-8")
     )
-    for spec in manifest.documents:
+    for spec in manifest.active_documents:
         digest.update(spec.id.encode("utf-8"))
         digest.update(str(spec.version).encode("utf-8"))
         path = spec.path
@@ -337,7 +337,10 @@ def refresh_faiss_index(
         "built_at": _now_iso(),
         "manifest_version": manifest.version,
         "manifest_path": str(manifest_path),
-        "document_count": len(manifest.documents),
+        "document_count": len(manifest.active_documents),
+        "active_document_ids": [
+            document.id for document in manifest.active_documents
+        ],
         "chunk_count": len(documents),
         "embedding_model": embedding_model,
         "embedding_dimensions": dimensions,

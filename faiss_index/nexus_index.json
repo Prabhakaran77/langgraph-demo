@@ -1,14 +1,17 @@
 {
-  "built_at": "2026-12-18T20:35:19.605160+00:00",
+  "built_at": "2026-12-18T21:26:01.128507+00:00",
   "manifest_version": "m4-corpus-v1",
   "manifest_path": "corpus/manifest.yaml",
-  "document_count": 9,
-  "chunk_count": 65,
+  "document_count": 1,
+  "active_document_ids": [
+    "doc-vpn-user-guide"
+  ],
+  "chunk_count": 5,
   "embedding_model": "gemini-embedding-2",
   "embedding_dimensions": 3072,
   "strategy": "recursive",
   "chunk_size": null,
   "chunk_overlap": null,
-  "corpus_fingerprint": "5c0cdfd323e973f3e4956dbb1c4e69ea68bcb507792e47911930dfcc95cdb632",
+  "corpus_fingerprint": "b5be5daa9c762b80364754301dbe15116526add570462ed7ccf2588ebc320c52",
   "fingerprint_version": "nexus-faiss-index-v1"
 }

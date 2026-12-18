@@ -281,7 +281,7 @@ flowchart LR
 `build_knowledge_base.py` refreshes the runtime FAISS index from the full corpus
 manifest through `support_agent/rag/faiss_index.py`:
 
-- `load_manifest("corpus/manifest.yaml")` and `load_document(spec)` for every document
+- `load_manifest("corpus/manifest.yaml")` and `load_document(spec)` for every active document
 - `chunk_document(..., strategy="recursive")` (1,600/200 defaults)
 - embeddings through the Gemini OpenAI-compatible endpoint
 - `FAISS.from_embeddings(...)` with document metadata for authorization

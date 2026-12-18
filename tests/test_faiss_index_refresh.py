@@ -49,9 +49,10 @@ def test_corpus_documents_cover_every_manifest_document() -> None:
     documents, manifest = build_corpus_documents(MANIFEST)
 
     assert len(manifest.documents) == 9
+    assert len(manifest.active_documents) == 1
     assert documents
     assert {doc.metadata["document_id"] for doc in documents} == {
-        spec.id for spec in manifest.documents
+        spec.id for spec in manifest.active_documents
     }
     for document in documents:
         metadata = document.metadata
@@ -93,7 +94,7 @@ def test_refresh_writes_metadata_and_keeps_a_backup(tmp_path: Path) -> None:
     metadata = read_index_metadata(index_dir)
     assert metadata is not None
     assert metadata["embedding_dimensions"] == 48
-    assert metadata["document_count"] == 9
+    assert metadata["document_count"] == 1
 
 
 def test_index_freshness_detects_missing_metadata_and_model_change(

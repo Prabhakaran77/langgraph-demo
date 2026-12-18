@@ -4,6 +4,10 @@ defaults:
   acl_tags: [employee]
   owner: IT Support
   language: en
+# Only these documents are ingested into and retrieved from the active
+# knowledge base. The rest stay in the manifest inventory for experiments.
+active_documents:
+  - doc-vpn-user-guide
 documents:
   - id: doc-vpn-user-guide
     title: VPN Client 6.8 or higher for Windows User Guide

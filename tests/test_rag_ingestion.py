@@ -32,6 +32,13 @@ def test_manifest_covers_the_approved_m4_corpus() -> None:
 
     assert manifest.version == "m4-corpus-v1"
     assert len(manifest.documents) == 9
+    assert [doc.id for doc in manifest.active_documents] == [
+        "doc-vpn-user-guide"
+    ]
+    assert manifest.active_documents[0].source_type == "pdf"
+    assert not any(
+        doc.synthetic for doc in manifest.active_documents
+    )
     by_type = {}
     for document in manifest.documents:
         by_type.setdefault(document.source_type, []).append(document)
@@ -273,8 +280,8 @@ def test_dry_run_ingests_every_document_without_a_database(tmp_path: Path) -> No
     )
 
     assert report["status"] == "dry_run"
-    assert report["document_count"] == 9
-    assert report["ingested_documents"] == 9
+    assert report["document_count"] == 1
+    assert report["ingested_documents"] == 1
     assert report["chunk_count"] > 0
     assert report["errors"] == []
     assert (tmp_path / f"{report['run_id']}.json").exists()
@@ -302,7 +309,7 @@ def test_cli_dry_run_ignores_pgvector_settings_without_database(
 
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "dry_run"
-    assert report["document_count"] == 9
+    assert report["document_count"] == 1
 
 
 def test_gold_set_has_thirty_valid_provisional_cases() -> None:

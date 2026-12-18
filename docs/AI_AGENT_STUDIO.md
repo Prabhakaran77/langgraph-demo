@@ -174,7 +174,9 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 ## RAG Studio behavior
 
 - **Corpus documents** come from `corpus/manifest.yaml` and are filtered per document
-  using `authorize_document(DocumentAccess(...), access)`.
+  using `authorize_document(DocumentAccess(...), access)`. Only the manifest's
+  `active_documents` subset participates in the active knowledge base; inactive
+  entries remain inventory for experiments but are not ingested or retrieved.
 - **Uploads are extraction-only.** Uploads accept Markdown, HTML, plain text, or
   base64 PDF up to 2 MB. They are parsed with the existing loader logic, stored
   process-locally under the caller's access fingerprint, and given caller

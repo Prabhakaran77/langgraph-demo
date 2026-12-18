@@ -319,9 +319,12 @@ existing tickets and VPN users are preserved.
 ### FAISS index
 
 `faiss_index/` is intentionally committed so the demo runs without rebuilding
-embeddings. It is built from **every document in `corpus/manifest.yaml`** with the
-same Gemini embedding configuration the runtime uses for query vectors. Rebuild
-whenever corpus resources, chunking parameters, or the embedding model change:
+embeddings. It is built from the manifest's **`active_documents`** list with the
+same Gemini embedding configuration the runtime uses for query vectors. The
+current active knowledge base is only `doc-vpn-user-guide` (`vpn_user_guide.pdf`);
+the other manifest entries remain inventory for loaders and experiments but are
+not ingested or retrieved. Rebuild whenever the active list, corpus resources,
+chunking parameters, or the embedding model change:
 
 ```bash
 python build_knowledge_base.py

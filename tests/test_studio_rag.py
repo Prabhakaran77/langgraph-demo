@@ -2058,18 +2058,18 @@ def test_retrieval_document_scope_filters_uploads_and_never_leaks_other_document
 def test_retrieval_document_scope_filters_shared_corpus_and_excludes_uploads(
     temp_db,
 ) -> None:
-    windows_hit = RetrievalHit(
-        chunk_id="c-win",
-        document_id="doc-vpn-windows",
-        title="VPN Client Setup — Windows",
-        version="1.0",
-        content="Install the Windows VPN client from the company portal.",
+    pdf_hit = RetrievalHit(
+        chunk_id="c-pdf",
+        document_id="doc-vpn-user-guide",
+        title="VPN Client 6.8 or higher for Windows User Guide",
+        version="2020.10",
+        content="Install the VPN client from the company portal.",
         document_access=DocumentAccess(tenant_id="demo", acl_tags=("employee",)),
         page=1,
         section="Install",
         backend="memory",
     )
-    macos_hit = RetrievalHit(
+    inactive_hit = RetrievalHit(
         chunk_id="c-mac",
         document_id="doc-vpn-macos",
         title="VPN Client Setup — macOS",
@@ -2081,7 +2081,7 @@ def test_retrieval_document_scope_filters_shared_corpus_and_excludes_uploads(
         backend="memory",
     )
     platform = build_platform_services(
-        retriever=InMemoryRetriever([windows_hit, macos_hit]),
+        retriever=InMemoryRetriever([pdf_hit, inactive_hit]),
         db_path=Path(temp_db),
         discover_mcp=False,
     )
@@ -2103,9 +2103,9 @@ def test_retrieval_document_scope_filters_shared_corpus_and_excludes_uploads(
     scoped = client.post(
         "/api/studio/rag/retrieval/query",
         json={
-            "query": "install windows VPN client",
+            "query": "install VPN client",
             "source": "configured",
-            "document_id": "doc-vpn-windows",
+            "document_id": "doc-vpn-user-guide",
             "k": 5,
         },
     )
@@ -2113,23 +2113,23 @@ def test_retrieval_document_scope_filters_shared_corpus_and_excludes_uploads(
     scoped_body = scoped.json()
     assert scoped_body["available"] is True
     assert scoped_body["scope"]["kind"] == "shared_corpus"
-    assert scoped_body["scope"]["document_id"] == "doc-vpn-windows"
+    assert scoped_body["scope"]["document_id"] == "doc-vpn-user-guide"
     assert scoped_body["hit_count"] == 1
-    assert scoped_body["hits"][0]["document_id"] == "doc-vpn-windows"
+    assert scoped_body["hits"][0]["document_id"] == "doc-vpn-user-guide"
 
     both = client.post(
         "/api/studio/rag/retrieval/query",
         json={
             "query": "install VPN client",
             "source": "both",
-            "document_id": "doc-vpn-windows",
+            "document_id": "doc-vpn-user-guide",
         },
     )
     assert both.status_code == 200, both.text
     both_body = both.json()
     assert both_body["sources_used"] == ["configured"]
     assert all(
-        hit["document_id"] == "doc-vpn-windows" for hit in both_body["hits"]
+        hit["document_id"] == "doc-vpn-user-guide" for hit in both_body["hits"]
     )
     assert any("Document scope restricts" in note for note in both_body["notes"])
 
@@ -2138,22 +2138,22 @@ def test_retrieval_document_scope_filters_shared_corpus_and_excludes_uploads(
         json={
             "query": "VPN",
             "source": "uploads",
-            "document_id": "doc-vpn-windows",
+            "document_id": "doc-vpn-user-guide",
         },
     )
     assert uploads_source.status_code == 200
     assert uploads_source.json()["available"] is False
     assert "shared-corpus" in uploads_source.json()["reason"]
 
-    hidden = client.post(
+    inactive = client.post(
         "/api/studio/rag/retrieval/query",
         json={
             "query": "VPN",
             "source": "configured",
-            "document_id": "doc-vpn-admin-runbook",
+            "document_id": "doc-vpn-windows",
         },
     )
-    assert hidden.status_code == 404
+    assert inactive.status_code == 404
 
 
 def test_chunking_run_is_scoped_to_current_session_uploads(temp_db) -> None:
@@ -2165,10 +2165,16 @@ def test_chunking_run_is_scoped_to_current_session_uploads(temp_db) -> None:
 
     shared = client.post(
         "/api/studio/rag/chunking/run",
-        json={"document_id": "doc-vpn-windows", "strategies": ["recursive"]},
+        json={"document_id": "doc-vpn-user-guide", "strategies": ["recursive"]},
     )
     assert shared.status_code == 422
     assert "uploaded in this session" in shared.json()["detail"]
+
+    inactive = client.post(
+        "/api/studio/rag/chunking/run",
+        json={"document_id": "doc-vpn-windows", "strategies": ["recursive"]},
+    )
+    assert inactive.status_code == 404
 
     current["access"] = OTHER
     foreign = client.post(
@@ -2294,7 +2300,7 @@ def test_clear_session_removes_only_callers_rag_artifacts_and_preserves_shared_a
         == 404
     )
     # Shared corpus documents remain accessible after clearing.
-    assert client.get("/api/studio/rag/documents/doc-vpn-windows").status_code == 200
+    assert client.get("/api/studio/rag/documents/doc-vpn-user-guide").status_code == 200
 
     # Bob's data is untouched.
     current["access"] = OTHER
