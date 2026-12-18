@@ -25,6 +25,7 @@ from .embeddings import (
     FakeEmbeddingProvider,
     OllamaEmbeddingProvider,
     build_embedding_provider,
+    validate_embedding_vector,
 )
 from .settings import ConfigurationError, RagSettings
 
@@ -1365,16 +1366,28 @@ def generate_embeddings(
         vectors = _sentence_transformer_embed(cleaned_model, items)
     latency_ms = round((time.perf_counter() - started) * 1000, 3)
 
+    if not isinstance(vectors, (list, tuple)) or len(vectors) != len(items):
+        raise EmbeddingError(
+            "The provider returned an unexpected number of vectors."
+        )
+    validated_vectors = [
+        validate_embedding_vector(
+            vector, provider="The provider"
+        )
+        for vector in vectors
+    ]
+    vectors = validated_vectors
     lengths = {len(vector) for vector in vectors}
     if not lengths or 0 in lengths or len(lengths) != 1:
         raise EmbeddingError(
             "The provider returned vectors with inconsistent dimensions."
         )
     actual_dimensions = lengths.pop()
-    for vector in vectors:
-        if not all(math.isfinite(value) for value in vector):
+    if requested_dim is not None and cleaned_provider != "ollama":
+        if actual_dimensions != requested_dim:
             raise EmbeddingError(
-                "The provider returned non-finite vector values."
+                f"The provider returned {actual_dimensions} dimensions; "
+                f"requested {requested_dim}."
             )
     norms = [_vector_norm(vector) for vector in vectors]
     explanation = model_explanation(cleaned_provider, cleaned_model)

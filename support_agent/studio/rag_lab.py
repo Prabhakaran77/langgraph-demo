@@ -19,7 +19,7 @@ import threading
 import time
 import urllib.request
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -60,6 +60,7 @@ from ..rag.embeddings import (
     FakeEmbeddingProvider,
     OllamaEmbeddingProvider,
     build_embedding_provider,
+    validate_embedding_vector,
 )
 from ..rag.loaders import (
     LoaderError,
@@ -526,6 +527,134 @@ class _UploadRetriever:
             backend=self.backend,
             requested_k=k,
             candidate_count=len(self.hits),
+            denied_count=0,
+            policy_version=RETRIEVAL_POLICY_VERSION,
+            access_fingerprint=access.fingerprint(),
+        )
+
+
+class _UploadVectorRetriever:
+    """Semantic retriever over stored session vectors for caller uploads."""
+
+    backend = "uploads-semantic"
+
+    def __init__(
+        self,
+        hits: Sequence[RetrievalHit],
+        records: Mapping[str, Sequence[float]],
+        *,
+        provider: str,
+        model: str,
+        model_id: str,
+        dimensions: int,
+    ):
+        self.hits = list(hits)
+        self.records = {
+            key: [float(value) for value in vector]
+            for key, vector in records.items()
+        }
+        self.provider = provider
+        self.model = model
+        self.model_id = model_id
+        self.dimensions = int(dimensions)
+        self.last_backend = self.backend
+        self.last_embedding: Dict[str, Any] = {}
+
+    def _query_vector(self, query: str) -> List[float]:
+        dimensions = (
+            None
+            if self.provider in {"ollama", "sentence_transformers"}
+            else self.dimensions
+        )
+        try:
+            result = generate_embeddings(
+                self.provider,
+                self.model,
+                [query],
+                dimensions=dimensions,
+            )
+        except (EmbeddingError, ValueError) as exc:
+            raise StudioBackendError(
+                f"Query embedding failed for {self.model_id}: {exc}. "
+                "No fake-hash or lexical fallback was used."
+            ) from exc
+        if (
+            result.get("provider") != self.provider
+            or result.get("model") != self.model
+            or result.get("model_id") != self.model_id
+        ):
+            raise StudioBackendError(
+                "The query embedding model did not match the model stored "
+                "with this document's session vectors."
+            )
+        if int(result.get("dimensions") or 0) != self.dimensions:
+            raise StudioBackendError(
+                "The query embedding dimension did not match the dimensions "
+                "of this document's stored session vectors."
+            )
+        try:
+            vector = validate_embedding_vector(
+                result["vectors"][0],
+                provider="The query embedding provider",
+                expected_dimensions=self.dimensions,
+            )
+        except EmbeddingError as exc:
+            raise StudioBackendError(str(exc)) from exc
+        self.last_embedding = {
+            "available": True,
+            "backend": self.provider,
+            "model": result["model"],
+            "model_id": result["model_id"],
+            "dimensions": self.dimensions,
+            "vector_preview": result["vector_previews"][0],
+            "latency_ms": result["latency_ms"],
+            "note": (
+                f"Query embedded with the same stored session model "
+                f"({self.model_id}) using {self.dimensions} dimensions."
+            ),
+        }
+        return vector
+
+    def search(
+        self,
+        query: str,
+        *,
+        access: RetrievalAccess,
+        k: int = 4,
+    ) -> RetrievalResult:
+        access = ensure_retrieval_access(access)
+        k = max(1, min(20, int(k or 4)))
+        vector = self._query_vector(query)
+        ranked: List[tuple[float, RetrievalHit]] = []
+        for hit in self.hits:
+            decision = authorize_document(hit.document_access, access)
+            if not decision.allowed:
+                continue
+            stored = self.records.get(hit.chunk_id)
+            if stored is None:
+                continue
+            if len(stored) != len(vector):
+                raise StudioBackendError(
+                    "Stored session vector dimensions do not match the query "
+                    "embedding dimensions."
+                )
+            ranked.append((_cosine(vector, stored), hit))
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        self.last_backend = self.backend
+        results = [
+            replace(
+                hit,
+                score=round(score, 6),
+                rank=rank,
+                backend=self.backend,
+            )
+            for rank, (score, hit) in enumerate(ranked[:k], start=1)
+        ]
+        return RetrievalResult(
+            hits=tuple(results),
+            backend=self.backend,
+            requested_k=k,
+            candidate_count=len(ranked),
             denied_count=0,
             policy_version=RETRIEVAL_POLICY_VERSION,
             access_fingerprint=access.fingerprint(),
@@ -2232,21 +2361,68 @@ class StudioRagLab:
                     [chunk.content[:8000] for chunk in batch],
                     dimensions=dimensions,
                 )
-                total_latency += float(batch_result["latency_ms"])
                 if not meta:
                     meta = batch_result
-                for chunk, vector, preview, norm in zip(
-                    batch,
-                    batch_result["vectors"],
-                    batch_result["vector_previews"],
-                    batch_result["norms"],
+                else:
+                    for key in (
+                        "provider",
+                        "provider_label",
+                        "model",
+                        "model_id",
+                        "offline_probe",
+                    ):
+                        if batch_result.get(key) != meta.get(key):
+                            raise EmbeddingError(
+                                "The embedding provider changed model or "
+                                f"provenance between batches ({key})."
+                            )
+                    if batch_result.get("dimensions") != meta.get("dimensions"):
+                        raise EmbeddingError(
+                            "The embedding provider returned inconsistent "
+                            "dimensions between batches."
+                        )
+                batch_dimensions = int(batch_result.get("dimensions") or 0)
+                vectors = batch_result.get("vectors")
+                previews = batch_result.get("vector_previews")
+                norms = batch_result.get("norms")
+                if (
+                    not isinstance(vectors, list)
+                    or len(vectors) != len(batch)
+                    or not isinstance(previews, list)
+                    or len(previews) != len(batch)
+                    or not isinstance(norms, list)
+                    or len(norms) != len(batch)
+                    or batch_dimensions <= 0
                 ):
+                    raise EmbeddingError(
+                        "The embedding provider returned an incomplete batch "
+                        "of vectors."
+                    )
+                total_latency += float(batch_result["latency_ms"])
+                for chunk, vector, preview, norm in zip(
+                    batch, vectors, previews, norms
+                ):
+                    validated = validate_embedding_vector(
+                        vector,
+                        provider="The embedding provider",
+                        expected_dimensions=batch_dimensions,
+                    )
+                    if len(preview) != min(12, batch_dimensions):
+                        raise EmbeddingError(
+                            "The embedding provider returned a malformed "
+                            "vector preview."
+                        )
+                    if not math.isfinite(float(norm)):
+                        raise EmbeddingError(
+                            "The embedding provider returned a non-finite "
+                            "vector norm."
+                        )
                     collected.append(
                         {
                             "chunk": chunk,
-                            "vector": vector,
-                            "preview": preview,
-                            "norm": norm,
+                            "vector": validated,
+                            "preview": [round(value, 6) for value in preview],
+                            "norm": float(norm),
                         }
                     )
         except ValueError as exc:
@@ -2254,7 +2430,17 @@ class StudioRagLab:
         except EmbeddingError as exc:
             raise StudioRequestError(str(exc)) from exc
 
-        actual_dimensions = len(collected[0]["vector"]) if collected else 0
+        if not collected or not meta:
+            raise StudioRequestError(
+                "The embedding provider returned no vectors for the selected "
+                "chunks."
+            )
+        actual_dimensions = len(collected[0]["vector"])
+        if any(len(item["vector"]) != actual_dimensions for item in collected):
+            raise StudioRequestError(
+                "The embedding provider returned inconsistent vector "
+                "dimensions; nothing was stored."
+            )
         created_at = _now_iso()
         previous_embedding = dict(upload.embedding) if upload.embedding else {}
         previous_workflow = (

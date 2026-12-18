@@ -19,6 +19,40 @@ class EmbeddingError(RuntimeError):
     """Raised when an embedding provider fails or returns a bad vector."""
 
 
+def validate_embedding_vector(
+    raw: Any,
+    *,
+    provider: str = "embedding provider",
+    expected_dimensions: Optional[int] = None,
+) -> List[float]:
+    """Return a numeric, finite, non-empty vector or fail closed."""
+
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise EmbeddingError(f"{provider} returned no embedding vector")
+    values: List[float] = []
+    for value in raw:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            try:
+                number = float(value)
+            except (TypeError, ValueError) as exc:
+                raise EmbeddingError(
+                    f"{provider} returned malformed embedding values"
+                ) from exc
+        else:
+            number = float(value)
+        if not math.isfinite(number):
+            raise EmbeddingError(
+                f"{provider} returned non-finite embedding values"
+            )
+        values.append(number)
+    if expected_dimensions is not None and len(values) != expected_dimensions:
+        raise EmbeddingError(
+            f"{provider} returned {len(values)} dimensions; "
+            f"expected {expected_dimensions}"
+        )
+    return values
+
+
 class LiveProviderBlocked(EmbeddingError):
     """Raised when a live provider is selected without explicit permission."""
 
@@ -121,17 +155,19 @@ class OllamaEmbeddingProvider:
 
     @staticmethod
     def _vector(raw: Any) -> List[float]:
-        if not isinstance(raw, (list, tuple)) or not raw:
-            raise EmbeddingError("Ollama returned no embedding vector")
         try:
-            values = [float(value) for value in raw]
-        except (TypeError, ValueError) as exc:
-            raise EmbeddingError(
-                "Ollama returned a malformed embedding vector"
-            ) from exc
-        if not all(math.isfinite(value) for value in values):
-            raise EmbeddingError("Ollama returned a non-finite vector value")
-        return values
+            return validate_embedding_vector(raw, provider="Ollama")
+        except EmbeddingError as exc:
+            message = str(exc)
+            if "malformed embedding values" in message:
+                raise EmbeddingError(
+                    "Ollama returned a malformed embedding vector"
+                ) from exc
+            if "non-finite" in message:
+                raise EmbeddingError(
+                    "Ollama returned a non-finite vector value"
+                ) from exc
+            raise
 
     def _embed(self, texts: Sequence[str]) -> List[List[float]]:
         items = [str(text) for text in texts]
@@ -143,8 +179,11 @@ class OllamaEmbeddingProvider:
                 "/api/embed", {"model": self.model, "input": items}
             )
             raw = payload.get("embeddings")
-            if isinstance(raw, list) and len(raw) == len(items):
-                embeddings = [self._vector(vector) for vector in raw]
+            if not isinstance(raw, list) or len(raw) != len(items):
+                raise EmbeddingError(
+                    "Ollama returned a malformed embeddings response"
+                )
+            embeddings = [self._vector(vector) for vector in raw]
         except EmbeddingError:
             embeddings = None
         if embeddings is None:
@@ -160,7 +199,13 @@ class OllamaEmbeddingProvider:
             raise EmbeddingError(
                 "Ollama returned vectors with inconsistent dimensions"
             )
-        self.dimensions = lengths.pop()
+        discovered = lengths.pop()
+        if self.dimensions and self.dimensions != discovered:
+            raise EmbeddingError(
+                "Ollama returned vectors with inconsistent dimensions; "
+                f"expected {self.dimensions}, got {discovered}"
+            )
+        self.dimensions = discovered
         return embeddings
 
     def embed_documents(self, texts: Sequence[str]) -> List[List[float]]:
@@ -177,17 +222,20 @@ class _LangChainEmbeddingAdapter:
         self.dimensions = dimensions
 
     def _check(self, vectors: List[List[float]]) -> List[List[float]]:
-        for vector in vectors:
-            if len(vector) != self.dimensions:
-                raise EmbeddingError(
-                    f"embedding provider returned {len(vector)} dimensions; "
-                    f"expected {self.dimensions}"
-                )
-        return vectors
+        return [
+            validate_embedding_vector(
+                vector,
+                provider="embedding provider",
+                expected_dimensions=self.dimensions,
+            )
+            for vector in vectors
+        ]
 
     def embed_documents(self, texts: Sequence[str]) -> List[List[float]]:
         try:
             vectors = self._provider.embed_documents(list(texts))
+        except EmbeddingError:
+            raise
         except Exception as exc:
             raise EmbeddingError(
                 f"embedding request failed: {type(exc).__name__}"
@@ -197,16 +245,17 @@ class _LangChainEmbeddingAdapter:
     def embed_query(self, text: str) -> List[float]:
         try:
             vector = list(self._provider.embed_query(text))
+        except EmbeddingError:
+            raise
         except Exception as exc:
             raise EmbeddingError(
                 f"query embedding failed: {type(exc).__name__}"
             ) from exc
-        if len(vector) != self.dimensions:
-            raise EmbeddingError(
-                f"embedding provider returned {len(vector)} dimensions; "
-                f"expected {self.dimensions}"
-            )
-        return vector
+        return validate_embedding_vector(
+            vector,
+            provider="embedding provider",
+            expected_dimensions=self.dimensions,
+        )
 
 
 def _gemini_google(settings: RagSettings) -> EmbeddingProvider:
@@ -250,6 +299,12 @@ def _gemini_openai_compat(settings: RagSettings) -> EmbeddingProvider:
 def build_embedding_provider(settings: RagSettings) -> EmbeddingProvider:
     if settings.embedding_provider == "fake":
         return FakeEmbeddingProvider(settings.embedding_dim)
+    if settings.embedding_provider == "ollama":
+        return OllamaEmbeddingProvider(
+            settings.embedding_model or "nomic-embed-text",
+            base_url=settings.ollama_base_url,
+            timeout=settings.ollama_timeout_seconds,
+        )
     if settings.embedding_provider != "gemini":
         raise ConfigurationError(
             f"unsupported embedding provider: {settings.embedding_provider}"
