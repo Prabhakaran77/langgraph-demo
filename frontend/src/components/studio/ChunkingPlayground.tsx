@@ -10,6 +10,7 @@ import type {
   StudioUploadDocument,
 } from '../../api/studio'
 import { classNames, truncate } from '../../lib/format'
+import { VISUAL_LEARNING_ENABLED } from '../../lib/features'
 import {
   chunkBoundaryGeometry,
   formatNumber,
@@ -24,6 +25,7 @@ import {
   UnavailableNotice,
 } from './StudioUi'
 import SaveExperimentForm from './SaveExperimentForm'
+import ChunkingConcept from './learning/ChunkingConcept'
 
 import {
   STRATEGY_META,
@@ -597,12 +599,14 @@ export default function ChunkingPlayground({
             uploaded in this session.
           </EmptyState>
         </section>
+        {VISUAL_LEARNING_ENABLED ? <ChunkingConcept document={document} /> : null}
       </div>
     )
   }
 
   return (
     <div className="studio__chunker learn-chunker">
+      {VISUAL_LEARNING_ENABLED ? <ChunkingConcept document={document} /> : null}
       {dirty ? (
         <div className="learn-note learn-note--warn" role="status">
           <strong>Chunk settings changed</strong>

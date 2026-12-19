@@ -270,6 +270,23 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   positions, and lets users hash their own text. Model-processing and pooling
   explanations are labelled as conceptual illustrations, not observed
   internals.
+- **Visual learning** uses one reusable `ConceptPlayer` with three modes:
+  **Watch** (step controls, no autoplay), **Explore** (deterministic browser
+  simulations with adjustable parameters), and **Experiment** (real backend or
+  current workflow data). It is currently **disabled by default** behind
+  `VITE_VISUAL_LEARNING`; set `VITE_VISUAL_LEARNING=1` at dev/build time to
+  enable it. The offline hash learning panel and offline model option are
+  separately disabled by default behind `VITE_OFFLINE_HASHING`. Implemented
+  concepts: RAG end to end (Upload stage), Chunking and overlap (Stage 2), Text
+  becomes a vector (Stage 3), and Vector storage / nearest-neighbour search
+  (Stage 4). Simulations are labelled and never
+  presented as backend results; the Experiment tabs use stored document,
+  vector-store, or real hash-endpoint output. Animations use CSS transitions,
+  honour `prefers-reduced-motion`, and keep advanced values behind disclosures.
+  Remaining concepts from the learning catalogue (BM25, hybrid RRF, reranking,
+  KV cache, CAG, GraphRAG, agents/tool calling, LangGraph,
+  memory/checkpointing, LLM inference) are mapped to the same player for the
+  next increments rather than a separate learning application.
 - **Vector store inspection** returns a `session` section separate from the shared
   `faiss`/`pgvector` sections: upload vectors are read from the caller's
   `upload_vectors` pgvector records (scoped by access fingerprint, tenant, and

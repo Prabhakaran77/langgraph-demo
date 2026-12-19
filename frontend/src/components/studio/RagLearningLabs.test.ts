@@ -326,12 +326,10 @@ describe('EmbeddingLab', () => {
     expect(visible).toContain(
       'Embeddings always describe the current session document.',
     )
-    expect(visible).toContain(
+    expect(visible).not.toContain(
       'Offline Hashing – Learn How Text Becomes Numbers',
     )
-    expect(visible).toContain('This is not a semantic embedding')
-    expect(visible).toContain('Hash this text')
-    expect(visible).toContain('No hash vector yet.')
+    expect(visible).not.toContain('Hash this text')
     expect(visible).not.toContain('Generate & compare embeddings')
   })
 
@@ -365,6 +363,7 @@ describe('EmbeddingLab', () => {
 
     expect(visible).toContain('Choose an embedding model')
     expect(visible).toContain('Discovering embedding models…')
+    expect(visible).not.toContain('Text becomes a vector')
     expect(visible).toContain('Pick a chunk from vpn-guide.md')
     expect(visible).toContain('These are the active chunks saved in Stage 2.')
     expect(visible).toContain('Watch text become a vector')
@@ -374,7 +373,7 @@ describe('EmbeddingLab', () => {
     expect(visible).toContain('Generate embeddings & measure similarity')
     expect(visible).toContain('Add sentence')
     expect(visible).toContain('Remove last')
-    expect(visible).toContain(
+    expect(visible).not.toContain(
       'Offline Hashing – Learn How Text Becomes Numbers',
     )
     // The chunk list loads in an effect, which does not run during SSR.
@@ -644,6 +643,7 @@ describe('VectorStoreLab', () => {
     const visible = visibleText(html)
 
     expect(visible).toContain('How a chunk becomes a stored vector')
+    expect(visible).not.toContain('Vector storage and nearest-neighbour search')
     for (const step of [
       'Document',
       'Text',

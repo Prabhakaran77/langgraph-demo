@@ -8,6 +8,7 @@ import type {
   StudioVectorStore,
 } from '../../api/studio'
 import { classNames } from '../../lib/format'
+import { VISUAL_LEARNING_ENABLED } from '../../lib/features'
 import {
   asRecord,
   formatNumber,
@@ -20,6 +21,7 @@ import {
   StudioPill,
   UnavailableNotice,
 } from './StudioUi'
+import VectorStoreConcept from './learning/VectorStoreConcept'
 
 interface VectorStoreLabProps {
   store: StudioVectorStore | null
@@ -818,6 +820,10 @@ export default function VectorStoreLab({
           <p>{activeChainStep.text}</p>
         </div>
       </section>
+
+      {VISUAL_LEARNING_ENABLED ? (
+        <VectorStoreConcept store={store} document={document} />
+      ) : null}
 
       <section className="learn-panel">
         <header className="learn-panel__head">

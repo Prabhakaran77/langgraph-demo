@@ -391,6 +391,7 @@ describe('RagStudioView workflow', () => {
     expect(visible).toContain('RAG Studio')
     expect(visible).toContain('Learn by experimenting')
     expect(visible).toContain('Start fresh')
+    expect(visible).not.toContain('RAG end to end')
     for (const label of [
       'Upload',
       'Chunking',

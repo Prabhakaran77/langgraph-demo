@@ -35,6 +35,10 @@ import type {
   StudioUploadDocument,
 } from '../../api/studio'
 import { classNames, truncate } from '../../lib/format'
+import {
+  OFFLINE_HASHING_ENABLED,
+  VISUAL_LEARNING_ENABLED,
+} from '../../lib/features'
 import { formatNumber, humanizeKey } from '../../lib/studio'
 import {
   EmptyState,
@@ -43,6 +47,7 @@ import {
   StudioPill,
 } from './StudioUi'
 import SaveExperimentForm from './SaveExperimentForm'
+import EmbeddingConcept from './learning/EmbeddingConcept'
 
 const MAX_INFLUENCE_WORDS = 24
 const EMBEDDING_TEXT_LIMIT = 8000
@@ -844,10 +849,13 @@ export default function EmbeddingLab({
       const data = await getStudioEmbeddingModels(refresh)
       setModelsData(data)
       setSelectedModelId((current) => {
-        if (current && data.models.some((item) => item.id === current)) {
+        const selectable = data.models.filter(
+          (item) => OFFLINE_HASHING_ENABLED || item.provider !== 'fake',
+        )
+        if (current && selectable.some((item) => item.id === current)) {
           return current
         }
-        return preferredModelId(data.models)
+        return preferredModelId(selectable)
       })
     } catch (caught) {
       setModelsError(
@@ -1344,7 +1352,10 @@ export default function EmbeddingLab({
             chunks. Embeddings always describe the current session document.
           </EmptyState>
         </section>
-        <OfflineHashingLab dimensions={offline.dimensions ?? []} />
+        {VISUAL_LEARNING_ENABLED ? <EmbeddingConcept /> : null}
+        {OFFLINE_HASHING_ENABLED ? (
+          <OfflineHashingLab dimensions={offline.dimensions ?? []} />
+        ) : null}
       </div>
     )
   }
@@ -1358,7 +1369,10 @@ export default function EmbeddingLab({
             are generated from the active chunks of this document.
           </EmptyState>
         </section>
-        <OfflineHashingLab dimensions={offline.dimensions ?? []} />
+        {VISUAL_LEARNING_ENABLED ? <EmbeddingConcept /> : null}
+        {OFFLINE_HASHING_ENABLED ? (
+          <OfflineHashingLab dimensions={offline.dimensions ?? []} />
+        ) : null}
       </div>
     )
   }
@@ -1387,8 +1401,9 @@ export default function EmbeddingLab({
         </div>
       ) : null}
 
-      <section className="learn-panel">
-        <header className="learn-panel__head">
+      {VISUAL_LEARNING_ENABLED ? <EmbeddingConcept /> : null}
+
+      <section className="learn-panel">        <header className="learn-panel__head">
           <span className="learn-step-badge">1</span>
           <div>
             <h3>Choose an embedding model</h3>
@@ -1519,7 +1534,15 @@ export default function EmbeddingLab({
               })}
             </div>
 
-            {offlineModels.length ? (
+            {!realModels.length && !OFFLINE_HASHING_ENABLED ? (
+              <EmptyState title="No real embedding model is available.">
+                Connect a semantic embedding provider (Gemini or an optional
+                local model) to embed text. Offline hashing is disabled by
+                configuration.
+              </EmptyState>
+            ) : null}
+
+            {OFFLINE_HASHING_ENABLED && offlineModels.length ? (
               <details
                 className="studio__details embed-offline-models"
                 open={selectedModel?.provider === 'fake'}
@@ -2634,7 +2657,9 @@ export default function EmbeddingLab({
         ) : null}
       </section>
 
-      <OfflineHashingLab dimensions={offline.dimensions ?? []} />
+      {OFFLINE_HASHING_ENABLED ? (
+        <OfflineHashingLab dimensions={offline.dimensions ?? []} />
+      ) : null}
 
       {lastRun ? (
         <details className="studio__details">

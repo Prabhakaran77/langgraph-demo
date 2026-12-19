@@ -21,6 +21,7 @@ import type {
   StudioVectorStore,
 } from '../../api/studio'
 import { classNames } from '../../lib/format'
+import { VISUAL_LEARNING_ENABLED } from '../../lib/features'
 import { asRecord, formatBytes, formatNumber, humanizeKey } from '../../lib/studio'
 import {
   EmptyState,
@@ -37,6 +38,7 @@ import RagDocumentInspector from './RagDocumentInspector'
 import RagExperimentsStage from './RagExperimentsStage'
 import RetrievalLab from './RetrievalLab'
 import VectorStoreLab from './VectorStoreLab'
+import RagPipelineConcept from './learning/RagPipelineConcept'
 import { fallbackRagStage, resolveRagStages } from './ragStages'
 import type { RagStageId, RagStageStatus } from './ragStages'
 
@@ -686,6 +688,19 @@ function RagWorkspace({
                 </div>
               ) : null}
             </section>
+
+            {VISUAL_LEARNING_ENABLED ? (
+              <RagPipelineConcept
+                documentTitle={activeDocumentTitle}
+                stages={stages.map((stage) => ({
+                  label: stage.label,
+                  status: stageStatusLabel(stage.status),
+                }))}
+                chunkCount={activeDocument?.chunk_count ?? 0}
+                vectorCount={activeDocument?.vector_count ?? 0}
+                retrievalAvailable={retrievalHasResult}
+              />
+            ) : null}
 
             {activeDocumentId ? (
               <RagDocumentInspector

@@ -58,6 +58,8 @@ describe('ChunkingPlayground', () => {
     expect(html).toContain('Inspect generated chunks')
     expect(html).toContain('No chunks yet.')
     expect(html).toContain('VPN guide · corpus')
+    // Visual learning is behind a disabled-by-default feature flag.
+    expect(html).not.toContain('Chunking and overlap')
   })
 
   it('shows resolved defaults instead of an unexplained "default"', () => {
