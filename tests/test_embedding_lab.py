@@ -25,6 +25,7 @@ from support_agent.rag.embedding_lab import (
     similarity_experiment,
     tokenize_text,
 )
+from support_agent.rag.embeddings import EmbeddingError
 from support_agent.web import AgentRuntime, create_app
 
 EMPLOYEE = RetrievalAccess(
@@ -775,6 +776,10 @@ def test_ollama_generation_route_persists_vendor_vectors(monkeypatch) -> None:
     assert body["dimensions"] == 8
     assert body["explanation"]["token_level_vectors"] is False
     assert {item["dimensions"] for item in body["results"]} == {8}
+    for item in body["results"]:
+        assert item["provider"] == "ollama"
+        assert item["model_id"] == "ollama:nomic-embed-text:latest"
+        assert item["vector_values"] == _vector(item["content_preview"], 8)
     assert body["persisted"]["workflow_embedding"]["model_id"] == (
         "ollama:nomic-embed-text:latest"
     )
@@ -888,3 +893,241 @@ def test_real_ollama_embedding_when_available() -> None:
         for vector in result["vectors"]
         for value in vector
     )
+
+
+def test_ollama_discovery_reports_no_embedding_models_honestly(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _fake_ollama(
+            models=[
+                {
+                    "name": "llama3.2:latest",
+                    "size": 123,
+                    "details": {"family": "llama"},
+                }
+            ]
+        ),
+    )
+    payload = discover_ollama_models(use_cache=False, timeout=0.2)
+    assert payload["reachable"] is True
+    assert payload["available"] is False
+    assert payload["models"][0]["available"] is False
+    assert "does not support embeddings" in payload["models"][0]["reason"]
+    suggested = {item["model"] for item in payload["suggested"]}
+    assert "nomic-embed-text" in suggested
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama(models=[]))
+    empty = discover_ollama_models(use_cache=False, timeout=0.2)
+    assert empty["reachable"] is True
+    assert empty["available"] is False
+    assert empty["models"] == []
+    assert any(
+        item["model"] == "nomic-embed-text"
+        for item in empty["suggested"]
+    )
+
+
+def test_ollama_connection_test_reports_unreachable_without_fabricating(
+    monkeypatch,
+) -> None:
+    def unreachable(*_args: Any, **_kwargs: Any):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    client = _client()
+    response = client.post(
+        "/api/studio/rag/embedding/test",
+        json={"provider": "ollama", "model": "nomic-embed-text:latest"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["available"] is False
+    assert "Ollama" in body["reason"]
+    assert "dimensions" not in body
+    assert "vector_preview" not in body
+
+
+def test_ollama_generation_route_rejects_malformed_vectors_without_storage(
+    monkeypatch,
+) -> None:
+    def fake_urlopen(request: Any, timeout: float | None = None):
+        del timeout
+        url = str(request.full_url)
+        if url.endswith("/api/show"):
+            return _FakeResponse(
+                {
+                    "capabilities": ["embedding"],
+                    "model_info": {"nomic-bert.embedding_length": 4},
+                }
+            )
+        if url.endswith("/api/embed"):
+            body = json.loads(request.data.decode("utf-8"))
+            inputs = body.get("input") or []
+            if isinstance(inputs, str):
+                inputs = [inputs]
+            return _FakeResponse(
+                {"embeddings": [["not-a-number"] * 4 for _ in inputs]}
+            )
+        if url.endswith("/api/embeddings"):
+            return _FakeResponse({"embedding": ["not-a-number", 1.0]})
+        raise OSError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    client = _client()
+    document_id = _upload_and_chunk(client)
+    response = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": document_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert response.status_code == 422
+    assert "malformed embedding vector" in response.json()["detail"]
+    store = client.get("/api/studio/rag/vector-store").json()
+    assert store["session"]["vector_count"] == 0
+    detail = client.get(f"/api/studio/rag/documents/{document_id}").json()
+    assert detail["document"]["embedding"]["status"] == "not_run"
+
+
+def test_ollama_generation_route_rejects_inconsistent_dimensions(
+    monkeypatch,
+) -> None:
+    legacy_calls = {"count": 0}
+
+    def fake_urlopen(request: Any, timeout: float | None = None):
+        del timeout
+        url = str(request.full_url)
+        if url.endswith("/api/show"):
+            return _FakeResponse(
+                {
+                    "capabilities": ["embedding"],
+                    "model_info": {"nomic-bert.embedding_length": 8},
+                }
+            )
+        if url.endswith("/api/embed"):
+            body = json.loads(request.data.decode("utf-8"))
+            inputs = body.get("input") or []
+            if isinstance(inputs, str):
+                inputs = [inputs]
+            return _FakeResponse(
+                {
+                    "embeddings": [
+                        _vector(str(item), 8 if index == 0 else 4)
+                        for index, item in enumerate(inputs)
+                    ]
+                }
+            )
+        if url.endswith("/api/embeddings"):
+            body = json.loads(request.data.decode("utf-8"))
+            prompt = str(body.get("prompt") or "")
+            size = 8 if legacy_calls["count"] == 0 else 4
+            legacy_calls["count"] += 1
+            return _FakeResponse({"embedding": _vector(prompt, size)})
+        raise OSError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    client = _client()
+    document_id = _upload_and_chunk(client)
+    response = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": document_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert response.status_code == 422
+    assert "inconsistent dimensions" in response.json()["detail"]
+    store = client.get("/api/studio/rag/vector-store").json()
+    assert store["session"]["vector_count"] == 0
+
+
+def test_ollama_generation_rejects_vector_dimension_that_disagrees_with_show(
+    monkeypatch,
+) -> None:
+    def fake_urlopen(request: Any, timeout: float | None = None):
+        del timeout
+        url = str(request.full_url)
+        if url.endswith("/api/show"):
+            return _FakeResponse(
+                {
+                    "capabilities": ["embedding"],
+                    "model_info": {"nomic-bert.embedding_length": 16},
+                }
+            )
+        if url.endswith("/api/embed"):
+            body = json.loads(request.data.decode("utf-8"))
+            inputs = body.get("input") or []
+            if isinstance(inputs, str):
+                inputs = [inputs]
+            return _FakeResponse(
+                {
+                    "embeddings": [
+                        _vector(str(item), 8) for item in inputs
+                    ]
+                }
+            )
+        raise OSError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    client = _client()
+    document_id = _upload_and_chunk(client)
+    response = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": document_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert response.status_code == 422
+    assert "model reports 16" in response.json()["detail"]
+    store = client.get("/api/studio/rag/vector-store").json()
+    assert store["session"]["vector_count"] == 0
+
+
+def test_ollama_generation_failure_never_falls_back_to_fake(
+    monkeypatch,
+) -> None:
+    def unreachable(*_args: Any, **_kwargs: Any):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    with pytest.raises(EmbeddingError, match="Ollama"):
+        generate_embeddings("ollama", "nomic-embed-text", ["install the vpn"])
+
+
+def test_similarity_and_influence_use_the_selected_ollama_model(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama())
+    similarity = similarity_experiment(
+        "ollama",
+        "nomic-embed-text:latest",
+        ["install the vpn client", "set up the vpn client", "weather"],
+    )
+    assert similarity["provider"] == "ollama"
+    assert similarity["model"] == "nomic-embed-text:latest"
+    assert similarity["model_id"] == "ollama:nomic-embed-text:latest"
+    assert similarity["dimensions"] == 8
+    assert len(similarity["matrix"]) == 3
+    assert all(
+        len(item["vector_values"]) == 8 for item in similarity["sentences"]
+    )
+
+    influence = influence_analysis(
+        "ollama",
+        "nomic-embed-text:latest",
+        "Install the VPN client and approve the MFA prompt.",
+        word="install",
+    )
+    assert influence["provider"] == "ollama"
+    assert influence["model_id"] == "ollama:nomic-embed-text:latest"
+    assert influence["dimensions"] == 8
+    assert len(influence["original_vector_values"]) == 8
+    assert len(influence["masked_vector_values"]) == 8

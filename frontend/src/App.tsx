@@ -4,7 +4,8 @@ import './App.css'
 import ChatComposer from './components/ChatComposer'
 import ChatHeader from './components/ChatHeader'
 import ErrorBanner from './components/ErrorBanner'
-import ExecutionPanel from './components/ExecutionPanel'
+import InspectorPanel from './components/inspector/InspectorPanel'
+import type { InspectorTabId } from './components/inspector/InspectorPanel'
 import MessageList from './components/MessageList'
 import PlatformConsole from './components/PlatformConsole'
 import Sidebar from './components/Sidebar'
@@ -34,6 +35,7 @@ export default function App() {
   const [studioModule, setStudioModule] = useState<StudioModuleId>('rag')
   const [executionOpen, setExecutionOpen] = useState(false)
   const [executionExpanded, setExecutionExpanded] = useState(false)
+  const [inspectorTab, setInspectorTab] = useState<InspectorTabId>('trace')
   const chatRef = useRef(chat)
 
   useEffect(() => {
@@ -100,6 +102,12 @@ export default function App() {
     setSidebarOpen(false)
   }
 
+  function handleInspectMessage(messageId: string): void {
+    setExecutionOpen(true)
+    setInspectorTab('trace')
+    chat.inspectMessage(messageId)
+  }
+
   return (
     <div
       className={classNames(
@@ -145,7 +153,12 @@ export default function App() {
           streaming={chat.streaming}
           demoMode={chat.demoMode}
           executionOpen={executionOpen}
-          onToggleExecution={() => setExecutionOpen((value) => !value)}
+          onToggleExecution={() => {
+            setExecutionOpen((value) => {
+              if (!value) setInspectorTab('trace')
+              return !value
+            })
+          }}
           onMenu={() => setSidebarOpen(true)}
           onNew={handleNewConversation}
           theme={theme}
@@ -163,6 +176,8 @@ export default function App() {
               ready={chat.ready}
               switching={chat.switching}
               streaming={chat.streaming}
+              onInspectMessage={handleInspectMessage}
+              inspectedMessageId={chat.execution.messageId}
             />
 
             <div className="composer-dock">
@@ -185,8 +200,10 @@ export default function App() {
           </div>
 
           {executionOpen ? (
-            <ExecutionPanel
-              key={chat.sessionId ?? 'execution'}
+            <InspectorPanel
+              key={chat.sessionId ?? 'inspector'}
+              activeTab={inspectorTab}
+              onTabChange={setInspectorTab}
               events={chat.execution.events}
               trace={chat.execution.trace}
               status={chat.execution.status}
@@ -197,6 +214,10 @@ export default function App() {
                 setExecutionExpanded((value) => !value)
               }
               onClose={() => setExecutionOpen(false)}
+              sessionId={chat.sessionId}
+              messages={chat.messages}
+              inspectedMessageId={chat.execution.messageId}
+              onInspectMessage={handleInspectMessage}
             />
           ) : null}
         </div>

@@ -6,6 +6,7 @@ import type {
   StudioChunkPreview,
   StudioDocumentDetail,
   StudioEmbeddingCandidate,
+  StudioEmbeddingModel,
   StudioEvaluationReport,
   StudioRagOverview,
   StudioRetrievalResponse,
@@ -15,6 +16,7 @@ import type {
 import { strategyExplanation } from './chunkingExplanation'
 import { ChunkBox, ChunkDetail } from './ChunkingPlayground'
 import EmbeddingLab, { CandidateCard } from './EmbeddingLab'
+import { preferredModelId } from './embeddingModelSelection'
 import RagDocumentInspector, { DocumentDetail } from './RagDocumentInspector'
 import { ReportView } from './EvaluationLabView'
 import RetrievalLab, { RetrievalResults } from './RetrievalLab'
@@ -495,6 +497,67 @@ describe('CandidateCard', () => {
   })
 })
 
+function embeddingModel(
+  overrides: Partial<StudioEmbeddingModel>,
+): StudioEmbeddingModel {
+  return {
+    id: 'fake:fake-hash-v1',
+    provider: 'fake',
+    provider_label: 'Offline hash probe',
+    model: 'fake-hash-v1',
+    local: true,
+    available: true,
+    reason: '',
+    dimensions: 128,
+    ...overrides,
+  }
+}
+
+describe('preferredModelId', () => {
+  const fake = embeddingModel({})
+  const gemini = embeddingModel({
+    id: 'gemini:gemini-embedding-2',
+    provider: 'gemini',
+    provider_label: 'Google Gemini',
+    model: 'gemini-embedding-2',
+    local: false,
+    dimensions: 1536,
+  })
+  const ollamaNomic = embeddingModel({
+    id: 'ollama:nomic-embed-text:latest',
+    provider: 'ollama',
+    provider_label: 'Local Ollama',
+    model: 'nomic-embed-text:latest',
+    dimensions: 768,
+  })
+  const ollamaOther = embeddingModel({
+    id: 'ollama:mxbai-embed-large:latest',
+    provider: 'ollama',
+    provider_label: 'Local Ollama',
+    model: 'mxbai-embed-large:latest',
+    dimensions: 1024,
+  })
+
+  it('prefers a verified local Ollama model when available', () => {
+    expect(preferredModelId([fake, gemini, ollamaOther, ollamaNomic])).toBe(
+      ollamaNomic.id,
+    )
+    expect(preferredModelId([fake, gemini, ollamaOther])).toBe(ollamaOther.id)
+    expect(
+      preferredModelId([
+        fake,
+        gemini,
+        { ...ollamaNomic, available: false },
+      ]),
+    ).toBe(gemini.id)
+  })
+
+  it('keeps the offline probe only as a clearly labeled fallback', () => {
+    expect(preferredModelId([fake])).toBe(fake.id)
+    expect(preferredModelId([fake, gemini])).toBe(gemini.id)
+  })
+})
+
 const UPLOAD: StudioUploadDocument = {
   id: 'upload-doc-1',
   document_id: 'upload-doc-1',
@@ -943,6 +1006,99 @@ describe('RetrievalLab', () => {
     expect(html).toContain('Technical retrieval details')
   })
 
+  it('renders real semantic upload retrieval with embeddings and cosine scores', () => {
+    const semantic: StudioRetrievalResponse = retrievalResponse({
+      sources_used: ['uploads'],
+      k: 4,
+      backend: 'uploads-semantic',
+      latency_ms: 9,
+      hits: [
+        {
+          document_id: 'doc-secret-1',
+          title: 'VPN Guide',
+          version: 'v1-secret',
+          chunk_id: 'chunk-secret-1',
+          snippet: 'Install the VPN client from the portal.',
+          section: 'Install',
+          score: 0.82,
+          rank: 1,
+          backend: 'uploads-semantic',
+        },
+      ],
+      hit_count: 1,
+      top_score: 0.82,
+      query_processing: {
+        original: 'reset vpn',
+        rewritten: null,
+        subqueries: null,
+        technique: 'basic',
+        backend: 'uploads-semantic',
+      },
+      embedding: {
+        available: true,
+        backend: 'ollama',
+        model: 'nomic-embed-text:latest',
+        model_id: 'ollama:nomic-embed-text:latest',
+        dimensions: 8,
+        vector_preview: [0.25, -0.125],
+        latency_ms: 3,
+        note: 'Query embedded with the same stored model (ollama:nomic-embed-text:latest) using 8 dimensions.',
+      },
+      notes: ['Upload retrieval used the stored session model.'],
+    })
+    const html = renderResults(semantic)
+    const visible = visibleText(html)
+
+    expect(visible).toContain('Semantic search over my uploads (embeddings)')
+    expect(visible).toContain('Semantic search (embeddings)')
+    expect(visible).toContain('Query embedding')
+    expect(visible).toContain(
+      'embedded your query into 8 dimensions before searching',
+    )
+    expect(visible).toContain(
+      'Query embedded with the same stored model (ollama:nomic-embed-text:latest) using 8 dimensions.',
+    )
+    expect(visible).toContain('0.820')
+    expect(visible).toContain('cosine similarities')
+    expect(visible).not.toContain('Keyword search (BM25)')
+    expect(visible).not.toContain('keyword matching (BM25)')
+    expect(html).toContain('0.25')
+  })
+
+  it('explains semantic availability in the upload form only for real embeddings', () => {
+    const bm25Html = renderToStaticMarkup(
+      createElement(RetrievalLab, {
+        document: { ...UPLOAD, chunk_count: 2 },
+        configuredAvailable: false,
+      }),
+    )
+    expect(visibleText(bm25Html)).toContain(
+      'Searches only the active chunks of this document with keyword matching (BM25). It is not embedded or vector-indexed here.',
+    )
+
+    const semanticHtml = renderToStaticMarkup(
+      createElement(RetrievalLab, {
+        document: {
+          ...UPLOAD,
+          chunk_count: 2,
+          embedding: {
+            status: 'completed',
+            provider: 'ollama',
+            provider_label: 'Ollama (local)',
+            model: 'nomic-embed-text',
+            model_id: 'ollama:nomic-embed-text',
+            dimensions: 8,
+            reason: '',
+          },
+        },
+        configuredAvailable: false,
+      }),
+    )
+    const visible = visibleText(semanticHtml)
+    expect(visible).toContain('semantic vector similarity')
+    expect(visible).toContain('Ollama (local) embedding model (nomic-embed-text)')
+  })
+
   it('reports a rewritten query and decomposition sub-queries exactly as executed', () => {
     const rewriteHtml = renderResults(
       retrievalResponse({
@@ -1080,6 +1236,24 @@ describe('RetrievalLab', () => {
 
   it('explains every score formula by backend and technique', () => {
     expect(scoreExplanation(retrievalResponse())).toContain('raw ÷ (raw + 1)')
+    expect(
+      scoreExplanation(
+        retrievalResponse({
+          source: 'uploads',
+          technique: 'basic',
+          backend: 'uploads-semantic',
+        }),
+      ),
+    ).toContain('cosine similarities')
+    expect(
+      scoreExplanation(
+        retrievalResponse({
+          source: 'uploads',
+          technique: 'basic',
+          backend: 'pgvector-upload',
+        }),
+      ),
+    ).toContain('not shared keywords')
     expect(
       scoreExplanation(
         retrievalResponse({

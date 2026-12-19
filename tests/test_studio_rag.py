@@ -2610,3 +2610,110 @@ def test_retrieval_rejects_query_vectors_from_a_different_model(
     )
     assert dimension_response.status_code == 502
     assert "dimension did not match" in dimension_response.json()["detail"]
+
+
+def test_retrieval_fails_explicitly_when_query_embedding_fails(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama_urlopen())
+    client = _client()
+    document_id = _upload_and_chunk_for_semantic(client)
+    generated = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": document_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert generated.status_code == 200, generated.text
+
+    def unreachable(*_args: Any, **_kwargs: Any):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    response = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install the vpn client",
+            "source": "uploads",
+            "document_id": document_id,
+        },
+    )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "Query embedding failed" in detail
+    assert "No fake-hash or lexical fallback was used" in detail
+
+
+def test_retrieval_rejects_mixed_embedding_models_between_uploads(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama_urlopen())
+    client = _client()
+    first_id = _upload_and_chunk_for_semantic(client)
+    second_id = _upload_and_chunk_for_semantic(client)
+    for document_id, model in (
+        (first_id, "nomic-embed-text:latest"),
+        (second_id, "mxbai-embed-large:latest"),
+    ):
+        generated = client.post(
+            "/api/studio/rag/embedding/generate",
+            json={
+                "document_id": document_id,
+                "provider": "ollama",
+                "model": model,
+            },
+        )
+        assert generated.status_code == 200, generated.text
+
+    unscoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={"query": "install the vpn client", "source": "uploads"},
+    )
+    assert unscoped.status_code == 502
+    assert "different embedding models" in unscoped.json()["detail"]
+
+    scoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install the vpn client",
+            "source": "uploads",
+            "document_id": first_id,
+        },
+    )
+    assert scoped.status_code == 200, scoped.text
+    scoped_body = scoped.json()
+    assert scoped_body["backend"] == "uploads-semantic"
+    assert scoped_body["embedding"]["model_id"] == (
+        "ollama:nomic-embed-text:latest"
+    )
+    assert scoped_body["embedding"]["dimensions"] == 8
+
+
+def test_retrieval_rejects_partial_real_embedding_coverage(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama_urlopen())
+    client = _client()
+    embedded_id = _upload_and_chunk_for_semantic(client)
+    _upload_and_chunk_for_semantic(client)
+    generated = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": embedded_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert generated.status_code == 200, generated.text
+
+    unscoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={"query": "install the vpn client", "source": "uploads"},
+    )
+    assert unscoped.status_code == 502
+    assert "others do not" in unscoped.json()["detail"]

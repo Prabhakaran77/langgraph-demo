@@ -47,7 +47,7 @@ const TECHNIQUES = [
     value: 'hybrid',
     label: 'Hybrid rank fusion',
     description:
-      'Search two ranked lists and fuse them with reciprocal-rank fusion. Over uploads both lists are keyword-based, so there are no vectors involved.',
+      'Search two ranked lists and fuse them with reciprocal-rank fusion. Over uploads without stored real embeddings both lists are keyword-based.',
   },
   {
     value: 'rerank',
@@ -70,11 +70,29 @@ function techniqueDescription(value: string): string {
   )
 }
 
+function isSemanticUploadBackend(backend?: string): boolean {
+  const value = (backend || '').toLowerCase()
+  return value.includes('semantic') || value === 'pgvector-upload'
+}
+
+function usedSemanticUploads(result: StudioRetrievalResponse): boolean {
+  if (isSemanticUploadBackend(result.backend)) return true
+  if (result.hits.some((hit) => isSemanticUploadBackend(hit.backend))) {
+    return true
+  }
+  return (result.notes ?? []).some((note) =>
+    note.toLowerCase().includes('stored session model'),
+  )
+}
+
 function friendlyBackend(backend?: string): string {
   const value = (backend || '').toLowerCase()
   if (!value) return 'Retriever'
   if (value === 'uploads-bm25' || value.includes('bm25')) {
     return 'Keyword search (BM25)'
+  }
+  if (isSemanticUploadBackend(value)) {
+    return 'Semantic search (embeddings)'
   }
   if (value === 'faiss') return 'FAISS vector search'
   if (value === 'pgvector') return 'pgvector vector search'
@@ -96,6 +114,9 @@ function techniqueRanLabel(result: StudioRetrievalResponse): string {
   const technique = result.query_processing?.technique || result.technique
   const backend = (result.backend || result.query_processing?.backend || '').toLowerCase()
   if (technique === 'basic') {
+    if (isSemanticUploadBackend(backend)) {
+      return 'Semantic search (embeddings)'
+    }
     return backend.includes('bm25') || result.source === 'uploads'
       ? 'BM25 keyword search'
       : 'Direct search'
@@ -108,9 +129,10 @@ function techniqueRanLabel(result: StudioRetrievalResponse): string {
     const uploadsOnly =
       (result.sources_used ?? [result.source]).length === 1 &&
       (result.sources_used ?? [result.source])[0] === 'uploads'
-    return uploadsOnly
-      ? 'Hybrid rank fusion (keyword lists only)'
-      : 'Hybrid rank fusion'
+    if (!uploadsOnly) return 'Hybrid rank fusion'
+    return usedSemanticUploads(result)
+      ? 'Hybrid rank fusion (semantic + keyword)'
+      : 'Hybrid rank fusion (keyword lists only)'
   }
   if (technique === 'rerank' || backend === 'reranked') return 'Lexical rerank'
   if (technique === 'advanced' || backend === 'advanced') {
@@ -314,7 +336,9 @@ export function RetrievalResults({
           ).map((item) => (
             <span className="learn-chip learn-chip--info" key={item}>
               {item === 'uploads'
-                ? 'Keyword search over my uploads (BM25)'
+                ? usedSemanticUploads(result)
+                  ? 'Semantic search over my uploads (embeddings)'
+                  : 'Keyword search over my uploads (BM25)'
                 : item === 'configured'
                   ? 'Shared knowledge base'
                   : friendlySource(item)}
@@ -512,6 +536,13 @@ export default function RetrievalLab({
   const documentId = document?.document_id || ''
   const documentTitle = document?.filename || document?.title || ''
   const hasChunks = Boolean(document && (document.chunk_count ?? 0) > 0)
+  const embedding = document?.embedding
+  const hasSemanticEmbeddings = Boolean(
+    embedding &&
+      embedding.status === 'completed' &&
+      embedding.provider &&
+      embedding.provider !== 'fake',
+  )
   const [query, setQuery] = useState('How do I install the VPN client?')
   const [k, setK] = useState('4')
   const [scope, setScope] = useState<'document' | 'corpus'>('document')
@@ -691,7 +722,9 @@ export default function RetrievalLab({
           </div>
           <p className="studio__muted">
             {scope === 'document'
-              ? 'Searches only the active chunks of this document with keyword matching (BM25). It is not embedded or vector-indexed here.'
+              ? hasSemanticEmbeddings
+                ? `Searches only the active chunks of this document with semantic vector similarity using its stored ${embedding?.provider_label || embedding?.provider || ''} embedding model${embedding?.model ? ` (${embedding.model})` : ''}.`
+                : 'Searches only the active chunks of this document with keyword matching (BM25). It is not embedded or vector-indexed here.'
               : configuredAvailable
                 ? 'Searches the shared knowledge base with the configured retriever. Shared corpus documents are read-only reference material.'
                 : 'No configured retriever is attached on this runtime, so the result will explain that it is unavailable.'}
@@ -715,8 +748,9 @@ export default function RetrievalLab({
             {scope === 'document' &&
             (technique === 'hybrid' || technique === 'advanced') ? (
               <p className="learn-note learn-note--warn">
-                Over this document there are no vectors involved, so hybrid
-                fusion combines two keyword-ranked lists only.
+                {hasSemanticEmbeddings
+                  ? 'Over this document hybrid fusion combines one semantic (vector) ranked list with one keyword-ranked list.'
+                  : 'Over this document there are no vectors involved, so hybrid fusion combines two keyword-ranked lists only.'}
               </p>
             ) : null}
           </details>

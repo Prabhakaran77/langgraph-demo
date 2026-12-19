@@ -6,11 +6,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from ..db import PROJECT_ROOT
 from ..rag.access import RetrievalAccess
+from . import inspector_kb
 from .analytics import inspect_analytics
 from .errors import StudioNotFoundError, StudioRequestError
 from .evaluation import (
@@ -49,6 +50,31 @@ class UploadBatchItem(BaseModel):
 
 class UploadBatchRequest(BaseModel):
     documents: List[UploadBatchItem] = Field(min_length=1, max_length=20)
+
+
+class InspectorReprocessRequest(BaseModel):
+    operation: Optional[str] = Field(default=None, max_length=40)
+    strategy: Optional[str] = Field(default=None, max_length=40)
+    chunk_size: Optional[int] = Field(default=None, ge=1, le=20_000)
+    chunk_overlap: Optional[int] = Field(default=None, ge=0, le=20_000)
+    boundary_policy: Optional[str] = Field(default=None, max_length=40)
+    provider: Optional[str] = Field(default=None, max_length=60)
+    model: Optional[str] = Field(default=None, max_length=200)
+    dimensions: Optional[int] = None
+    note: str = Field(default="", max_length=400)
+
+
+class InspectorReplaceRequest(BaseModel):
+    filename: str
+    content: Optional[str] = None
+    content_base64: Optional[str] = None
+    confirm: bool = False
+    note: str = Field(default="", max_length=400)
+
+
+class InspectorRollbackRequest(BaseModel):
+    version_id: str = Field(min_length=1, max_length=80)
+    note: str = Field(default="", max_length=400)
 
 
 class ChunkingRunRequest(BaseModel):
@@ -261,14 +287,61 @@ class StudioService:
         turn_id: str = "",
         surface: str = "chat",
     ) -> TraceRecorder:
+        model = str(getattr(self.runtime, "model_name", "") or "")
+        tool_descriptions: Dict[str, str] = {}
+        pricing: Optional[Dict[str, Any]] = None
+        context_window: Optional[int] = None
+        tools_registry = (
+            getattr(self.platform, "registry", None)
+            if self.platform is not None
+            else None
+        )
+        if tools_registry is not None and hasattr(tools_registry, "public"):
+            try:
+                for item in tools_registry.public():
+                    if not isinstance(item, dict):
+                        continue
+                    name = str(item.get("name") or "")
+                    description = str(item.get("description") or "")
+                    if name and description:
+                        tool_descriptions[name] = description[:400]
+            except Exception:
+                pass
+        providers = (
+            getattr(self.platform, "providers", None)
+            if self.platform is not None
+            else None
+        )
+        if providers is not None and hasattr(providers, "public"):
+            try:
+                for item in providers.public():
+                    if not isinstance(item, dict) or item.get("name") != model:
+                        continue
+                    if item.get("context_window"):
+                        context_window = int(item["context_window"])
+                    if (
+                        item.get("input_cost_per_1k") is not None
+                        or item.get("output_cost_per_1k") is not None
+                    ):
+                        pricing = {
+                            "input_cost_per_1k": item.get("input_cost_per_1k"),
+                            "output_cost_per_1k": item.get("output_cost_per_1k"),
+                            "source": "configured_model_spec",
+                        }
+                    break
+            except Exception:
+                pass
         return TraceRecorder(
             self.traces,
             access_fingerprint=access.fingerprint(),
             session_id=session_id,
             request_id=request_id,
             turn_id=turn_id,
-            model=str(getattr(self.runtime, "model_name", "")),
+            model=model,
             surface=surface,
+            tool_descriptions=tool_descriptions,
+            pricing=pricing,
+            context_window=context_window,
         )
 
     # -- overview ----------------------------------------------------------
@@ -756,6 +829,309 @@ def register_studio_routes(
             access, experiment_id=experiment_id
         )
 
+    # -- Agent Inspector: Knowledge Base management & explorers ----------
+    @app.get("/api/studio/inspector/kb")
+    def studio_inspector_kb(
+        http_request: Request,
+        search: str = Query(default="", max_length=200),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.kb_overview(service.rag, access, search=search)
+
+    @app.get("/api/studio/inspector/kb/embeddings")
+    def studio_inspector_kb_embeddings(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.embeddings_overview(service.rag, access)
+
+    @app.get("/api/studio/inspector/kb/documents/{document_id}/history")
+    def studio_inspector_kb_history(
+        document_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.document_history(service.rag, access, document_id)
+
+    @app.get("/api/studio/inspector/kb/documents/{document_id}/versions/compare")
+    def studio_inspector_kb_compare_versions(
+        document_id: str,
+        http_request: Request,
+        left: str = Query(min_length=1, max_length=80),
+        right: str = Query(min_length=1, max_length=80),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.compare_versions(
+            service.rag,
+            access,
+            document_id=document_id,
+            left=left,
+            right=right,
+        )
+
+    @app.post("/api/studio/inspector/kb/documents/{document_id}/reprocess")
+    def studio_inspector_kb_reprocess(
+        document_id: str,
+        payload: InspectorReprocessRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.reprocess_document(
+            service.rag,
+            access,
+            document_id=document_id,
+            operation=payload.operation,
+            strategy=payload.strategy,
+            chunk_size=payload.chunk_size,
+            chunk_overlap=payload.chunk_overlap,
+            boundary_policy=payload.boundary_policy,
+            provider=payload.provider,
+            model=payload.model,
+            dimensions=payload.dimensions,
+            note=payload.note,
+        )
+
+    @app.post("/api/studio/inspector/kb/documents/{document_id}/replace")
+    def studio_inspector_kb_replace(
+        document_id: str,
+        payload: InspectorReplaceRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.replace_document(
+            service.rag,
+            access,
+            document_id=document_id,
+            filename=payload.filename,
+            content=payload.content,
+            content_base64=payload.content_base64,
+            confirm=payload.confirm,
+            note=payload.note,
+        )
+
+    @app.post("/api/studio/inspector/kb/documents/{document_id}/rollback")
+    def studio_inspector_kb_rollback(
+        document_id: str,
+        payload: InspectorRollbackRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.rollback_document(
+            service.rag,
+            access,
+            document_id=document_id,
+            version_id=payload.version_id,
+            note=payload.note,
+        )
+
+    @app.delete("/api/studio/inspector/kb/documents/{document_id}")
+    def studio_inspector_kb_delete(
+        document_id: str,
+        http_request: Request,
+        confirm: bool = Query(default=False),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.delete_document(
+            service.rag,
+            access,
+            document_id=document_id,
+            confirm=confirm,
+        )
+
+    @app.get("/api/studio/inspector/kb/documents/{document_id}/file")
+    def studio_inspector_kb_file(
+        document_id: str,
+        http_request: Request,
+        download: bool = Query(default=False),
+    ) -> Response:
+        access = context(http_request)
+        payload = inspector_kb.document_file(
+            service.rag, access, document_id=document_id
+        )
+        disposition = "attachment" if download else "inline"
+        safe_name = str(payload.get("filename") or "document").replace('"', "")
+        headers = {
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "Cache-Control": "no-store",
+            "X-Nexus-Source-Collection": str(payload.get("source_collection") or ""),
+            "X-Nexus-Reconstructed": (
+                "true" if payload.get("reconstructed") else "false"
+            ),
+        }
+        return Response(
+            content=payload["content"],
+            media_type=str(payload.get("media_type") or "application/octet-stream"),
+            headers=headers,
+        )
+
+    @app.get("/api/studio/inspector/kb/documents/{document_id}/chunks")
+    def studio_inspector_kb_chunks(
+        document_id: str,
+        http_request: Request,
+        search: str = Query(default="", max_length=400),
+        section: str = Query(default="", max_length=300),
+        page_number: Optional[int] = Query(default=None, ge=1),
+        strategy: str = Query(default="", max_length=60),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=25, ge=1, le=200),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.list_chunks(
+            service.rag,
+            access,
+            document_id=document_id,
+            search=search,
+            section=section,
+            page_number=page_number,
+            strategy=strategy,
+            page=page,
+            page_size=page_size,
+        )
+
+    @app.get(
+        "/api/studio/inspector/kb/documents/{document_id}/chunks/{chunk_id}"
+    )
+    def studio_inspector_kb_chunk_detail(
+        document_id: str, chunk_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.chunk_detail(
+            service.rag, access, document_id=document_id, chunk_id=chunk_id
+        )
+
+    @app.get("/api/studio/inspector/kb/documents/{document_id}/embeddings")
+    def studio_inspector_kb_document_embeddings(
+        document_id: str,
+        http_request: Request,
+        include_values: bool = Query(default=True),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.document_embeddings(
+            service.rag,
+            access,
+            document_id=document_id,
+            include_values=include_values,
+        )
+
+    # -- Agent Inspector: execution performance & cost summary ------------
+    @app.get("/api/studio/inspector/performance")
+    def studio_inspector_performance(
+        http_request: Request,
+        session_id: str = Query(default="", max_length=120),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        summaries = service.traces.list_for_access(
+            access.fingerprint(), limit=limit, session_id=session_id
+        )
+        history: List[Dict[str, Any]] = []
+        total_duration = 0.0
+        total_tokens = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        total_llm_calls = 0
+        total_tool_calls = 0
+        total_nodes = 0
+        total_retries = 0
+        cost_total = 0.0
+        cost_available_count = 0
+        status_counts: Dict[str, int] = {}
+        providers_models: Dict[str, int] = {}
+        for summary in summaries:
+            detail = service.traces.get_for_access(
+                str(summary.get("trace_id") or ""), access.fingerprint()
+            )
+            tokens = dict(summary.get("token_totals") or {})
+            for key in total_tokens:
+                try:
+                    total_tokens[key] += int(tokens.get(key) or 0)
+                except (TypeError, ValueError):
+                    pass
+            duration = float(summary.get("duration_ms") or 0.0)
+            total_duration += duration
+            total_llm_calls += int(summary.get("llm_calls") or 0)
+            total_tool_calls += int(summary.get("tool_calls") or 0)
+            total_nodes += int(summary.get("node_count") or 0)
+            total_retries += int(summary.get("correction_attempts") or 0)
+            status = str(summary.get("status") or "unknown")
+            status_counts[status] = status_counts.get(status, 0) + 1
+            cost = dict(summary.get("cost") or {})
+            if cost.get("available") and cost.get("amount_usd") is not None:
+                cost_total += float(cost["amount_usd"])
+                cost_available_count += 1
+            call_details: List[Dict[str, Any]] = []
+            if detail is not None:
+                debug = detail.get("debug") or {}
+                for call in ((debug.get("llm") or {}).get("calls") or []):
+                    if not isinstance(call, dict):
+                        continue
+                    provider = str(call.get("provider") or "unknown")
+                    model = str(call.get("model") or "unknown")
+                    key = f"{provider}/{model}"
+                    providers_models[key] = providers_models.get(key, 0) + 1
+                    call_details.append(
+                        {
+                            "id": call.get("id"),
+                            "node": call.get("node"),
+                            "provider": provider,
+                            "model": model,
+                            "status": call.get("status"),
+                            "latency_ms": call.get("latency_ms"),
+                            "usage": dict(call.get("usage") or {}),
+                        }
+                    )
+            history.append(
+                {
+                    "trace_id": summary.get("trace_id"),
+                    "request_id": summary.get("request_id"),
+                    "turn_id": summary.get("turn_id"),
+                    "session_id": summary.get("session_id"),
+                    "status": status,
+                    "started_at": summary.get("started_at"),
+                    "finished_at": summary.get("finished_at"),
+                    "duration_ms": duration,
+                    "model": summary.get("model"),
+                    "token_totals": tokens,
+                    "llm_calls": int(summary.get("llm_calls") or 0),
+                    "tool_calls": int(summary.get("tool_calls") or 0),
+                    "correction_attempts": int(
+                        summary.get("correction_attempts") or 0
+                    ),
+                    "verification": summary.get("verification"),
+                    "cost": cost,
+                    "providers_models": call_details,
+                }
+            )
+        count = len(history)
+        return {
+            "available": True,
+            "session_id": str(session_id or "").strip(),
+            "count": count,
+            "summary": {
+                "traces": count,
+                "total_duration_ms": round(total_duration, 2),
+                "avg_duration_ms": round(total_duration / count, 2) if count else 0.0,
+                "token_totals": total_tokens,
+                "llm_calls": total_llm_calls,
+                "tool_calls": total_tool_calls,
+                "node_count": total_nodes,
+                "retry_count": total_retries,
+                "status_counts": status_counts,
+                "providers_models": providers_models,
+                "estimated_cost_usd": round(cost_total, 6)
+                if cost_available_count
+                else None,
+                "cost_available_traces": cost_available_count,
+                "cost_note": (
+                    "Cost is an estimate from configured model prices and actual "
+                    "reported token usage; unavailable when pricing metadata is "
+                    "missing."
+                ),
+            },
+            "history": history,
+            "process_local": True,
+            "scope": "access_fingerprint",
+            "note": (
+                "Conversation-level performance is aggregated from real traces "
+                "owned by the caller; no token or cost values are invented."
+            ),
+        }
+
     # -- Workflow / Tools / LLM -------------------------------------------
     @app.get("/api/studio/workflow")
     def studio_workflow(http_request: Request) -> Dict[str, Any]:
@@ -863,14 +1239,27 @@ def register_studio_routes(
     def studio_traces(
         http_request: Request,
         limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        session_id: str = "",
     ) -> Dict[str, Any]:
         access = context(http_request)
-        items = service.traces.list_for_access(access.fingerprint(), limit=limit)
+        items = service.traces.list_for_access(
+            access.fingerprint(),
+            limit=limit,
+            session_id=session_id,
+            offset=offset,
+        )
+        total = service.traces.count_for_access(
+            access.fingerprint(), session_id=session_id
+        )
         return {
             "available": True,
             "traces": items,
             "count": len(items),
+            "total": total,
             "limit": limit,
+            "offset": offset,
+            "session_id": str(session_id or "").strip(),
             "store": service.traces.stats(),
             "process_local": True,
             "scope": "access_fingerprint",

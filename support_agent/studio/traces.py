@@ -26,6 +26,8 @@ from langchain_core.callbacks import BaseCallbackHandler
 
 MAX_TRACES = 250
 MAX_SPANS_PER_TRACE = 300
+MAX_STAGES_PER_TRACE = 80
+MAX_ROUTING_DECISIONS = 80
 MAX_STATE_KEYS = 20
 MAX_CITATION_RECORDS = 25
 MAX_CAPTURE_MESSAGE = 6000
@@ -137,6 +139,417 @@ def _bounded_capture(value: Any, limit: int = MAX_CAPTURE_MESSAGE) -> str:
     return text[:limit] + f"\n…[truncated {len(text) - limit} characters]"
 
 
+def _safe_metadata(value: Any, depth: int = 0) -> Dict[str, Any]:
+    """Return a bounded, redacted JSON-safe mapping for stage/decision facts."""
+
+    if not isinstance(value, Mapping) or depth > 3:
+        return {}
+    cleaned: Dict[str, Any] = {}
+    for key, item in list(value.items())[:24]:
+        name = str(key)[:60]
+        if not name:
+            continue
+        if item is None or isinstance(item, (bool, int)):
+            cleaned[name] = item
+        elif isinstance(item, float):
+            if item == item and item not in (float("inf"), float("-inf")):
+                cleaned[name] = round(item, 6)
+        elif isinstance(item, str):
+            cleaned[name] = _bounded_capture(item, 400)
+        elif isinstance(item, Mapping) and depth < 2:
+            nested = _safe_metadata(item, depth + 1)
+            if nested:
+                cleaned[name] = nested
+        elif isinstance(item, Sequence) and not isinstance(item, (str, bytes)):
+            values: List[Any] = []
+            for entry in list(item)[:16]:
+                if entry is None or isinstance(entry, (bool, int, float)):
+                    values.append(entry)
+                elif isinstance(entry, str):
+                    values.append(_bounded_capture(entry, 200))
+                elif isinstance(entry, Mapping) and depth < 2:
+                    nested = _safe_metadata(entry, depth + 1)
+                    if nested:
+                        values.append(nested)
+            cleaned[name] = values
+    return cleaned
+
+
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?i)(password|passcode|secret|token|api[_-]?key|authorization|cookie|"
+    r"credential|private[_-]?key|session[_-]?key|otp|pin|ssn|credit[_-]?card)"
+)
+
+
+def _sanitize_value(value: Any, *, depth: int = 0, limit: int = 400) -> Any:
+    """Recursively redact sensitive keys and bound arbitrary tool values."""
+
+    if depth > 3:
+        return "[truncated]"
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        if value == value and value not in (float("inf"), float("-inf")):
+            return round(value, 6)
+        return None
+    if isinstance(value, str):
+        return _bounded_capture(value, limit)
+    if isinstance(value, Mapping):
+        cleaned: Dict[str, Any] = {}
+        for key, item in list(value.items())[:24]:
+            name = str(key)[:80]
+            if not name:
+                continue
+            if _SENSITIVE_KEY_RE.search(name):
+                cleaned[name] = REDACTED
+            else:
+                cleaned[name] = _sanitize_value(
+                    item, depth=depth + 1, limit=limit
+                )
+        return cleaned
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return [
+            _sanitize_value(item, depth=depth + 1, limit=limit)
+            for item in list(value)[:24]
+        ]
+    return _bounded_capture(str(value), limit)
+
+
+def _sanitize_tool_args(args: Any) -> Dict[str, Any]:
+    if not isinstance(args, Mapping):
+        return {}
+    sanitized = _sanitize_value(dict(args), limit=300)
+    return sanitized if isinstance(sanitized, dict) else {}
+
+
+def _prompt_role_label(role: str) -> str:
+    lowered = str(role or "").strip().lower()
+    if lowered in {"system", "developer"}:
+        return lowered
+    if lowered in {"human", "user"}:
+        return "user"
+    if lowered in {"ai", "assistant"}:
+        return "assistant"
+    if lowered in {"tool", "function", "toolmessage"}:
+        return "tool"
+    if lowered == "prompt" or lowered.startswith("prompt["):
+        return "prompt"
+    return lowered or "message"
+
+
+def _prompt_sections(messages: Any) -> List[Dict[str, Any]]:
+    sections: List[Dict[str, Any]] = []
+    if not isinstance(messages, Sequence) or isinstance(messages, (str, bytes)):
+        return sections
+    for index, message in enumerate(list(messages)):
+        if not isinstance(message, Mapping):
+            continue
+        role = _prompt_role_label(str(message.get("role") or ""))
+        content = str(message.get("content") or "")
+        section: Dict[str, Any] = {
+            "index": index,
+            "role": role,
+            "label": f"{role} message #{index + 1}",
+            "content": content,
+            "chars": len(content),
+            "tokens": None,
+            "token_note": "Per-section token counts are not reported by the provider.",
+            "source": "provider_request_capture",
+            "reconstructed": False,
+        }
+        if message.get("tool_calls"):
+            section["tool_calls"] = copy.deepcopy(message.get("tool_calls"))
+        sections.append(section)
+    return sections
+
+
+def _derive_prompt_inspector(debug: Mapping[str, Any]) -> Dict[str, Any]:
+    calls_raw = (
+        ((debug.get("llm") or {}).get("calls"))
+        if isinstance(debug, Mapping)
+        else None
+    )
+    calls: List[Dict[str, Any]] = []
+    if isinstance(calls_raw, Sequence) and not isinstance(calls_raw, (str, bytes)):
+        for call in list(calls_raw)[:MAX_CAPTURE_LLM_CALLS]:
+            if not isinstance(call, Mapping):
+                continue
+            sections = _prompt_sections(call.get("messages"))
+            calls.append(
+                {
+                    "id": call.get("id"),
+                    "node": call.get("node"),
+                    "attempt": call.get("attempt"),
+                    "model": call.get("model"),
+                    "provider": call.get("provider"),
+                    "status": call.get("status"),
+                    "latency_ms": call.get("latency_ms"),
+                    "parameters": copy.deepcopy(call.get("parameters") or {}),
+                    "sections": sections,
+                    "message_count": len(sections),
+                    "total_chars": sum(item["chars"] for item in sections),
+                    "response": call.get("response") or "",
+                    "tool_calls": copy.deepcopy(call.get("tool_calls") or []),
+                    "usage": copy.deepcopy(call.get("usage") or {}),
+                    "error_type": call.get("error_type"),
+                    "source": "langchain_callback_provider_request",
+                    "reconstructed": False,
+                }
+            )
+    context_runs = (
+        ((debug.get("context") or {}).get("runs"))
+        if isinstance(debug, Mapping)
+        else None
+    )
+    context_sections: List[Dict[str, Any]] = []
+    if isinstance(context_runs, Sequence) and not isinstance(
+        context_runs, (str, bytes)
+    ):
+        for index, item in enumerate(list(context_runs)[: MAX_CAPTURE_ATTEMPTS * 2]):
+            if not isinstance(item, Mapping):
+                continue
+            combined = str(item.get("combined") or "")
+            context_sections.append(
+                {
+                    "index": index,
+                    "label": f"Retrieved/tool context run #{index + 1}",
+                    "role": "retrieved_context",
+                    "content": combined,
+                    "chars": len(combined),
+                    "tokens": None,
+                    "source": "tool_result_context_assembly",
+                    "reconstructed": False,
+                    "retrieval_run_ids": list(
+                        item.get("retrieval_run_ids") or []
+                    ),
+                }
+            )
+    return {
+        "available": bool(calls),
+        "reason": (
+            "" if calls else "No LLM callback request was captured for this trace."
+        ),
+        "calls": calls,
+        "context_sections": context_sections,
+        "tool_definitions_captured": False,
+        "tool_definitions_note": (
+            "Only the tool count reported by the callback is captured; full "
+            "tool JSON schemas were not available in the callback metadata."
+        ),
+        "not_captured": [
+            "Hidden chain-of-thought and private model reasoning.",
+            "Tokenizer-level per-section token counts.",
+            "Exact provider-side prompt mutation or hidden system injection.",
+        ],
+    }
+
+
+def _derive_token_inspector(
+    data: Mapping[str, Any], debug: Mapping[str, Any]
+) -> Dict[str, Any]:
+    totals = _tokens_from_mapping(data.get("token_totals"))
+    calls_raw = (
+        ((debug.get("llm") or {}).get("calls"))
+        if isinstance(debug, Mapping)
+        else None
+    )
+    calls: List[Dict[str, Any]] = []
+    if isinstance(calls_raw, Sequence) and not isinstance(calls_raw, (str, bytes)):
+        for call in list(calls_raw)[:MAX_CAPTURE_LLM_CALLS]:
+            if not isinstance(call, Mapping):
+                continue
+            usage = _tokens_from_mapping(call.get("usage"))
+            calls.append(
+                {
+                    "id": call.get("id"),
+                    "node": call.get("node"),
+                    "model": call.get("model"),
+                    "provider": call.get("provider"),
+                    "input_tokens": usage["input_tokens"],
+                    "output_tokens": usage["output_tokens"],
+                    "total_tokens": usage["total_tokens"],
+                    "usage_reported": any(usage.values()),
+                    "latency_ms": call.get("latency_ms"),
+                    "status": call.get("status"),
+                }
+            )
+    context_raw = (
+        ((debug.get("context") or {}).get("runs"))
+        if isinstance(debug, Mapping)
+        else None
+    )
+    context_runs: List[Dict[str, Any]] = []
+    if isinstance(context_raw, Sequence) and not isinstance(
+        context_raw, (str, bytes)
+    ):
+        for item in list(context_raw)[: MAX_CAPTURE_ATTEMPTS * 2]:
+            if not isinstance(item, Mapping):
+                continue
+            context_runs.append(
+                {
+                    "id": item.get("id"),
+                    "attempt": item.get("attempt"),
+                    "chars": item.get("chars"),
+                    "input_tokens": item.get("input_tokens"),
+                    "llm_call_id": item.get("llm_call_id"),
+                    "context_window": item.get("context_window"),
+                    "truncation": item.get("truncation"),
+                    "deduplication": item.get("deduplication"),
+                }
+            )
+    window = data.get("context_window")
+    context_limit = int(window) if isinstance(window, int) and window > 0 else None
+    remaining = (
+        max(0, context_limit - totals["input_tokens"])
+        if context_limit is not None and totals["input_tokens"] > 0
+        else None
+    )
+    return {
+        "usage_available": any(totals.values()),
+        "totals": totals,
+        "calls": calls,
+        "context_runs": context_runs,
+        "context_limit": context_limit,
+        "context_window_source": (
+            "configured_model_spec" if context_limit is not None else "unavailable"
+        ),
+        "remaining_context_tokens": remaining,
+        "tokenizer": {
+            "exact_token_ids": False,
+            "reason": (
+                "The runtime receives aggregate usage metadata only; exact "
+                "token IDs and the provider tokenizer are not exposed."
+            ),
+        },
+        "truncation": {
+            "decisions": [],
+            "captured": False,
+            "reason": (
+                "Provider-side truncation decisions are not reported; context "
+                "runs without provider metadata are labeled unknown."
+            ),
+        },
+        "not_captured": [
+            "System/history/retrieval-output per-section token split unless "
+            "explicitly reported by the provider.",
+            "Exact token IDs and tokenizer vocabulary.",
+            "Provider context-window size unless a matching model spec is configured.",
+        ],
+    }
+
+
+def _derive_graph_path(data: Mapping[str, Any]) -> Dict[str, Any]:
+    spans = data.get("spans") or []
+    node_spans = [
+        span
+        for span in spans
+        if isinstance(span, Mapping) and span.get("kind") == "node"
+    ]
+    node_spans = sorted(
+        node_spans,
+        key=lambda span: str(span.get("started_at") or ""),
+    )
+    executed: List[Dict[str, Any]] = []
+    transitions: List[Dict[str, Any]] = []
+    for span in node_spans:
+        attrs = (
+            span.get("attributes")
+            if isinstance(span.get("attributes"), Mapping)
+            else {}
+        )
+        route_from = str(attrs.get("route_from") or "")
+        node_id = str(span.get("name") or "")
+        if not node_id:
+            continue
+        entry = {
+            "node": node_id,
+            "status": span.get("status") or "unknown",
+            "route_from": route_from or None,
+            "started_at": span.get("started_at"),
+            "ended_at": span.get("ended_at"),
+            "duration_ms": span.get("duration_ms"),
+            "source": span.get("source"),
+            "conditional": route_from in {"executor", "evaluator", "correction"},
+            "state_changes": copy.deepcopy(attrs.get("state_changes") or {}),
+        }
+        executed.append(entry)
+        if route_from and route_from != "start":
+            transitions.append(
+                {
+                    "source": route_from,
+                    "target": node_id,
+                    "conditional": entry["conditional"],
+                    "status": entry["status"],
+                    "occurred_at": span.get("started_at"),
+                }
+            )
+    return {
+        "available": bool(executed),
+        "executed_nodes": executed,
+        "transitions": transitions,
+        "executed_node_names": [item["node"] for item in executed],
+        "failed_nodes": [
+            item["node"] for item in executed if item["status"] == "failed"
+        ],
+        "note": (
+            "Executed path comes from real node callback/update spans; graph "
+            "topology is read from the compiled LangGraph on /api/studio/workflow."
+        ),
+    }
+
+
+def _derive_cost(data: Mapping[str, Any]) -> Dict[str, Any]:
+    totals = _tokens_from_mapping(data.get("token_totals"))
+    pricing = data.get("pricing")
+    if not isinstance(pricing, Mapping):
+        return {
+            "available": False,
+            "estimated": True,
+            "amount_usd": None,
+            "reason": (
+                "No matching model pricing metadata is configured for this "
+                "runtime, so cost cannot be estimated."
+            ),
+        }
+    input_price = pricing.get("input_cost_per_1k")
+    output_price = pricing.get("output_cost_per_1k")
+    if not any(totals.values()) or input_price is None or output_price is None:
+        return {
+            "available": False,
+            "estimated": True,
+            "amount_usd": None,
+            "reason": (
+                "Actual token usage or configured pricing metadata is missing."
+            ),
+        }
+    try:
+        amount = (
+            totals["input_tokens"] * float(input_price)
+            + totals["output_tokens"] * float(output_price)
+        ) / 1000.0
+        return {
+            "available": True,
+            "estimated": True,
+            "amount_usd": round(amount, 6),
+            "input_cost_per_1k": float(input_price),
+            "output_cost_per_1k": float(output_price),
+            "pricing_source": str(
+                pricing.get("source") or "configured_model_spec"
+            ),
+            "reason": (
+                "Estimated from actual reported token usage multiplied by the "
+                "configured per-1k model prices. Not a provider invoice."
+            ),
+        }
+    except (TypeError, ValueError):
+        return {
+            "available": False,
+            "estimated": True,
+            "amount_usd": None,
+            "reason": "Configured pricing metadata is malformed.",
+        }
+
+
 def _message_text(content: Any) -> str:
     """Flatten text content blocks; never inspect reasoning channels."""
 
@@ -246,6 +659,11 @@ class TraceStore:
                 }
                 for span in data.get("spans") or []
             ]
+            debug = copy.deepcopy(data.get("debug") or {})
+            prompt = _derive_prompt_inspector(debug)
+            tokens = _derive_token_inspector(data, debug)
+            graph_path = _derive_graph_path(data)
+            cost = _derive_cost(data)
             return {
                 "trace_id": data["trace_id"],
                 "session_id": data.get("session_id", ""),
@@ -271,8 +689,17 @@ class TraceStore:
                 "citations": int(data.get("citations") or 0),
                 "approval_required": bool(data.get("approval_required")),
                 "error_type": data.get("error_type"),
-                "debug": copy.deepcopy(data.get("debug") or {}),
+                "debug": debug,
                 "spans": spans,
+                "stages": copy.deepcopy(list(data.get("stages") or [])),
+                "stage_count": len(data.get("stages") or []),
+                "routing": copy.deepcopy(dict(data.get("routing") or {})),
+                "tools": copy.deepcopy(list(data.get("tools") or [])),
+                "tool_count_detail": len(data.get("tools") or []),
+                "prompt": copy.deepcopy(prompt),
+                "tokens": copy.deepcopy(tokens),
+                "graph_path": copy.deepcopy(graph_path),
+                "cost": copy.deepcopy(cost),
                 "process_local": True,
             }
 
@@ -280,6 +707,13 @@ class TraceStore:
         payload = self.snapshot(record)
         payload.pop("spans", None)
         payload.pop("debug", None)
+        payload.pop("stages", None)
+        payload.pop("routing", None)
+        payload.pop("tools", None)
+        payload.pop("prompt", None)
+        payload.pop("tokens", None)
+        payload.pop("graph_path", None)
+        payload.pop("cost", None)
         return payload
 
     def _ordered_records(self) -> List[TraceRecord]:
@@ -291,18 +725,32 @@ class TraceStore:
             )
 
     def list_for_access(
-        self, access_fingerprint: str, limit: int = 50
+        self,
+        access_fingerprint: str,
+        limit: int = 50,
+        *,
+        session_id: str = "",
+        offset: int = 0,
     ) -> List[Dict[str, Any]]:
         fingerprint = str(access_fingerprint or "").strip()
         if not fingerprint:
             return []
         limit = max(1, min(200, int(limit)))
+        offset = max(0, int(offset))
+        wanted_session = str(session_id or "").strip()
         results: List[Dict[str, Any]] = []
+        matched = 0
         for record in self._ordered_records():
             with record.lock:
                 if record.data.get("access_fingerprint") != fingerprint:
                     continue
+                if wanted_session and record.data.get("session_id") != wanted_session:
+                    continue
+            if matched < offset:
+                matched += 1
+                continue
             results.append(self.summary_for(record))
+            matched += 1
             if len(results) >= limit:
                 break
         return results
@@ -334,17 +782,23 @@ class TraceStore:
             details.append(self.snapshot(record))
         return details
 
-    def count_for_access(self, access_fingerprint: str) -> int:
+    def count_for_access(
+        self, access_fingerprint: str, *, session_id: str = ""
+    ) -> int:
         fingerprint = str(access_fingerprint or "").strip()
         if not fingerprint:
             return 0
+        wanted_session = str(session_id or "").strip()
         count = 0
         with self._lock:
             records = list(self._records.values())
         for record in records:
             with record.lock:
-                if record.data.get("access_fingerprint") == fingerprint:
-                    count += 1
+                if record.data.get("access_fingerprint") != fingerprint:
+                    continue
+                if wanted_session and record.data.get("session_id") != wanted_session:
+                    continue
+                count += 1
         return count
 
     def stats(self) -> Dict[str, Any]:
@@ -370,13 +824,39 @@ class TraceRecorder:
         turn_id: str = "",
         model: str = "",
         surface: str = "chat",
+        tool_descriptions: Optional[Mapping[str, str]] = None,
+        pricing: Optional[Mapping[str, Any]] = None,
+        context_window: Optional[int] = None,
     ) -> None:
         self._store = store
+        self._tool_descriptions: Dict[str, str] = {}
+        if isinstance(tool_descriptions, Mapping):
+            for key, value in list(tool_descriptions.items())[:100]:
+                name = _safe_label(key, 100)
+                if name and isinstance(value, str) and value.strip():
+                    self._tool_descriptions[name] = value.strip()[:400]
+        clean_pricing: Optional[Dict[str, Any]] = None
+        if isinstance(pricing, Mapping) and (
+            pricing.get("input_cost_per_1k") is not None
+            or pricing.get("output_cost_per_1k") is not None
+        ):
+            clean_pricing = {
+                "input_cost_per_1k": pricing.get("input_cost_per_1k"),
+                "output_cost_per_1k": pricing.get("output_cost_per_1k"),
+                "source": _safe_label(pricing.get("source") or "", 80),
+            }
+        self._context_window = (
+            int(context_window)
+            if isinstance(context_window, int) and context_window > 0
+            else None
+        )
         self._started = time.perf_counter()
         self._finished = False
         self._sequence = store.next_sequence()
         self._spans_by_run: Dict[str, str] = {}
         self._span_starts: Dict[str, float] = {}
+        self._stage_starts: Dict[str, float] = {}
+        self._stage_by_run: Dict[str, str] = {}
         self._callback_nodes: set = set()
         self._seen_state_keys: set = set()
         self._last_node = ""
@@ -470,6 +950,18 @@ class TraceRecorder:
                 "approval_required": False,
                 "error_type": None,
                 "debug": self._debug_payload,
+                "pricing": clean_pricing,
+                "context_window": self._context_window,
+                "tools": [],
+                "stages": [],
+                "routing": {
+                    "decisions": [],
+                    "not_captured": [
+                        "Hidden chain-of-thought or private model reasoning is "
+                        "never captured. Decision reasons only include explicit "
+                        "structured outputs, graph edges, or tool metadata.",
+                    ],
+                },
                 "_sequence": self._sequence,
             }
         )
@@ -487,6 +979,186 @@ class TraceRecorder:
     @property
     def callback_handler(self) -> BaseCallbackHandler:
         return self._handler
+
+    # -- lifecycle stages & routing decisions -----------------------------
+    def begin_stage(
+        self,
+        stage: str,
+        *,
+        label: str = "",
+        input_summary: str = "",
+        metadata: Optional[Mapping[str, Any]] = None,
+    ) -> str:
+        """Start a real lifecycle stage and return its identifier."""
+
+        try:
+            with self._record.lock:
+                if self._finished:
+                    return ""
+                stages = self._record.data["stages"]
+                if len(stages) >= MAX_STAGES_PER_TRACE:
+                    return ""
+                stage_id = f"st_{uuid.uuid4().hex[:12]}"
+                entry = {
+                    "id": stage_id,
+                    "stage": _safe_label(stage, 60) or "stage",
+                    "label": _safe_label(label, 100)
+                    or _safe_label(stage, 100).replace("_", " ").title(),
+                    "status": "running",
+                    "started_at": _now_iso(),
+                    "ended_at": None,
+                    "duration_ms": None,
+                    "input_summary": _bounded_capture(input_summary, 600),
+                    "output_summary": "",
+                    "metadata": _safe_metadata(metadata),
+                    "errors": [],
+                    "retries": 0,
+                }
+                stages.append(entry)
+                self._stage_starts[stage_id] = time.perf_counter()
+                return stage_id
+        except Exception:
+            pass
+        return ""
+
+    def end_stage(
+        self,
+        stage_id: str,
+        *,
+        status: str = "success",
+        output_summary: str = "",
+        metadata: Optional[Mapping[str, Any]] = None,
+        errors: Optional[Sequence[Any]] = None,
+        retries: Optional[int] = None,
+    ) -> None:
+        try:
+            if not stage_id:
+                return
+            with self._record.lock:
+                entry = next(
+                    (
+                        item
+                        for item in self._record.data.get("stages", [])
+                        if item.get("id") == stage_id
+                    ),
+                    None,
+                )
+                if entry is None:
+                    return
+                started = self._stage_starts.pop(stage_id, None)
+                entry["status"] = _safe_label(status, 24) or "success"
+                entry["ended_at"] = _now_iso()
+                if started is not None:
+                    entry["duration_ms"] = round(
+                        (time.perf_counter() - started) * 1000, 2
+                    )
+                if output_summary:
+                    entry["output_summary"] = _bounded_capture(output_summary, 800)
+                if metadata:
+                    entry["metadata"] = {
+                        **dict(entry.get("metadata") or {}),
+                        **_safe_metadata(metadata),
+                    }
+                if errors:
+                    entry["errors"] = [
+                        _bounded_capture(item, 300)
+                        for item in list(errors)[:8]
+                        if str(item or "").strip()
+                    ]
+                if retries is not None:
+                    entry["retries"] = max(0, int(retries))
+        except Exception:
+            pass
+
+    def record_stage(
+        self,
+        stage: str,
+        *,
+        status: str = "success",
+        label: str = "",
+        input_summary: str = "",
+        output_summary: str = "",
+        metadata: Optional[Mapping[str, Any]] = None,
+        errors: Optional[Sequence[Any]] = None,
+        retries: int = 0,
+        duration_ms: float = 0.0,
+    ) -> None:
+        """Record an instantaneous, already-completed lifecycle stage."""
+
+        try:
+            with self._record.lock:
+                if self._finished:
+                    return
+                stages = self._record.data["stages"]
+                if len(stages) >= MAX_STAGES_PER_TRACE:
+                    return
+                stages.append(
+                    {
+                        "id": f"st_{uuid.uuid4().hex[:12]}",
+                        "stage": _safe_label(stage, 60) or "stage",
+                        "label": _safe_label(label, 100)
+                        or _safe_label(stage, 100).replace("_", " ").title(),
+                        "status": _safe_label(status, 24) or "success",
+                        "started_at": _now_iso(),
+                        "ended_at": _now_iso(),
+                        "duration_ms": round(max(0.0, float(duration_ms or 0.0)), 2),
+                        "input_summary": _bounded_capture(input_summary, 600),
+                        "output_summary": _bounded_capture(output_summary, 800),
+                        "metadata": _safe_metadata(metadata),
+                        "errors": [
+                            _bounded_capture(item, 300)
+                            for item in list(errors or [])[:8]
+                            if str(item or "").strip()
+                        ],
+                        "retries": max(0, int(retries or 0)),
+                    }
+                )
+        except Exception:
+            pass
+
+    def record_routing_decision(
+        self,
+        *,
+        source: str,
+        decision: str,
+        selected: Optional[Sequence[str]] = None,
+        reason: str = "",
+        reason_available: Optional[bool] = None,
+        metadata: Optional[Mapping[str, Any]] = None,
+    ) -> None:
+        try:
+            with self._record.lock:
+                if self._finished:
+                    return
+                routing = self._record.data.setdefault(
+                    "routing", {"decisions": [], "not_captured": []}
+                )
+                decisions = routing.setdefault("decisions", [])
+                if len(decisions) >= MAX_ROUTING_DECISIONS:
+                    return
+                clean_reason = _bounded_capture(reason, 1200)
+                decisions.append(
+                    {
+                        "id": f"rt_{uuid.uuid4().hex[:10]}",
+                        "at": _now_iso(),
+                        "source": _safe_label(source, 60),
+                        "decision": _safe_label(decision, 60),
+                        "selected": [
+                            _safe_label(item, 80)
+                            for item in list(selected or [])[:12]
+                            if str(item or "").strip()
+                        ],
+                        "reason": clean_reason,
+                        "reason_available": (
+                            bool(clean_reason)
+                            if reason_available is None
+                            else bool(reason_available)
+                        ),
+                        "metadata": _safe_metadata(metadata),
+                    }
+                )
+        except Exception:
+            pass
 
     # -- internal helpers -------------------------------------------------
     def _span(self, kind: str, name: str, *, source: str) -> Optional[Dict[str, Any]]:
@@ -867,6 +1539,87 @@ class TraceRecorder:
                     "deduplication": "Not captured",
                 }
             )
+        latest_run = debug["retrieval"]["runs"][-1] if debug["retrieval"]["runs"] else {}
+        self.record_stage(
+            "retrieval_decision",
+            output_summary=(
+                f"Knowledge-base retrieval executed for query "
+                f"\u201c{str(latest_run.get('query') or '')[:180]}\u201d "
+                f"(backend={latest_run.get('backend') or 'not reported'}, "
+                f"hits={latest_run.get('hit_count')}, "
+                f"candidates={latest_run.get('candidate_count')}, "
+                f"denied={latest_run.get('denied_count')})."
+            ),
+            metadata={
+                "run_id": latest_run.get("id"),
+                "attempt": attempt,
+                "backend": latest_run.get("backend"),
+                "hit_count": latest_run.get("hit_count"),
+                "candidate_count": latest_run.get("candidate_count"),
+                "denied_count": latest_run.get("denied_count"),
+                "top_score": latest_run.get("top_score"),
+                "policy_version": latest_run.get("policy_version"),
+                "fallback_used": latest_run.get("fallback_used"),
+            },
+        )
+        transformations = [
+            item
+            for item in debug["query"]["transformations"]
+            if item.get("rewritten_query")
+            or item.get("subqueries")
+            or item.get("iterative_queries")
+        ]
+        if transformations:
+            latest_transform = transformations[-1]
+            self.record_stage(
+                "query_transform",
+                output_summary=(
+                    "Retriever applied query transformation: "
+                    + (
+                        f"rewritten={str(latest_transform.get('rewritten_query'))[:200]}; "
+                        if latest_transform.get("rewritten_query")
+                        else ""
+                    )
+                    + (
+                        "subqueries="
+                        + ", ".join(
+                            str(item)[:100]
+                            for item in (latest_transform.get("subqueries") or [])[:6]
+                        )
+                        if latest_transform.get("subqueries")
+                        else ""
+                    )
+                ).strip(),
+                metadata={
+                    "backend": latest_transform.get("backend"),
+                    "rewritten_query_available": bool(
+                        latest_transform.get("rewritten_query")
+                    ),
+                    "subquery_count": len(
+                        latest_transform.get("subqueries") or []
+                    ),
+                    "iterative_queries_available": bool(
+                        latest_transform.get("iterative_queries")
+                    ),
+                },
+            )
+        self.record_stage(
+            "context_assembly",
+            status="success",
+            output_summary=(
+                f"Assembled {len(sources)} tool/retrieval source record(s) into "
+                f"{len(combined)} characters of context for the executor; "
+                "provider context-window/truncation details were not reported."
+            ),
+            metadata={
+                "attempt": attempt,
+                "retrieval_run_ids": run_ids,
+                "chunk_count": len(chunk_ids),
+                "chars": len(combined),
+                "deduplication": "Not reported by the runtime",
+                "truncation": "Not reported by the runtime",
+            },
+        )
         if self._awaiting_correction_retrieval and debug["corrections"]:
             correction = debug["corrections"][-1]
             correction["retrieval_repeated"] = True
@@ -1031,6 +1784,218 @@ class TraceRecorder:
             update.get("execution_status") or "", 40
         )
 
+    def _capture_routing(self, node: str, update: Mapping[str, Any]) -> None:
+        """Record routing facts explicitly present in node updates or spans."""
+
+        if node == "planner":
+            plan = self._debug()["query"].get("plan") or {}
+            tasks = plan.get("tasks") if isinstance(plan, Mapping) else []
+            hints = sorted(
+                {
+                    str(task.get("tool_hint") or "").strip()
+                    for task in (tasks or [])
+                    if isinstance(task, Mapping)
+                    and str(task.get("tool_hint") or "").strip()
+                }
+            )
+            summary = str(plan.get("summary") or "").strip()
+            self.record_routing_decision(
+                source="planner_llm_structured_output",
+                decision="plan_created",
+                selected=hints,
+                reason=summary,
+                reason_available=bool(summary),
+                metadata={
+                    "requires_tools": plan.get("requires_tools"),
+                    "plan_status": plan.get("status"),
+                    "task_count": len(tasks or []),
+                    "tool_hints": hints,
+                    "graph_edge": "planner->executor",
+                },
+            )
+            self.record_stage(
+                "routing_decision",
+                output_summary=(
+                    f"Planner selected requires_tools={plan.get('requires_tools')} "
+                    f"with {len(tasks or [])} task(s)"
+                    + (f"; tool hints: {', '.join(hints)}" if hints else "")
+                    + "; next node: executor."
+                ),
+                metadata={
+                    "source": "planner_llm_structured_output",
+                    "requires_tools": plan.get("requires_tools"),
+                    "tool_hints": hints,
+                    "task_count": len(tasks or []),
+                    "reason_available": bool(summary),
+                },
+            )
+            return
+        if node == "executor":
+            ai_tool_calls: List[Dict[str, Any]] = []
+            messages = update.get("messages")
+            if isinstance(messages, Sequence) and not isinstance(
+                messages, (str, bytes)
+            ):
+                for message in reversed(list(messages)):
+                    role = str(getattr(message, "type", "") or "")
+                    if role in {"ai", "assistant"}:
+                        ai_tool_calls = _tool_call_records(
+                            getattr(message, "tool_calls", None)
+                        )
+                        break
+            names = sorted(
+                {
+                    str(call.get("name") or "")
+                    for call in ai_tool_calls
+                    if call.get("name")
+                }
+            )
+            status = _safe_label(update.get("execution_status") or "", 40)
+            if names:
+                self.record_routing_decision(
+                    source="executor_llm_tool_call",
+                    decision="tools_requested",
+                    selected=names,
+                    reason="",
+                    reason_available=False,
+                    metadata={
+                        "execution_status": status,
+                        "tool_call_count": len(ai_tool_calls),
+                        "graph_edge": "executor->approval_or_tools_or_evaluator",
+                    },
+                )
+            elif status:
+                self.record_routing_decision(
+                    source="executor_llm_response",
+                    decision="respond_to_user",
+                    selected=[],
+                    reason="",
+                    reason_available=False,
+                    metadata={
+                        "execution_status": status,
+                        "graph_edge": "executor->evaluator",
+                    },
+                )
+            return
+        if node == "tools":
+            records = update.get("tool_results")
+            if not isinstance(records, Sequence) or isinstance(
+                records, (str, bytes)
+            ):
+                return
+            for record in list(records)[:25]:
+                if not isinstance(record, Mapping):
+                    continue
+                tool_name = _safe_label(record.get("tool") or "tool", 80)
+                retrieval = record.get("retrieval")
+                facts = self._tool_facts(record)
+                blocked = bool(record.get("blocked"))
+                success = bool(record.get("success")) and not blocked
+                self.record_routing_decision(
+                    source="model_tool_call",
+                    decision="tool_executed",
+                    selected=[tool_name],
+                    reason="",
+                    reason_available=False,
+                    metadata={
+                        "outcome": (
+                            "blocked"
+                            if blocked
+                            else ("success" if success else "failed")
+                        ),
+                        "duration_ms": record.get("duration_ms"),
+                        "arg_keys": facts.get("arg_keys"),
+                        "attempts": facts.get("attempts"),
+                        "error_category": _safe_label(
+                            record.get("error_category") or "", 60
+                        ),
+                        "graph_edge": "executor->approval->tools->executor",
+                    },
+                )
+                if isinstance(retrieval, Mapping) or tool_name == (
+                    "search_vpn_knowledge_base"
+                ):
+                    retrieval_map = (
+                        dict(retrieval) if isinstance(retrieval, Mapping) else {}
+                    )
+                    hit_count = retrieval_map.get("hit_count")
+                    self.record_routing_decision(
+                        source="retrieval_tool_metadata",
+                        decision="retrieval_executed",
+                        selected=[tool_name],
+                        reason="",
+                        reason_available=False,
+                        metadata={
+                            "backend": retrieval_map.get("backend"),
+                            "k": retrieval_map.get("k"),
+                            "hit_count": hit_count,
+                            "zero_hit": retrieval_map.get("zero_hit"),
+                            "top_score": retrieval_map.get("top_score"),
+                            "candidate_count": retrieval_map.get("candidate_count"),
+                            "denied_count": retrieval_map.get("denied_count"),
+                            "policy_version": retrieval_map.get("policy_version"),
+                        },
+                    )
+            return
+        if node == "evaluator":
+            evaluation = update.get("evaluation")
+            if not isinstance(evaluation, Mapping):
+                return
+            passed = bool(evaluation.get("passed"))
+            reason = _bounded_capture(
+                evaluation.get("evaluation_reason")
+                or evaluation.get("feedback")
+                or "",
+                1000,
+            )
+            self.record_routing_decision(
+                source="evaluator_llm_and_rules",
+                decision="evaluation_passed" if passed else "evaluation_failed",
+                selected=[],
+                reason=reason,
+                reason_available=bool(reason),
+                metadata={
+                    "score": evaluation.get("score"),
+                    "passed": passed,
+                    "verification_status": evaluation.get("verification_status"),
+                    "needs_replan": bool(evaluation.get("needs_replan")),
+                    "judge_fallback": bool(evaluation.get("judge_fallback")),
+                    "graph_edge": (
+                        "evaluator->finalize"
+                        if passed
+                        else "evaluator->correction"
+                    ),
+                },
+            )
+            return
+        if node == "correction":
+            target = _safe_label(update.get("correction_target") or "", 40)
+            self.record_routing_decision(
+                source="langgraph_conditional_edge",
+                decision="correction_retry",
+                selected=[target] if target else [],
+                reason="",
+                reason_available=False,
+                metadata={
+                    "correction_attempt": update.get("correction_attempts"),
+                    "target": target,
+                    "graph_edge": f"correction->{target or 'executor'}",
+                },
+            )
+            return
+        if node == "finalize":
+            self.record_routing_decision(
+                source="langgraph_edge",
+                decision="finalize",
+                selected=["finalize"],
+                reason="",
+                reason_available=False,
+                metadata={
+                    "execution_status": update.get("execution_status"),
+                    "graph_edge": "finalize->end",
+                },
+            )
+
     def _capture_node_update(
         self,
         node: str,
@@ -1048,6 +2013,51 @@ class TraceRecorder:
             self._capture_correction(update)
         elif node == "finalize":
             self._capture_finalize(update)
+        self._capture_routing(node, update)
+        if node == "evaluator" and isinstance(update.get("evaluation"), Mapping):
+            evaluation = update["evaluation"]
+            self.record_stage(
+                "evaluation",
+                status=(
+                    "success" if evaluation.get("passed") else "failed"
+                ),
+                output_summary=(
+                    f"Evaluator score={evaluation.get('score')} "
+                    f"passed={bool(evaluation.get('passed'))} "
+                    f"verification={evaluation.get('verification_status') or 'unknown'}."
+                ),
+                metadata={
+                    "score": evaluation.get("score"),
+                    "passed": bool(evaluation.get("passed")),
+                    "verification_status": evaluation.get("verification_status"),
+                    "needs_replan": bool(evaluation.get("needs_replan")),
+                    "judge_fallback": bool(evaluation.get("judge_fallback")),
+                },
+            )
+        elif node == "correction":
+            target = _safe_label(update.get("correction_target") or "", 40)
+            self.record_stage(
+                "correction_retry",
+                output_summary=(
+                    f"Correction attempt {update.get('correction_attempts')} "
+                    f"routed to {target or 'executor'}."
+                ),
+                metadata={
+                    "attempt": update.get("correction_attempts"),
+                    "target": target,
+                    "execution_status": update.get("execution_status"),
+                },
+                retries=max(0, int(update.get("correction_attempts") or 1) - 1),
+            )
+        elif node == "finalize":
+            self.record_stage(
+                "response_generation",
+                output_summary=(
+                    f"Finalized response ({len(str(update.get('final_response') or ''))} "
+                    f"chars, execution_status={update.get('execution_status') or 'unknown'})."
+                ),
+                metadata={"execution_status": update.get("execution_status")},
+            )
 
     # -- callback entry points --------------------------------------------
     def on_node_start(self, node: str, run_id: Any) -> None:
@@ -1126,6 +2136,53 @@ class TraceRecorder:
                 if tool_count is not None:
                     attributes["tool_count"] = _safe_int(tool_count)
                 self._spans_by_run[str(run_id)] = span["id"]
+                self._stage_by_run[str(run_id)] = self.begin_stage(
+                    "llm_invocation",
+                    label=f"LLM invocation: {model or provider or 'model'}",
+                    input_summary=(
+                        f"{prompt_count} message(s), {prompt_chars} prompt "
+                        f"character(s), node={_safe_label(node, 60) or 'unknown'}"
+                    ),
+                    metadata={
+                        "model": _safe_label(model, 100),
+                        "provider": _safe_label(provider, 60),
+                        "node": _safe_label(node, 60),
+                        "prompt_count": _safe_int(prompt_count),
+                        "prompt_chars": _safe_int(prompt_chars),
+                        "tool_count": (
+                            _safe_int(tool_count)
+                            if tool_count is not None
+                            else None
+                        ),
+                    },
+                )
+                self.record_stage(
+                    "prompt_construction",
+                    output_summary=(
+                        f"Provider request assembled with {prompt_count} "
+                        f"message(s) and {prompt_chars} character(s)"
+                        + (
+                            f"; {tool_count} tool definition(s) declared"
+                            if tool_count is not None
+                            else ""
+                        )
+                        + "."
+                    ),
+                    metadata={
+                        "model": _safe_label(model, 100),
+                        "provider": _safe_label(provider, 60),
+                        "node": _safe_label(node, 60),
+                        "prompt_count": _safe_int(prompt_count),
+                        "prompt_chars": _safe_int(prompt_chars),
+                        "roles": [
+                            _safe_label(role, 20)
+                            for role in list(roles or [])[:12]
+                            if str(role or "").strip()
+                        ],
+                        "tool_count": tool_count,
+                        "section_split_tokens": "Not reported per section",
+                    },
+                )
 
                 calls = self._debug()["llm"]["calls"]
                 if len(calls) < MAX_CAPTURE_LLM_CALLS:
@@ -1174,6 +2231,24 @@ class TraceRecorder:
                 if span is not None:
                     self._complete_span(span, status="success")
                 parsed = _tokens_from_mapping(tokens)
+                llm_stage_id = self._stage_by_run.pop(str(run_id), "")
+                if llm_stage_id:
+                    self.end_stage(
+                        llm_stage_id,
+                        status="success",
+                        output_summary=(
+                            f"LLM call completed: input={parsed['input_tokens']} "
+                            f"tokens, output={parsed['output_tokens']} tokens, "
+                            f"total={parsed['total_tokens']} tokens."
+                        ),
+                        metadata={
+                            "usage": parsed,
+                            "usage_reported": any(parsed.values()),
+                            "latency_ms": (
+                                span.get("duration_ms") if span else None
+                            ),
+                        },
+                    )
                 for key in ("input_tokens", "output_tokens", "total_tokens"):
                     self._callback_tokens[key] += parsed[key]
                 call_index = self._llm_calls_by_run.pop(str(run_id), None)
@@ -1242,6 +2317,14 @@ class TraceRecorder:
                         self._complete_span(
                             span, status="failed", error_type=self._error_name(error)
                         )
+                llm_stage_id = self._stage_by_run.pop(str(run_id), "")
+                if llm_stage_id:
+                    self.end_stage(
+                        llm_stage_id,
+                        status="failed",
+                        output_summary="LLM invocation failed before completion.",
+                        errors=[self._error_name(error)],
+                    )
                 call_index = self._llm_calls_by_run.pop(str(run_id), None)
                 if call_index is not None:
                     calls = self._debug()["llm"]["calls"]
@@ -1438,6 +2521,108 @@ class TraceRecorder:
                                 status=status,
                                 duration_ms=_safe_float(record.get("duration_ms")),
                             )
+                            result = record.get("result")
+                            output_text = (
+                                result
+                                if isinstance(result, str)
+                                else (
+                                    json.dumps(result, default=str)
+                                    if result is not None
+                                    else ""
+                                )
+                            )
+                            attempts_value = record.get("attempts")
+                            attempts = (
+                                max(0, int(attempts_value))
+                                if isinstance(attempts_value, int)
+                                else 0
+                            )
+                            tool_entry = {
+                                "id": f"tool_{uuid.uuid4().hex[:10]}",
+                                "name": tool_name,
+                                "description": self._tool_descriptions.get(
+                                    tool_name, ""
+                                ),
+                                "status": status,
+                                "success": status == "success",
+                                "blocked": blocked,
+                                "started_at": span.get("started_at"),
+                                "ended_at": span.get("ended_at"),
+                                "duration_ms": span.get("duration_ms"),
+                                "args": _sanitize_tool_args(record.get("args")),
+                                "args_redacted": any(
+                                    isinstance(value, str) and value == REDACTED
+                                    for value in _sanitize_tool_args(
+                                        record.get("args")
+                                    ).values()
+                                ),
+                                "output": _bounded_capture(output_text, 1200),
+                                "output_chars": len(output_text),
+                                "output_truncated": len(output_text) > 1200,
+                                "errors": (
+                                    [error_category] if error_category else []
+                                ),
+                                "error_category": error_category or None,
+                                "attempts": attempts,
+                                "retries": max(0, attempts - 1) if attempts else 0,
+                                "retrieval": copy.deepcopy(
+                                    record.get("retrieval")
+                                    if isinstance(
+                                        record.get("retrieval"), Mapping
+                                    )
+                                    else {}
+                                ),
+                                "citations": copy.deepcopy(
+                                    self._tool_facts(record).get("citations") or []
+                                ),
+                                "source": "graph_tools_node_update",
+                            }
+                            self._record.data.setdefault("tools", []).append(
+                                tool_entry
+                            )
+                            self.record_stage(
+                                "tool_call",
+                                status=(
+                                    "failed" if status == "failed" else "success"
+                                ),
+                                label=f"Tool call: {tool_name}",
+                                input_summary=(
+                                    "Argument keys: "
+                                    + (
+                                        ", ".join(
+                                            sorted(
+                                                str(key)
+                                                for key in (
+                                                    record.get("args") or {}
+                                                ).keys()
+                                            )[:12]
+                                        )
+                                        if isinstance(record.get("args"), Mapping)
+                                        else "not reported"
+                                    )
+                                ),
+                                output_summary=(
+                                    f"{tool_name} {status} in "
+                                    f"{span.get('duration_ms')} ms; "
+                                    f"output_chars={len(output_text)}"
+                                    + (
+                                        f"; error={error_category}"
+                                        if error_category
+                                        else ""
+                                    )
+                                ),
+                                metadata={
+                                    "tool": tool_name,
+                                    "attempts": attempts,
+                                    "citation_count": len(
+                                        tool_entry.get("citations") or []
+                                    ),
+                                    "retrieval": tool_entry.get("retrieval"),
+                                },
+                                errors=[error_category] if error_category else None,
+                                retries=max(0, attempts - 1) if attempts else 0,
+                                duration_ms=_safe_float(record.get("duration_ms")),
+                            )
                 if node_name not in self._callback_nodes:
                     span = self._span("node", node_name, source="node_update")
                     if span is not None:
@@ -1448,6 +2633,22 @@ class TraceRecorder:
                             span["attributes"]["state_changes"] = state_changes
                         self._complete_span(span, status="success", duration_ms=0.0)
                 self._capture_node_update(node_name, update)
+                changed_keys = sorted(str(key) for key in state_changes.keys())
+                node_route = self._last_node or "start"
+                self.record_stage(
+                    "graph_node",
+                    label=f"LangGraph node: {node_name}",
+                    output_summary=(
+                        f"Executed node {node_name} (from {node_route}); "
+                        "state keys touched: "
+                        + (", ".join(changed_keys) if changed_keys else "none")
+                    ),
+                    metadata={
+                        "node": node_name,
+                        "route_from": node_route,
+                        "state_changes": state_changes,
+                    },
+                )
                 self._last_node = node_name
         except Exception:
             pass
@@ -1525,6 +2726,16 @@ class TraceRecorder:
                         span["duration_ms"] = round((now - started) * 1000, 2)
                     if data.get("error_type"):
                         span["error_type"] = data["error_type"]
+                for stage in data.get("stages") or []:
+                    if stage.get("status") != "running":
+                        continue
+                    started = self._stage_starts.pop(stage.get("id", ""), None)
+                    stage["status"] = close_status
+                    stage["ended_at"] = _now_iso()
+                    if started is not None:
+                        stage["duration_ms"] = round((now - started) * 1000, 2)
+                    if data.get("error_type") and not stage.get("errors"):
+                        stage["errors"] = [str(data["error_type"])[:300]]
                 self._refresh_counts()
                 debug = data.get("debug") or {}
                 final = debug.get("final") or {}

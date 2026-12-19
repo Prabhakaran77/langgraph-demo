@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .chunking import chunk_document
-from .embeddings import EmbeddingProvider
+from .embeddings import EmbeddingProvider, resolve_embedding_dimensions
 from .loaders import load_document
 from .manifest import load_manifest, manifest_summary
 from .models import Chunk
@@ -51,12 +51,25 @@ def ingest_manifest(
     started = time.perf_counter()
     if not dry_run and (store is None or embedder is None):
         raise ValueError("store and embedder are required for a non-dry ingestion run")
+    embedding_dim = (
+        int(getattr(embedder, "dimensions", 0) or 0)
+        if embedder is not None
+        else 0
+    )
     if not dry_run and store is not None and embedder is not None:
+        # Probe undiscovered providers and reject a store/model dimension
+        # mismatch before recording a run or writing any vectors.
+        embedding_dim = resolve_embedding_dimensions(
+            embedder,
+            expected_dimensions=(
+                int(getattr(store, "dimension", 0) or 0) or None
+            ),
+        )
         store.start_ingestion_run(
             run_id=run_id,
             strategy=strategy,
             model=embedder.model,
-            dimension=embedder.dimensions,
+            dimension=embedding_dim,
             git_commit=_git_commit(),
         )
 
@@ -95,7 +108,7 @@ def ingest_manifest(
                         embeddings,
                         strategy=strategy,
                         model=embedder.model,
-                        dimension=embedder.dimensions,
+                        dimension=embedding_dim,
                         corpus_version=manifest.version,
                     ),
                 }
@@ -147,7 +160,7 @@ def ingest_manifest(
         "manifest_path": str(manifest_path),
         "strategy": strategy,
         "embedding_provider": getattr(embedder, "model", "none"),
-        "embedding_dim": getattr(embedder, "dimensions", 0),
+        "embedding_dim": embedding_dim,
         "document_count": len(active_documents),
         "ingested_documents": sum(
             1

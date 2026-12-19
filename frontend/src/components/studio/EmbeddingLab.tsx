@@ -48,6 +48,7 @@ import {
 } from './StudioUi'
 import SaveExperimentForm from './SaveExperimentForm'
 import EmbeddingConcept from './learning/EmbeddingConcept'
+import { preferredModelId } from './embeddingModelSelection'
 
 const MAX_INFLUENCE_WORDS = 24
 const EMBEDDING_TEXT_LIMIT = 8000
@@ -664,28 +665,6 @@ function fullChunkContent(
 ): string {
   if (!chunk) return ''
   return chunk.content_full || chunk.content
-}
-
-function preferredModelId(models: StudioEmbeddingModel[]): string {
-  const semantic = models.filter(
-    (item) => item.available && item.provider !== 'fake',
-  )
-  // Gemini is the primary real provider; local Ollama models come next.
-  const gemini = semantic.find(
-    (item) => item.provider === 'gemini' && item.model === 'gemini-embedding-2',
-  ) ?? semantic.find((item) => item.provider === 'gemini')
-  const nomic = semantic.find(
-    (item) =>
-      item.provider === 'ollama' &&
-      item.model.split(':')[0] === 'nomic-embed-text',
-  )
-  const ollama = semantic.find((item) => item.provider === 'ollama')
-  return (
-    (gemini ?? nomic ?? ollama ?? semantic[0])?.id ??
-    models.find((item) => item.available)?.id ??
-    models[0]?.id ??
-    ''
-  )
 }
 
 function defaultDimensionInput(
@@ -1536,9 +1515,9 @@ export default function EmbeddingLab({
 
             {!realModels.length && !OFFLINE_HASHING_ENABLED ? (
               <EmptyState title="No real embedding model is available.">
-                Connect a semantic embedding provider (Gemini or an optional
-                local model) to embed text. Offline hashing is disabled by
-                configuration.
+                Start local Ollama with an embedding model such as
+                nomic-embed-text, or connect Gemini, to embed text. Offline
+                hashing is disabled by configuration.
               </EmptyState>
             ) : null}
 
@@ -1585,7 +1564,8 @@ export default function EmbeddingLab({
                 <strong>Offline test embedding selected</strong>
                 <p>
                   The vectors below come from a deterministic hash, not a
-                  semantic model. Choose a Gemini model for real embeddings.
+                  semantic model. Choose a local Ollama or Gemini model for
+                  real embeddings.
                 </p>
               </div>
             ) : null}
@@ -1652,7 +1632,7 @@ export default function EmbeddingLab({
 
             {ollamaProvider ? (
               <details className="studio__details embed-provider-details">
-                <summary>Optional local provider: Ollama models &amp; downloads</summary>
+                <summary>Local provider: Ollama models &amp; downloads</summary>
                 {!ollamaProvider.reachable ? (
                   <p className="learn-note learn-note--warn">
                     {ollamaProvider.reason} {ollamaProvider.setup}

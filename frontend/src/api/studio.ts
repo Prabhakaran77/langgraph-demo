@@ -95,7 +95,9 @@ export interface StudioIngestionStage {
 export interface StudioEmbeddingStatus {
   status: string
   provider: string | null
+  provider_label?: string
   model: string | null
+  model_id?: string
   dimensions: number | null
   reason: string
 }
@@ -1206,6 +1208,7 @@ export interface StudioRetrievalResponse {
     available: boolean
     backend?: string
     model?: string
+    model_id?: string
     dimensions?: number | null
     vector_preview?: number[]
     latency_ms?: number
@@ -1780,15 +1783,178 @@ export interface StudioTraceDebug {
   not_captured: string[]
 }
 
+export interface StudioTraceStage {
+  id: string
+  stage: string
+  label: string
+  status: string
+  started_at: string
+  ended_at: string | null
+  duration_ms: number
+  input_summary: string
+  output_summary: string
+  metadata: Record<string, unknown>
+  errors: string[]
+  retries: number
+}
+
+export interface StudioTraceRoutingDecision {
+  id?: string
+  source: string
+  decision: string
+  selected: string[]
+  reason: string
+  reason_available: boolean
+  metadata?: Record<string, unknown>
+  recorded_at?: string
+}
+
+export interface StudioTraceToolCall {
+  id: string
+  name: string
+  description: string
+  status: string
+  success: boolean
+  blocked: boolean
+  started_at: string | null
+  ended_at: string | null
+  duration_ms: number | null
+  args: Record<string, unknown>
+  args_redacted: boolean
+  output: string
+  output_chars: number
+  output_truncated: boolean
+  errors: string[]
+  error_category: string | null
+  attempts: number
+  retries: number
+  retrieval: Record<string, unknown>
+  citations: Array<Record<string, unknown>>
+  source: string
+}
+
+export interface StudioTracePromptSection {
+  index: number
+  role: string
+  label: string
+  content: string
+  chars: number
+  tokens: number | null
+  token_note?: string
+  source: string
+  reconstructed: boolean
+  tool_calls?: Array<{ name: string; id: string; args: string }>
+}
+
+export interface StudioTracePromptCall {
+  id: string
+  node: string
+  attempt: number
+  model: string
+  provider: string
+  status: string
+  latency_ms: number | null
+  parameters: Record<string, unknown>
+  sections: StudioTracePromptSection[]
+  message_count: number
+  total_chars: number
+  response: string
+  tool_calls: Array<{ name: string; id: string; args: string }>
+  usage: Record<string, unknown>
+  error_type: string | null
+  source: string
+  reconstructed: boolean
+}
+
+export interface StudioTracePromptInsight {
+  available: boolean
+  reason: string
+  calls: StudioTracePromptCall[]
+  context_sections: Array<Record<string, unknown>>
+  tool_definitions_captured: boolean
+  tool_definitions_note: string
+  not_captured: string[]
+}
+
+export interface StudioTraceTokenInsight {
+  usage_available: boolean
+  totals: {
+    input_tokens: number
+    output_tokens: number
+    total_tokens: number
+  }
+  calls: Array<Record<string, unknown>>
+  context_runs: Array<Record<string, unknown>>
+  context_limit: number | null
+  context_window_source: string
+  remaining_context_tokens: number | null
+  tokenizer: { exact_token_ids: boolean; reason: string }
+  truncation: {
+    decisions: unknown[]
+    captured: boolean
+    reason: string
+  }
+  not_captured: string[]
+}
+
+export interface StudioTraceGraphPath {
+  available: boolean
+  executed_nodes: Array<{
+    node: string
+    status: string
+    route_from: string | null
+    started_at: string | null
+    ended_at: string | null
+    duration_ms: number | null
+    source: string
+    conditional: boolean
+    state_changes: Record<string, unknown>
+  }>
+  transitions: Array<{
+    source: string
+    target: string
+    conditional: boolean
+    status: string
+    occurred_at: string | null
+  }>
+  executed_node_names: string[]
+  failed_nodes: string[]
+  note: string
+}
+
+export interface StudioTraceCostInsight {
+  available: boolean
+  estimated: boolean
+  amount_usd: number | null
+  input_cost_per_1k?: number
+  output_cost_per_1k?: number
+  pricing_source?: string
+  reason: string
+}
+
 export interface StudioTraceDetail extends StudioTraceSummary {
   spans: StudioTraceSpan[]
   debug?: StudioTraceDebug
+  stages?: StudioTraceStage[]
+  stage_count?: number
+  routing?: {
+    decisions: StudioTraceRoutingDecision[]
+    not_captured: string[]
+  }
+  tools?: StudioTraceToolCall[]
+  prompt?: StudioTracePromptInsight
+  tokens?: StudioTraceTokenInsight
+  graph_path?: StudioTraceGraphPath
+  cost?: StudioTraceCostInsight
 }
 
 export interface StudioTraceListResponse {
   available: boolean
   traces: StudioTraceSummary[]
   count: number
+  total?: number
+  offset?: number
+  session_id?: string
   limit: number
   store: Record<string, unknown>
   process_local: boolean
@@ -2493,9 +2659,16 @@ export async function runStudioEvaluation(
 
 export async function listStudioTraces(
   limit = 50,
+  options: { sessionId?: string; offset?: number } = {},
 ): Promise<StudioTraceListResponse> {
   return readJson<StudioTraceListResponse>(
-    await fetch(withQuery('/api/studio/traces', { limit })),
+    await fetch(
+      withQuery('/api/studio/traces', {
+        limit,
+        session_id: options.sessionId,
+        offset: options.offset,
+      }),
+    ),
   )
 }
 
@@ -2577,4 +2750,546 @@ export async function compareStudioExperiments(
       withQuery('/api/studio/experiments/compare', { left, right }),
     ),
   )
+}
+
+
+// ---------------------------------------------------------------------------
+// Agent Inspector APIs (knowledge base management, explorers, performance)
+// ---------------------------------------------------------------------------
+
+export interface StudioInspectorVersion {
+  version_id: string
+  revision: number
+  operation: string
+  status: string
+  active: boolean
+  created_at: string
+  parent_version_id: string | null
+  restored_from: string | null
+  note: string
+  filename?: string
+  title?: string
+  source_type?: string
+  size_bytes?: number
+  page_count?: number
+  checksum?: string
+  document_version?: string
+  config: {
+    chunking?: Record<string, unknown>
+    strategy?: string | null
+    chunk_size?: number | null
+    chunk_overlap?: number | null
+    boundary_policy?: string | null
+    embedding?: {
+      status?: string
+      provider?: string | null
+      model?: string | null
+      model_id?: string | null
+      dimensions?: number | null
+      created_at?: string | null
+    }
+    indexing?: Record<string, unknown>
+  }
+  counts: {
+    blocks?: number
+    pages?: number
+    chunk_count?: number
+    total_chars?: number
+    total_tokens?: number
+    avg_chars?: number
+    min_chars?: number
+    max_chars?: number
+    vector_count?: number
+  }
+}
+
+export interface StudioInspectorPipelineStep {
+  stage: string
+  status: string
+  started_at: string
+  ended_at: string | null
+  duration_ms: number | null
+  detail: string
+  error: string | null
+}
+
+export interface StudioInspectorProcessingRun {
+  id?: string
+  run_id: string
+  operation: string
+  status: string
+  started_at: string
+  ended_at: string | null
+  duration_ms: number
+  steps: StudioInspectorPipelineStep[]
+  before_version_id?: string
+  after_version_id?: string | null
+  requested?: Record<string, unknown>
+  error?: string | null
+}
+
+export interface StudioInspectorDocument {
+  id?: string
+  document_id: string
+  filename: string
+  title: string
+  source_type: string
+  version?: string
+  tenant_id?: string
+  acl_tags?: string[]
+  tags?: string[]
+  synthetic?: boolean
+  checksum?: string
+  size_bytes?: number | null
+  uploaded_at?: string
+  block_count?: number
+  extracted_chars?: number
+  extracted_token_estimate?: number
+  chunk_count: number
+  token_estimate?: number
+  page_count?: number
+  vector_count?: number
+  source_collection: 'upload' | 'shared_corpus' | string
+  origin?: string
+  read_only: boolean
+  manageable: boolean
+  pdf_available?: boolean
+  status?: string
+  lifecycle?: StudioIngestionStage[]
+  embedding?: Record<string, unknown>
+  indexing?: Record<string, unknown>
+  chunking?: Record<string, unknown>
+  revision?: number
+  active_version_id?: string
+  version_count?: number
+  versions?: StudioInspectorVersion[]
+  processing_history?: StudioInspectorProcessingRun[]
+  history_count?: number
+  note?: string
+}
+
+export interface StudioInspectorKbResponse {
+  available: boolean
+  shared_corpus: {
+    available: boolean
+    reason: string
+    manifest_version?: string
+    documents: StudioInspectorDocument[]
+    count: number
+    read_only: boolean
+    note: string
+  }
+  uploads: {
+    available: boolean
+    documents: StudioInspectorDocument[]
+    count: number
+    process_local?: boolean
+    note: string
+  }
+  totals: { shared_corpus: number; uploads: number; documents: number }
+  supported_file_types: string[]
+  max_upload_bytes: number
+  search: string
+  process_local: boolean
+}
+
+export interface StudioInspectorChunk {
+  chunk_id: string
+  document_id: string
+  document_version: string
+  title: string
+  ordinal: number
+  page: number | null
+  section: string
+  content: string
+  content_truncated: boolean
+  char_count: number
+  token_estimate: number
+  strategy: string
+  chunk_size: number | null
+  chunk_overlap: number | null
+  boundary_policy: string | null
+  metadata: Record<string, unknown>
+  prev_chunk_id: string | null
+  next_chunk_id: string | null
+  source_collection: string
+}
+
+export interface StudioInspectorChunksResponse {
+  available: boolean
+  document: StudioInspectorDocument
+  source_collection: string
+  chunk_config: Record<string, unknown>
+  active_strategy: string
+  total_chunks: number
+  all_chunks: number
+  page: number
+  page_size: number
+  total_pages: number
+  chunks: StudioInspectorChunk[]
+  filters: {
+    search: string
+    section: string
+    page: number | null
+    strategy: string
+  }
+  facets: {
+    sections: string[]
+    pages: number[]
+    strategies: string[]
+  }
+  truncated: boolean
+  note: string
+}
+
+export interface StudioInspectorEmbeddingRecord extends StudioSessionVector {
+  chunk_id: string
+  document_id: string
+  filename?: string
+  ordinal?: number
+  dimensions: number
+  content?: string
+  status?: string
+  model_version?: string
+  storage_backend?: string
+  persistent?: boolean
+}
+
+export interface StudioInspectorDocumentEmbeddings {
+  available: boolean
+  reason: string
+  document: StudioInspectorDocument
+  embedding?: Record<string, unknown>
+  workflow_embedding?: Record<string, unknown>
+  indexing?: Record<string, unknown>
+  records: StudioInspectorEmbeddingRecord[]
+  vector_count: number
+  truncated?: boolean
+  note?: string
+}
+
+export interface StudioInspectorEmbeddingsOverview {
+  available: boolean
+  documents: Array<{
+    document_id: string
+    filename: string
+    title: string
+    source_collection: string
+    active_version_id?: string
+    status: string
+    provider: string | null
+    model: string | null
+    model_id: string | null
+    dimensions: number | null
+    created_at: string | null
+    vector_count: number
+    chunk_count: number
+    storage_backend: string
+    persistent: boolean
+    reason?: string
+  }>
+  document_count: number
+  vector_count: number
+  shared_corpus: { available: boolean; reason: string }
+  process_local: boolean
+}
+
+export interface StudioInspectorHistoryResponse {
+  available: boolean
+  document_id: string
+  active_version_id: string
+  revision: number
+  versions: StudioInspectorVersion[]
+  processing_history: StudioInspectorProcessingRun[]
+  process_local: boolean
+}
+
+export interface StudioInspectorOperationResponse {
+  available: boolean
+  status: string
+  document: StudioInspectorDocument
+  before_version_id: string
+  after_version_id: string | null
+  active_version_id: string
+  pipeline: StudioInspectorProcessingRun
+  processing_history: StudioInspectorProcessingRun[]
+  error: string | null
+  version?: StudioInspectorVersion | null
+  previous_counts?: Record<string, number>
+  counts?: Record<string, number>
+  preserved?: boolean
+  restored_from?: string
+}
+
+export interface StudioInspectorCompareResponse {
+  available: boolean
+  document_id: string
+  left: StudioInspectorVersion
+  right: StudioInspectorVersion
+  delta: Record<string, number>
+  changed_fields: string[]
+  identical_config: boolean
+  chunk_ids: {
+    left_count: number
+    right_count: number
+    added: string[]
+    removed: string[]
+    common_count: number
+  }
+  note: string
+}
+
+export interface StudioInspectorPerformanceTrace {
+  trace_id: string
+  request_id?: string
+  turn_id?: string
+  session_id?: string
+  status: string
+  started_at: string
+  finished_at: string | null
+  duration_ms: number
+  model: string
+  token_totals: {
+    input_tokens: number
+    output_tokens: number
+    total_tokens: number
+  }
+  llm_calls: number
+  tool_calls: number
+  correction_attempts: number
+  verification?: Record<string, unknown> | null
+  cost: StudioTraceCostInsight
+  providers_models: Array<Record<string, unknown>>
+}
+
+export interface StudioInspectorPerformance {
+  available: boolean
+  session_id: string
+  count: number
+  summary: {
+    traces: number
+    total_duration_ms: number
+    avg_duration_ms: number
+    token_totals: {
+      input_tokens: number
+      output_tokens: number
+      total_tokens: number
+    }
+    llm_calls: number
+    tool_calls: number
+    node_count: number
+    retry_count: number
+    status_counts: Record<string, number>
+    providers_models: Record<string, number>
+    estimated_cost_usd: number | null
+    cost_available_traces: number
+    cost_note: string
+  }
+  history: StudioInspectorPerformanceTrace[]
+  process_local: boolean
+  scope: string
+  note: string
+}
+
+export async function getInspectorKb(search = ''): Promise<StudioInspectorKbResponse> {
+  return readJson<StudioInspectorKbResponse>(
+    await fetch(withQuery('/api/studio/inspector/kb', { search })),
+  )
+}
+
+export async function getInspectorEmbeddings(): Promise<StudioInspectorEmbeddingsOverview> {
+  return readJson<StudioInspectorEmbeddingsOverview>(
+    await fetch('/api/studio/inspector/kb/embeddings'),
+  )
+}
+
+export async function getInspectorDocumentHistory(
+  documentId: string,
+): Promise<StudioInspectorHistoryResponse> {
+  return readJson<StudioInspectorHistoryResponse>(
+    await fetch(
+      `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/history`,
+    ),
+  )
+}
+
+export async function compareInspectorVersions(
+  documentId: string,
+  left: string,
+  right: string,
+): Promise<StudioInspectorCompareResponse> {
+  return readJson<StudioInspectorCompareResponse>(
+    await fetch(
+      withQuery(
+        `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/versions/compare`,
+        { left, right },
+      ),
+    ),
+  )
+}
+
+export async function reprocessInspectorDocument(
+  documentId: string,
+  payload: {
+    operation?: string
+    strategy?: string
+    chunk_size?: number
+    chunk_overlap?: number
+    boundary_policy?: string
+    provider?: string
+    model?: string
+    dimensions?: number
+    note?: string
+  },
+): Promise<StudioInspectorOperationResponse> {
+  return readJson<StudioInspectorOperationResponse>(
+    await fetch(
+      `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/reprocess`,
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(payload),
+      },
+    ),
+  )
+}
+
+export async function replaceInspectorDocument(
+  documentId: string,
+  payload: {
+    filename: string
+    content?: string
+    content_base64?: string
+    confirm: boolean
+    note?: string
+  },
+): Promise<StudioInspectorOperationResponse> {
+  return readJson<StudioInspectorOperationResponse>(
+    await fetch(
+      `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/replace`,
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(payload),
+      },
+    ),
+  )
+}
+
+export async function rollbackInspectorDocument(
+  documentId: string,
+  versionId: string,
+  note = '',
+): Promise<StudioInspectorOperationResponse> {
+  return readJson<StudioInspectorOperationResponse>(
+    await fetch(
+      `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/rollback`,
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ version_id: versionId, note }),
+      },
+    ),
+  )
+}
+
+export async function deleteInspectorDocument(
+  documentId: string,
+): Promise<Record<string, unknown>> {
+  return readJson<Record<string, unknown>>(
+    await fetch(
+      withQuery(
+        `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}`,
+        { confirm: 'true' },
+      ),
+      { method: 'DELETE' },
+    ),
+  )
+}
+
+export async function getInspectorChunks(
+  documentId: string,
+  params: {
+    search?: string
+    section?: string
+    page_number?: number
+    strategy?: string
+    page?: number
+    page_size?: number
+  } = {},
+): Promise<StudioInspectorChunksResponse> {
+  return readJson<StudioInspectorChunksResponse>(
+    await fetch(
+      withQuery(
+        `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/chunks`,
+        {
+          search: params.search,
+          section: params.section,
+          page_number: params.page_number,
+          strategy: params.strategy,
+          page: params.page ?? 1,
+          page_size: params.page_size ?? 25,
+        },
+      ),
+    ),
+  )
+}
+
+export async function getInspectorChunkDetail(
+  documentId: string,
+  chunkId: string,
+): Promise<{
+  available: boolean
+  document: StudioInspectorDocument
+  chunk: StudioInspectorChunk
+  source_collection: string
+}> {
+  return readJson(
+    await fetch(
+      `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}`,
+    ),
+  )
+}
+
+export async function getInspectorDocumentEmbeddings(
+  documentId: string,
+  includeValues = true,
+): Promise<StudioInspectorDocumentEmbeddings> {
+  return readJson<StudioInspectorDocumentEmbeddings>(
+    await fetch(
+      withQuery(
+        `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/embeddings`,
+        { include_values: includeValues ? 'true' : 'false' },
+      ),
+    ),
+  )
+}
+
+export async function getInspectorPerformance(
+  sessionId = '',
+  limit = 50,
+): Promise<StudioInspectorPerformance> {
+  return readJson<StudioInspectorPerformance>(
+    await fetch(
+      withQuery('/api/studio/inspector/performance', {
+        session_id: sessionId,
+        limit,
+      }),
+    ),
+  )
+}
+
+export function inspectorDocumentFileUrl(
+  documentId: string,
+  options: { download?: boolean; page?: number | null } = {},
+): string {
+  const base = `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/file`
+  const params = new URLSearchParams()
+  if (options.download) params.set('download', 'true')
+  const query = params.toString()
+  const anchor =
+    options.page && Number.isFinite(options.page) && options.page > 0
+      ? `#page=${Math.floor(options.page)}`
+      : ''
+  return `${base}${query ? `?${query}` : ''}${anchor}`
 }

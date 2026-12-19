@@ -114,8 +114,12 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `NEXUS_RAG_CACHE_ENTRIES` | No | `128` | Maximum cache entries (bounded 1–4096). |
 | `RAG_SCHEMA` | No | `nexus` | PostgreSQL schema for M4 tables. |
 | `RAG_CHUNK_STRATEGY` | No | `recursive` | `fixed`, `recursive`, `heading`, or `sentence`; `semantic` fails closed. |
-| `EMBEDDING_PROVIDER` | No | `gemini` | `gemini` or `fake` for offline pipeline tests. |
-| `EMBEDDING_DIM` | No | `1536` | pgvector candidate dimension (HNSW limit is 2,000). |
+| `EMBEDDING_PROVIDER` | No | `gemini` | `ollama` (local real embeddings), `gemini`, or `fake` for offline pipeline tests. |
+| `EMBEDDING_MODEL` | No | provider default | Model name; for Ollama defaults to `OLLAMA_EMBEDDING_MODEL` or `nomic-embed-text`. |
+| `EMBEDDING_DIM` | No | `1536` (`768` for Ollama) | pgvector candidate dimension (HNSW limit is 2,000); must match the model's real output dimension. |
+| `OLLAMA_BASE_URL` | No | `http://127.0.0.1:11434` | Local Ollama HTTP endpoint (`OLLAMA_HOST` is also accepted). |
+| `OLLAMA_EMBEDDING_MODEL` | No | `nomic-embed-text` | Default Ollama embedding model for RAG Studio discovery and the legacy comparator. |
+| `OLLAMA_TIMEOUT` | No | `30` | Ollama request timeout in seconds. |
 
 The safe template (`.env.example`) contains placeholders only.
 
@@ -163,6 +167,33 @@ document in `corpus/manifest.yaml`, records a corpus/model fingerprint in
 the same embedding model used at runtime (`gemini-embedding-2`). Startup warns if
 the fingerprint is stale; `NEXUS_AUTO_REFRESH_KB=1` rebuilds automatically.
 
+### Local real embeddings with Ollama (recommended)
+
+RAG Studio discovers a local Ollama server and marks a model available only
+after a real embedding probe succeeds. No API key or live-provider gate is
+needed for local Ollama calls.
+
+```bash
+# Install Ollama from https://ollama.com, then start the server if needed:
+ollama serve
+ollama pull nomic-embed-text
+curl -s http://127.0.0.1:11434/api/tags
+
+# Runtime defaults for M4 ingestion / pgvector:
+export EMBEDDING_PROVIDER=ollama
+export EMBEDDING_MODEL=nomic-embed-text
+export EMBEDDING_DIM=768
+export OLLAMA_BASE_URL=http://127.0.0.1:11434
+export OLLAMA_EMBEDDING_MODEL=nomic-embed-text
+```
+
+In the UI, open **RAG Studio → Embeddings** and refresh model discovery;
+`nomic-embed-text` appears under Ollama (local). Install or pull models from the
+same panel. Ingestion probes the real model dimension before starting a run and
+fails explicitly if it does not match `EMBEDDING_DIM` / the pgvector schema.
+The fake provider remains clearly labeled as offline plumbing and is never a
+silent fallback when Ollama fails.
+
 ### Optional M4 pgvector path
 
 FAISS remains the default. For the opt-in PostgreSQL + pgvector path:
@@ -179,6 +210,8 @@ export RETRIEVAL_TENANT_ID=demo RETRIEVAL_PRINCIPAL_ID=local-employee RETRIEVAL_
 
 python ingest_corpus.py --dry-run
 python ingest_corpus.py --embedding-provider fake
+# Or ingest with local real embeddings (set EMBEDDING_DIM=768 for nomic-embed-text):
+python ingest_corpus.py --embedding-provider ollama
 python ingest_corpus.py --stats
 pytest -o addopts='' -q tests/test_rag_pgvector.py
 ```

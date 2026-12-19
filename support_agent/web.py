@@ -908,8 +908,45 @@ def _stream_turn(
         request_id=request_id,
         turn_id=turn_id,
     )
+    if trace is not None:
+        try:
+            recorder.assistant["trace_id"] = str(
+                getattr(trace, "trace_id", "") or ""
+            )
+        except Exception:
+            pass
     turn_records: List[Dict[str, Any]] = []
     graph_done = False
+    graph_stage_id = ""
+    graph_update_count = 0
+
+    def stage_call(method: str, *args: Any, **kwargs: Any) -> Any:
+        if trace is None:
+            return ""
+        try:
+            fn = getattr(trace, method, None)
+            if not callable(fn):
+                return ""
+            return fn(*args, **kwargs)
+        except Exception:
+            return ""
+
+    stage_call(
+        "record_stage",
+        "message_received",
+        output_summary=(
+            f"Chat message accepted in {'demo' if demo_mode else 'live'} mode "
+            f"for session {session.id} ({len(message or '')} chars)."
+        ),
+        metadata={
+            "session_id": session.id,
+            "request_id": request_id,
+            "turn_id": turn_id,
+            "demo_mode": bool(demo_mode),
+            "resumed": resume is not None,
+            "message_chars": len(message or ""),
+        },
+    )
 
     try:
         yield _sse(
@@ -937,6 +974,18 @@ def _stream_turn(
             },
         )
 
+        history_stage_id = stage_call(
+            "begin_stage",
+            "history_load",
+            input_summary=(
+                f"Session {session.id} history and graph state for this turn."
+            ),
+            metadata={
+                "session_id": session.id,
+                "history_turns": len(session.history),
+                "resuming": resume is not None,
+            },
+        )
         agent = runtime.get_agent(demo_mode)
         checkpointed = getattr(agent, "checkpointer", None) is not None
         config = with_access(
@@ -957,6 +1006,7 @@ def _stream_turn(
         config["configurable"] = configurable  # type: ignore[index]
 
         state = dict(session.state or {"messages": []})
+        prior_messages = len(state.get("messages") or [])
         if resume is not None:
             if not checkpointed:
                 raise RuntimeError(
@@ -976,6 +1026,23 @@ def _stream_turn(
                 graph_input = state
             user_text = message
 
+        stage_call(
+            "end_stage",
+            history_stage_id,
+            status="success",
+            output_summary=(
+                f"Loaded {prior_messages} prior state message(s), "
+                f"{len(session.history)} persisted turn(s); "
+                f"checkpointed={checkpointed}, resumed={resume is not None}."
+            ),
+            metadata={
+                "prior_state_messages": prior_messages,
+                "history_turns": len(session.history),
+                "checkpointed": bool(checkpointed),
+                "state_keys": sorted(str(key) for key in state.keys()),
+            },
+        )
+
         if trace is not None:
             try:
                 trace.record_user_query(user_text)
@@ -984,6 +1051,21 @@ def _stream_turn(
 
         last_values: Dict[str, Any] = state
         interrupt_payload: Optional[Dict[str, Any]] = None
+        graph_stage_id = stage_call(
+            "begin_stage",
+            "graph_execution",
+            input_summary=(
+                f"LangGraph run for turn {turn_id} using model "
+                f"{runtime.model_name or 'unknown'}"
+                + (" (demo mode)." if demo_mode else ".")
+            ),
+            metadata={
+                "model": str(getattr(runtime, "model_name", "") or ""),
+                "demo_mode": bool(demo_mode),
+                "checkpointed": bool(checkpointed),
+                "resumed": resume is not None,
+            },
+        )
         for mode, chunk in agent.stream(
             graph_input,
             config=config,
@@ -1004,6 +1086,7 @@ def _stream_turn(
                     continue
                 if not isinstance(update, dict):
                     continue
+                graph_update_count += 1
                 if trace is not None:
                     try:
                         trace.record_node_update(node, update)
@@ -1013,6 +1096,24 @@ def _stream_turn(
                     turn_records.extend(update.get("tool_results") or [])
                 for event_type, payload in recorder.handle(node, update):
                     yield _sse(event_type, payload)
+
+        stage_call(
+            "end_stage",
+            graph_stage_id,
+            status="success",
+            output_summary=(
+                f"Graph completed {graph_update_count} node update(s)"
+                + (
+                    "; interrupted for human approval."
+                    if interrupt_payload is not None
+                    else "."
+                )
+            ),
+            metadata={
+                "node_updates": graph_update_count,
+                "interrupted": interrupt_payload is not None,
+            },
+        )
 
         if interrupt_payload is not None:
             approvals = list(interrupt_payload.get("approvals") or [])
@@ -1066,6 +1167,20 @@ def _stream_turn(
                 tokens=usage_totals(usage.usage_metadata),
                 error=None,
             )
+            stage_call(
+                "record_stage",
+                "response_delivery",
+                status="pending",
+                label="Response awaiting approval",
+                output_summary=(
+                    f"Approval required before {len(approvals)} sensitive "
+                    "action(s); approval request delivered to the client."
+                ),
+                metadata={
+                    "approval_count": len(approvals),
+                    "trace_id": str(getattr(trace, "trace_id", "") or ""),
+                },
+            )
             finish_trace(
                 "awaiting_approval",
                 assistant=public_assistant,
@@ -1078,6 +1193,7 @@ def _stream_turn(
                     "session_id": session.id,
                     "request_id": request_id,
                     "turn_id": turn_id,
+                    "trace_id": str(getattr(trace, "trace_id", "") or ""),
                     "approval": project_approval_request(pending_payload),
                     "assistant": public_assistant,
                     "current_status": "Approval required",
@@ -1127,6 +1243,22 @@ def _stream_turn(
             ),
             metadata={"tool_stats": tool_stats},
         )
+        stage_call(
+            "record_stage",
+            "response_delivery",
+            output_summary=(
+                f"Delivered final response ({len(str(assistant.get('content') or ''))} "
+                f"chars, verification={assistant.get('verification') or 'unknown'}, "
+                f"execution_status={assistant.get('execution_status') or 'unknown'})."
+            ),
+            metadata={
+                "verification": assistant.get("verification"),
+                "score": assistant.get("score"),
+                "execution_status": assistant.get("execution_status"),
+                "citations": len(assistant.get("citations") or []),
+                "trace_id": str(getattr(trace, "trace_id", "") or ""),
+            },
+        )
         finish_trace(
             (
                 "success"
@@ -1143,6 +1275,7 @@ def _stream_turn(
                 "session_id": session.id,
                 "request_id": request_id,
                 "turn_id": turn_id,
+                "trace_id": str(getattr(trace, "trace_id", "") or ""),
                 "activity": activity_from_timeline(
                     assistant["timeline"],
                     request_id=request_id,
@@ -1195,6 +1328,25 @@ def _stream_turn(
         public_assistant = project_assistant(
             recorder.assistant, recorder.public_context
         )
+        stage_call(
+            "end_stage",
+            graph_stage_id,
+            status="failed",
+            output_summary=(
+                f"Graph stopped after {graph_update_count} node update(s) "
+                f"with {type(exc).__name__}."
+            ),
+            errors=[type(exc).__name__],
+            metadata={"node_updates": graph_update_count},
+        )
+        stage_call(
+            "record_stage",
+            "response_delivery",
+            status="failed",
+            output_summary="Delivered sanitized error response to the client.",
+            errors=[type(exc).__name__],
+            metadata={"trace_id": str(getattr(trace, "trace_id", "") or "")},
+        )
         finish_trace(
             "error",
             assistant=public_assistant,
@@ -1208,6 +1360,7 @@ def _stream_turn(
                 "assistant": public_assistant,
                 "request_id": request_id,
                 "turn_id": turn_id,
+                "trace_id": str(getattr(trace, "trace_id", "") or ""),
                 "timeline": public_assistant["timeline"],
                 "activity": activity_from_timeline(
                     public_assistant["timeline"],
@@ -1760,6 +1913,23 @@ def create_app(
             request_id=request_id,
             turn_id=turn_id,
         )
+        try:
+            if trace is not None:
+                trace.record_stage(
+                    "validation",
+                    output_summary=(
+                        "Message, authentication, rate limit, and input "
+                        "guardrails validated before graph execution."
+                    ),
+                    metadata={
+                        "message_chars": len(message),
+                        "guardrails_checked": runtime.platform is not None,
+                        "demo_mode": bool(demo_mode),
+                        "session_id": session.id,
+                    },
+                )
+        except Exception:
+            pass
         return StreamingResponse(
             _stream_turn(
                 runtime,

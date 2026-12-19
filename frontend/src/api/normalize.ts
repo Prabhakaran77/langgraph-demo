@@ -311,6 +311,7 @@ export function normalizeAssistant(raw: unknown): Assistant {
     role: text(assistant.role, 'assistant'),
     request_id: text(assistant.request_id) || undefined,
     turn_id: text(assistant.turn_id) || undefined,
+    trace_id: text(assistant.trace_id) || undefined,
     content: text(assistant.content),
     pending: boolean(assistant.pending),
     verification,

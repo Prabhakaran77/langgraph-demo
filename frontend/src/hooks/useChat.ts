@@ -45,6 +45,7 @@ export interface ExecutionState {
   trace: StudioTraceDetail | null
   traceError: string
   status: ExecutionStatus
+  messageId: string
 }
 
 export interface ChatController {
@@ -63,6 +64,7 @@ export interface ChatController {
   currentStatus: string
   error: string | null
   execution: ExecutionState
+  inspectMessage: (messageId: string) => void
   send: (message: string) => void
   retry: () => void
   stop: () => void
@@ -194,6 +196,8 @@ export function useChat(): ChatController {
   const [executionTraceError, setExecutionTraceError] = useState('')
   const [executionStatus, setExecutionStatus] =
     useState<ExecutionStatus>('idle')
+  const [executionMessageId, setExecutionMessageId] = useState('')
+  const messagesRef = useRef<UiMessage[]>([])
 
   const bootedRef = useRef(false)
   const sessionIdRef = useRef<string | null>(null)
@@ -210,6 +214,10 @@ export function useChat(): ChatController {
   useEffect(() => {
     storageSet(CONVERSATIONS_KEY, JSON.stringify(conversations))
   }, [conversations])
+
+  useEffect(() => {
+    messagesRef.current = messages
+  }, [messages])
 
   function storeSession(id: string): void {
     sessionIdRef.current = id
@@ -330,31 +338,49 @@ export function useChat(): ChatController {
 
   async function loadTrace(
     token: number,
+    traceId: string,
     requestId: string,
     turnId: string,
+    sessionId: string | null = sessionIdRef.current,
   ): Promise<void> {
-    if (!requestId && !turnId) {
+    if (!traceId && !requestId && !turnId) {
       setExecutionTraceError(
-        'No request or turn id was provided for this execution.',
+        'No trace, request, or turn id was provided for this execution.',
       )
       return
     }
     try {
-      const listing = await listStudioTraces(50)
-      const summary = listing.traces.find(
-        (item) =>
-          (requestId && item.request_id === requestId) ||
-          (turnId && item.turn_id === turnId),
-      )
-      if (!summary) {
-        if (executionToken.current === token) {
-          setExecutionTraceError(
-            'No stored execution trace matched this turn yet.',
-          )
+      let resolvedId = traceId
+      if (!resolvedId) {
+        const listing = await listStudioTraces(50, {
+          sessionId: sessionId || undefined,
+        })
+        const summary =
+          listing.traces.find(
+            (item) =>
+              (requestId && item.request_id === requestId) ||
+              (turnId && item.turn_id === turnId),
+          ) ||
+          (sessionId
+            ? (
+                await listStudioTraces(100)
+              ).traces.find(
+                (item) =>
+                  (requestId && item.request_id === requestId) ||
+                  (turnId && item.turn_id === turnId),
+              )
+            : undefined)
+        if (!summary) {
+          if (executionToken.current === token) {
+            setExecutionTraceError(
+              'No stored execution trace matched this turn yet.',
+            )
+          }
+          return
         }
-        return
+        resolvedId = summary.trace_id
       }
-      const detail = await getStudioTrace(summary.trace_id)
+      const detail = await getStudioTrace(resolvedId)
       if (executionToken.current !== token) return
       setExecutionTrace(detail.trace)
       setExecutionTraceError('')
@@ -366,6 +392,24 @@ export function useChat(): ChatController {
           : 'Unable to load the execution trace.',
       )
     }
+  }
+
+  function inspectMessage(messageId: string): void {
+    const message = messagesRef.current.find((item) => item.id === messageId)
+    if (!message || message.role !== 'assistant') return
+    const assistant = message.assistant
+    if (!assistant) return
+    executionToken.current += 1
+    const token = executionToken.current
+    setExecutionMessageId(messageId)
+    setExecutionTraceError('')
+    void loadTrace(
+      token,
+      assistant.trace_id || '',
+      assistant.request_id || '',
+      assistant.turn_id || '',
+      sessionIdRef.current,
+    )
   }
 
   async function streamTurn(
@@ -412,6 +456,7 @@ export function useChat(): ChatController {
     setExecutionStatus('running')
     let requestId = ''
     let turnId = ''
+    let traceId = ''
 
     try {
       await streamChat(
@@ -427,6 +472,13 @@ export function useChat(): ChatController {
             if (event.event === 'assistant_start') {
               requestId = event.data.request_id || requestId
               turnId = event.data.turn_id || turnId
+            }
+            if (
+              event.event === 'final' ||
+              event.event === 'approval_required' ||
+              event.event === 'error'
+            ) {
+              traceId = event.data.trace_id || traceId
             }
             executionSequence.current += 1
             const executionEvent = executionEventFromChatEvent(
@@ -454,6 +506,8 @@ export function useChat(): ChatController {
                     started.request_id || data.request_id || assistant.request_id,
                   turn_id:
                     started.turn_id || data.turn_id || assistant.turn_id,
+                  trace_id:
+                    started.trace_id || traceId || assistant.trace_id,
                   demo_mode: started.demo_mode,
                 }))
                 break
@@ -554,6 +608,9 @@ export function useChat(): ChatController {
                 if (data.assistant) {
                   const waiting = normalizeAssistant(data.assistant)
                   if (!waiting.id) waiting.id = messageId
+                  if (!waiting.trace_id && data.trace_id) {
+                    waiting.trace_id = data.trace_id
+                  }
                   setMessages((previous) =>
                     previous.map((message) =>
                       message.id === messageId
@@ -568,13 +625,23 @@ export function useChat(): ChatController {
                   )
                 }
                 setCurrentStatus(data.current_status || 'Approval required')
-                void loadTrace(executionId, requestId, turnId)
+                traceId = data.trace_id || traceId
+                void loadTrace(
+                  executionId,
+                  traceId,
+                  requestId,
+                  turnId,
+                  activeSessionId,
+                )
                 break
               }
               case 'final': {
                 const data = event.data
                 const final = normalizeAssistant(data.assistant)
                 if (!final.id) final.id = messageId
+                if (!final.trace_id && data.trace_id) {
+                  final.trace_id = data.trace_id
+                }
                 terminal = true
                 setMessages((previous) =>
                   previous.map((message) =>
@@ -596,7 +663,14 @@ export function useChat(): ChatController {
                   text,
                   final.completed_at || new Date().toISOString(),
                 )
-                void loadTrace(executionId, requestId, turnId)
+                traceId = data.trace_id || traceId
+                void loadTrace(
+                  executionId,
+                  traceId,
+                  requestId,
+                  turnId,
+                  activeSessionId,
+                )
                 break
               }
               case 'error': {
@@ -605,6 +679,9 @@ export function useChat(): ChatController {
                 if (data.assistant) {
                   const failed = normalizeAssistant(data.assistant)
                   if (!failed.id) failed.id = messageId
+                  if (!failed.trace_id && data.trace_id) {
+                    failed.trace_id = data.trace_id
+                  }
                   setMessages((previous) =>
                     previous.map((message) =>
                       message.id === messageId
@@ -630,7 +707,14 @@ export function useChat(): ChatController {
                 }
                 setError(data.message)
                 setCurrentStatus('')
-                void loadTrace(executionId, requestId, turnId)
+                traceId = data.trace_id || traceId
+                void loadTrace(
+                  executionId,
+                  traceId,
+                  requestId,
+                  turnId,
+                  activeSessionId,
+                )
                 break
               }
               default:
@@ -871,7 +955,9 @@ export function useChat(): ChatController {
       trace: executionTrace,
       traceError: executionTraceError,
       status: executionStatus,
+      messageId: executionMessageId,
     },
+    inspectMessage,
     send,
     retry,
     stop,

@@ -14,6 +14,8 @@ interface MessageListProps {
   ready: boolean
   switching: boolean
   streaming: boolean
+  onInspectMessage?: (messageId: string) => void
+  inspectedMessageId?: string
 }
 
 export default function MessageList({
@@ -24,6 +26,8 @@ export default function MessageList({
   ready,
   switching,
   streaming,
+  onInspectMessage,
+  inspectedMessageId = '',
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
@@ -79,6 +83,15 @@ export default function MessageList({
                 key={message.id}
                 message={message}
                 currentStatus={currentStatus}
+                onInspect={
+                  message.role === 'assistant' &&
+                  !message.pending &&
+                  !message.assistant?.pending &&
+                  onInspectMessage
+                    ? onInspectMessage
+                    : undefined
+                }
+                inspected={inspectedMessageId === message.id}
               />
             ))}
             <div className="message-list__end" aria-hidden="true" />

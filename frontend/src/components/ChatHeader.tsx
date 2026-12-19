@@ -65,11 +65,11 @@ export default function ChatHeader({
           )}
           onClick={onToggleExecution}
           aria-pressed={executionOpen}
-          aria-label="Toggle execution trace"
-          title="See how the agent answered"
+          aria-label="Toggle Agent Inspector"
+          title="Inspect runtime data, knowledge base, prompts, and traces"
         >
-          <Icon name="spark" size={16} />
-          <span>{streaming ? 'Working…' : 'Trace'}</span>
+          <Icon name="search" size={16} />
+          <span>{streaming ? 'Working…' : 'Inspector'}</span>
         </button>
         <button
           type="button"

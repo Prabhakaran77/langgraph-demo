@@ -17,10 +17,13 @@ without changing the Chat screen, `/api/chat`, `/api/session`, SSE event payload
   context as Chat. Unauthenticated calls return `401`; admin-only surfaces return
   `403` for non-admin callers. Uploaded documents, traces, sessions, memory, and
   analytics are scoped to the caller's access fingerprint.
-- **No prompt/secret leakage.** Traces store node names, span timing, counts, token
-  totals, statuses, and sanitized error types. They never store raw prompts, model
-  messages, tool arguments, credentials, or raw exception text. Studio never returns
-  environment secrets or API keys.
+- **Bounded, redacted capture with no secret leakage.** Traces store node names,
+  span timing, counts, token totals, statuses, and sanitized error types, plus
+  access-scoped, length-bounded captures of the actual provider-visible prompt
+  messages, tool arguments/outputs, retrieval context, and final response where the
+  runtime exposes them. Sensitive tool arguments and credential-like values are
+  redacted before storage; hidden chain-of-thought is never captured; Studio never
+  returns environment secrets or API keys.
 - **Process-local honesty.** Automatic chat traces, uploaded Studio documents, and
   metrics are process-local unless the existing SQLite session/checkpoint stores back
   them. The UI labels this explicitly.
@@ -95,6 +98,62 @@ module, and all navigation actions:
   at `max-width: 860px`, where the rail controls and collapsing are disabled while
   stored preferences remain untouched.
 
+### Agent Inspector (inside AI Agent Chat)
+
+The Chat header now exposes an **Inspector** toggle that opens a full-height,
+resizable debug console next to the conversation while keeping normal chat simple.
+Selecting **Inspect** on any completed assistant message loads that message's real
+trace by its `trace_id` (falling back to the request/turn lookup for older messages).
+The Inspector has eight tabs:
+
+1. **Chat** — lists assistant messages in the active conversation and loads the
+   selected message's actual trace; live SSE events remain visible before a stored
+   trace is available.
+2. **Knowledge Base** — `Documents`, `Chunks`, `Embeddings`, and `Vector DB`
+   subviews. Uploaded documents are caller-scoped and manageable; shared/sample
+   corpus documents are clearly separated and read-only. Document metadata, real
+   PDF preview/download, ingestion lifecycle, version history, processing history,
+   chunk explorer (search, section/strategy/page filters, pagination, char/token
+   counts, metadata, neighbors, copy, PDF page jump), embedding explorer (provider,
+   model, dimensions, timestamps, real stored vector values, compact preview and
+   expandable full JSON), and the vector DB explorer (actual stored records plus
+   real similarity search) are all read from backend APIs.
+3. **Execution Trace** — runs lifecycle stages actually recorded for the turn
+   (validation, message receipt, history load, routing, retrieval, context assembly,
+   prompt construction, LLM invocation, tool calls, evaluation, response delivery),
+   with status, timing, input/output summaries, metadata, errors, retries, live SSE
+   events while running, routing decisions, and callback/span rows.
+4. **Prompt** — provider-visible messages captured from the real LLM callback,
+   grouped by call with role/label, char and token counts, generation parameters,
+   response, tool calls, expandable/copyable sections, and explicit notes for
+   anything not captured (for example tool schemas or hidden reasoning).
+5. **Retrieval** — original and transformed/rewritten queries, plan, retrieval runs
+   with backend/policy/filters/top-K metadata, per-chunk score/rerank/rank movement,
+   included vs excluded selection, assembled context runs, and rerank records.
+6. **Agent Workflow** — compiled LangGraph topology from `/api/studio/workflow` with
+   the selected trace's actually executed nodes and transitions highlighted, plus the
+   Tool Calling Inspector (actual calls with timestamps, sanitized args, status,
+   output, errors, retries, retrieval metadata/citations; registered tool catalog).
+7. **Memory** — caller-scoped sessions, conversation history, checkpoints, and
+   application memory records, explicitly distinguished from KB documents and
+   conversation history.
+8. **Performance & Cost** — conversation-level trace summary/history from
+   `/api/studio/inspector/performance` plus the selected trace's real token totals,
+   context window/remaining context where configured, truncation/tokenizer
+   availability notes, and clearly labeled estimated cost when pricing metadata
+   exists.
+
+Knowledge-base management is available for uploaded documents: upload supported
+formats (`.md`, `.markdown`, `.html`, `.htm`, `.txt`, `.pdf`), reprocess
+(rechunk, re-embed, rechunk+re-embed, re-index), replace content, roll back to a
+prior version, and delete. Destructive actions require explicit confirmation.
+Reprocessing builds a new immutable version snapshot first; the previous active
+version remains working until the new pipeline commits successfully, and failures
+record the failed stage/history while preserving the active version. Incompatible
+embedding model/dimension combinations fail closed instead of mixing vector spaces.
+Version history compares counts/configuration/chunk IDs and supports rollback by
+creating a new restored active version.
+
 ## Backend package layout
 
 ```
@@ -102,6 +161,7 @@ support_agent/studio/
   __init__.py
   traces.py          # bounded scoped trace store + LangChain callback + turn recorder
   rag_lab.py         # uploads, chunk experiments, embeddings, vector inspection, retrieval
+  inspector_kb.py    # versioned KB management, reprocess/replace/rollback/delete, explorers
   workflow.py        # actual compiled graph extraction + state schema
   tools.py           # tool registry catalog + trace usage
   llm.py             # providers, routing, cache, budgets, vLLM
@@ -119,8 +179,10 @@ support_agent/studio/
 recorder. Chat routes create a recorder bound to the resolved access fingerprint and
 pass a callback handler in `run_config(...).callbacks`. The callback captures graph
 node/LLM/tool spans; streamed node updates provide a fallback record even when a
-scripted test LLM emits no model callbacks. The SSE generator and payloads are
-unchanged. Recorder failures are swallowed so observability can never break Chat.
+scripted test LLM emits no model callbacks. A `trace_id` is added additively to
+assistant public projections and terminal SSE payloads (`final`, `approval_required`,
+`error`) so the Inspector can load the exact trace; existing fields and event shapes
+are preserved. Recorder failures are swallowed so observability can never break Chat.
 
 ## Studio API
 
@@ -178,8 +240,21 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 | GET | `/api/studio/evaluation/datasets` | Actual dataset inventory and case previews |
 | GET | `/api/studio/evaluation/report` | Evaluation report at requested `k` |
 | POST | `/api/studio/evaluation/run` | Execute evaluation and return measured report + timing |
-| GET | `/api/studio/traces` | Caller-scoped trace summaries |
-| GET | `/api/studio/traces/{trace_id}` | Caller-scoped trace detail (404 if not owned/unknown) |
+| GET | `/api/studio/traces` | Caller-scoped trace summaries; supports `session_id`, `limit`, and `offset` pagination |
+| GET | `/api/studio/traces/{trace_id}` | Caller-scoped trace detail including lifecycle `stages`, `routing`, `tools`, `prompt`, `tokens`, `graph_path`, and `cost` (404 if not owned/unknown) |
+| GET | `/api/studio/inspector/kb` | Knowledge Base overview: caller-scoped uploads with versions/history plus read-only shared/sample corpus; optional `search` |
+| GET | `/api/studio/inspector/kb/embeddings` | Actual embedding/indexing overview per document with provider/model/dimensions/counts and shared-corpus unavailable note |
+| GET | `/api/studio/inspector/kb/documents/{document_id}/file` | Authorized real file bytes for preview/download (PDF page anchor in UI; shared corpus and caller uploads only) |
+| GET | `/api/studio/inspector/kb/documents/{document_id}/history` | Immutable version snapshots and full staged processing history |
+| GET | `/api/studio/inspector/kb/documents/{document_id}/chunks` | Chunk Explorer with `search`, `section`, `page_number`, `strategy`, `page`, `page_size` filters and pagination |
+| GET | `/api/studio/inspector/kb/documents/{document_id}/chunks/{chunk_id}` | Single chunk detail with metadata and neighbors |
+| GET | `/api/studio/inspector/kb/documents/{document_id}/embeddings` | Real stored vector records for a document; `include_values=false` omits vector arrays |
+| GET | `/api/studio/inspector/kb/documents/{document_id}/versions/compare?left=&right=` | Compare counts, config fields, and chunk-ID sets between two versions |
+| POST | `/api/studio/inspector/kb/documents/{document_id}/reprocess` | Staged rechunk / re-embed / rechunk+re-embed / re-index with new version, atomic commit, failure preservation |
+| POST | `/api/studio/inspector/kb/documents/{document_id}/replace` | Replace uploaded document content/filename in a new version; requires `confirm: true` |
+| POST | `/api/studio/inspector/kb/documents/{document_id}/rollback` | Create a new active version restored from a prior snapshot |
+| DELETE | `/api/studio/inspector/kb/documents/{document_id}?confirm=true` | Delete caller-owned document, versions, chunks, vectors, pgvector rows, and temp files; shared corpus rejected |
+| GET | `/api/studio/inspector/performance` | Conversation/caller-level trace performance summary and history; optional `session_id` and `limit` |
 | GET | `/api/studio/infrastructure` | Runtime status, topology, and repository artifacts |
 | GET | `/api/studio/analytics` | Caller trace metrics + admin-gated platform cost/metrics |
 
@@ -189,17 +264,22 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   using `authorize_document(DocumentAccess(...), access)`. Only the manifest's
   `active_documents` subset participates in the active knowledge base; inactive
   entries remain inventory for experiments but are not ingested or retrieved.
-- **Uploads are extraction-only.** Uploads accept Markdown, HTML, plain text, or
-  base64 PDF up to 2 MB. They are parsed with the existing loader logic, stored
-  process-locally under the caller's access fingerprint, and given caller
-  tenant/ACL metadata. Other callers cannot list or retrieve them. The upload
-  lifecycle stops at `received → parsed → stored`: `chunk_count=0`,
+- **Uploads start extraction-only in RAG Studio.** Uploads accept Markdown, HTML,
+  plain text, or base64 PDF up to 2 MB. They are parsed with the existing loader
+  logic, stored process-locally under the caller's access fingerprint, and given
+  caller tenant/ACL metadata. Other callers cannot list or retrieve them. A new
+  upload lifecycle stops at `received → parsed → stored`: `chunk_count=0`,
   `token_estimate=0`, `chunks=[]`, `chunking.status=not_run`,
   `embedding.status=not_run`, and `indexing.backend=none`/`vector_store=none`.
   Extracted character and token estimates are reported instead. A folder (or
   multi-file) upload posts every file to `/api/studio/rag/documents/batch`; each
   file is processed independently, so one failure does not abort the folder.
-  Chunk generation happens only in Stage 2 or through explicit chunking.
+  Chunk generation in RAG Studio happens only in Stage 2 or through explicit
+  chunking. The Agent Inspector adds versioned management on top of the same
+  caller-owned uploads: staged reprocess/re-embed/re-index, replace, rollback, and
+  delete always create new version snapshots and preserve the previous active
+  version until the pipeline commits successfully. Shared corpus documents remain
+  read-only and reject mutation.
 - **Each stage owns its output.** Stage 2 (`chunking/run`) is the only place
   uploads are chunked: it persists the first successful strategy's chunks and
   config on the caller-owned upload, resets downstream workflow embeddings and
@@ -265,9 +345,14 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 - **Embedding lab** discovers real providers and models. Gemini availability is
   reported only after an actual embedding probe (a known model name is not
   enough), and live calls require `ALLOW_LIVE_PROVIDER_CALLS=1` plus
-  credentials. The selector prioritizes Gemini, keeps Ollama as an optional
-  local provider, and moves the deterministic hash probe under **Advanced:
-  Offline Test Embedding (Non-semantic)**. Gemini configuration is
+  credentials. Local Ollama is discovered at `OLLAMA_BASE_URL`
+  (default `http://127.0.0.1:11434`); installed models are shown only after
+  `/api/show` capability metadata and a real embedding probe succeed, and the
+  model's output dimension is verified against the response (and reported
+  model metadata when available). When a verified Ollama model is available,
+  the selector automatically prefers it; the deterministic hash probe moves
+  under **Advanced: Offline Test Embedding (Non-semantic)** and is never used
+  as a fallback for a failed real call. Gemini configuration is
   model-specific: `gemini-embedding-2` receives retrieval task instructions in
   the prompt (document title/text for chunks, a search task for queries) and no
   `task_type`, while `gemini-embedding-001` uses
@@ -276,7 +361,11 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   only when explicitly selected and is never a fallback for a failed real call.
   Malformed or non-finite vectors fail closed. Stage 3 embeds the active chunks
   of the current session document and persists the resulting session vectors;
-  upload retrieval embeds the query with that same stored model and dimensions.
+  upload retrieval embeds the query with that same stored model and dimensions,
+  validates model identity and vector dimensions before searching, and fails
+  explicitly (never falling back to BM25 or fake-hash) if the stored model call
+  fails. Uploads without real stored vectors, including fake-hash session
+  vectors, remain explicitly labeled BM25 keyword search.
   The learner view also includes a separate **Offline Hashing – Learn How Text
   Becomes Numbers** option that explains hashing, maps actual non-zero vector
   positions, and lets users hash their own text. Model-processing and pooling
@@ -374,35 +463,57 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 
 ## Execution transparency
 
-The chat workspace exposes a toggleable **Execution** panel next to the conversation.
-It is driven entirely by the existing `/api/chat` SSE stream, normalized in
+The chat workspace exposes a toggleable **Inspector** panel next to the conversation.
+Normal chat remains unchanged and simple; the panel is optional and driven by real
+`/api/chat` SSE events and stored backend traces, normalized in
 `frontend/src/lib/execution.ts`:
 
 - Live events arrive in order (`assistant_start`, `status`, `plan`, `tool`,
   `evaluation`, `correction`, `approval_required`, `final`, `error`) with sequence,
   timestamp, request/turn ids, status, and a bounded structured payload.
-- The `approval_required` event is now surfaced by the client, marking the run as
-  waiting for a human decision instead of ending as an incomplete response.
-- After a terminal event, the panel matches the turn's `request_id`/`turn_id` against
-  `/api/studio/traces` and loads the server-side span detail for the same run.
-- Captured spans record node routing (`route_from`), changed state **keys and shapes**
-  (never values), LLM model/prompt counts/roles/tool counts/token usage, and tool
-  retrieval metadata with citation provenance (document/page/section/chunk ids).
-- Trace detail also carries a bounded debug capture for the same access scope:
-  original and retrieval queries; every returned chunk with document/chunk id,
-  version, page, section, score, backend, and full content; assembled context and
-  order; provider-visible messages and generated responses with model, latency,
-  token usage, and generation parameters; every evaluation attempt with scores,
+- Each chat turn creates a unique trace with a `trace_id`; terminal SSE events and
+  the assistant projection include it additively so the client loads the exact trace
+  via `/api/studio/traces/{trace_id}`. Selecting a prior assistant message uses the
+  same trace ID to reload its execution in the Inspector. Older traces without a
+  direct ID still fall back to matching request/turn IDs.
+- `TraceRecorder` records actual lifecycle stages as they run: message received,
+  validation/normalization, history load, routing decisions, retrieval decision,
+  query transform, retrieval, ranking/filtering, context assembly, prompt
+  construction, LLM invocation, tool calls, agent graph nodes/loops, evaluation,
+  response generation, and delivery. Each stage stores status, start/end/duration,
+  bounded input/output summaries, metadata, errors, and retry counts.
+- Captured spans record node routing (`route_from`), changed state keys/shapes, LLM
+  model/prompt counts/roles/tool counts/token usage, and tool retrieval metadata with
+  citation provenance (document/page/section/chunk ids).
+- Trace detail carries a bounded, access-scoped debug capture: original and
+  retrieval queries; every returned chunk with document/chunk id, version, page,
+  section, score, backend, rerank/rank movement, selection (included/excluded), and
+  content; assembled context and order; actual captured provider-visible prompt
+  sections per LLM call (with generation parameters, response, and tool calls);
+  per-call and total token usage; LangGraph executed nodes/transitions; tool calls
+  with sanitized args/outputs/errors/retries; every evaluation attempt with scores,
   failed checks, rejection feedback, and correction instructions; and the final
   answer with source citations and `[S#]` marker mapping.
-- Credentials are redacted before capture, text is length-bounded, and hidden
-  chain-of-thought is never stored. Fields the backend does not expose (for example
-  per-chunk filtering reasons, rerank before/after scores, or context-window size)
-  are shown as **Not captured** rather than fabricated.
-- The inspector shows structured JSON for each live event and allowlisted span
-  attributes, with an expandable wider layout. Traces are process-local and bounded;
-  completed runs can be revisited after a page refresh while the backend process
-  keeps running.
+- Routing decisions record whether each came from a deterministic rule, LLM
+  classifier, tool policy, or LangGraph conditional edge, what was selected, and
+  metadata. When the runtime does not provide a reason, the trace says
+  `reason_available: false` and the UI shows it as unavailable instead of inventing
+  model reasoning.
+- Prompt sections are marked actual-captured vs reconstructed and labelled with
+  their source; context-window limit, remaining tokens, tokenizer/token-ID
+  availability, and truncation decisions are derived from real configuration or
+  reported as unavailable with a reason. Cost is computed only from configured model
+  pricing and actual reported token totals and is always labelled estimated; when
+  pricing is missing it is `unavailable`.
+- Credentials, credential-like values, and sensitive tool arguments are redacted
+  before capture, captured text is length-bounded, and hidden chain-of-thought is
+  never stored. Fields the backend does not expose are shown as **Not captured**
+  rather than fabricated.
+- The Inspector shows structured, searchable/filterable, scrollable and expandable
+  data for each live event, trace stage, prompt section, chunk, vector JSON, and
+  span. Traces are process-local and bounded (`MAX_TRACES=250`) with API-level
+  pagination (`limit`/`offset`/`session_id`); completed runs can be revisited after
+  a page refresh while the backend process keeps running.
 
 ## Honest limitations
 
@@ -412,16 +523,28 @@ It is driven entirely by the existing `/api/chat` SSE stream, normalized in
   completion benchmarks, LangSmith export, external MCP servers, and GPU/vLLM
   serving also require credentials/infrastructure not present in offline runs.
 - Local Ollama embeddings require a running Ollama server and a pulled embedding
-  model. In an environment without Ollama the UI reports it as
-  unavailable under the optional local provider section; unit tests cover the
-  HTTP contract with mocked transport. The offline fake-hash provider remains a
-  hashing probe, not a semantic embedding model.
+  model (`ollama pull nomic-embed-text`). In an environment without Ollama the
+  UI reports it as unreachable with setup guidance and allows refreshing
+  discovery after installation; unit tests cover the HTTP contract with mocked
+  transport. M4 ingestion probes the real model dimension and fails explicitly
+  if it conflicts with `EMBEDDING_DIM` / the pgvector schema. The offline
+  fake-hash provider remains a hashing probe, not a semantic embedding model.
 - Automatic traces and uploaded documents are process-local and reset on restart.
   Durable sessions, checkpoints, approvals, audit, memory, and jobs remain backed by
   their existing SQLite stores.
-- The execution inspector intentionally stores no prompt, message, tool-argument,
-  tool-result, or retrieved-chunk text. State changes are reported as key names and
-  shapes; full document content stays in the authorized document inspector.
+- Trace prompt, assistant/user message, tool argument/output, and retrieved-chunk
+  captures are bounded and redacted, stored only in the process-local access-scoped
+  trace store, and only returned to the same caller scope. Hidden reasoning is never
+  captured; exact token IDs/tokenizer internals are unavailable unless a provider
+  exposes them; pricing metadata may be absent (cost then unavailable). Retention is
+  bounded by the trace-store cap and restart resets; configurable long-term trace
+  retention is not implemented.
+- Knowledge-base uploads, version snapshots, and processing history are process-local
+  unless their vectors are persisted to PostgreSQL/pgvector (`DATABASE_URL` set).
+  Version rollback creates a new active restored version instead of mutating history,
+  and shared/sample corpus documents are read-only. Upload replacement accepts
+  Markdown/HTML/plain text content through the JSON API (binary PDF replacement uses
+  the shared loader path only where supported).
 - The offline test embedding is deterministic plumbing validation, not a
   semantic-quality benchmark.
 - The Studio does not add authentication bypasses, cross-user dashboards, or a new
@@ -449,7 +572,12 @@ Dedicated tests:
 - `tests/test_studio.py` — Studio API, auth/admin boundaries, workflow/tools/LLM,
   memory/checkpoint scoping, security, evaluation, infrastructure, analytics.
 - `tests/test_studio_traces.py` — real chat turn trace capture, privacy, scoping,
-  approval/error paths.
+  approval/error paths, lifecycle stages, routing/prompt/token/graph/cost derivation.
+- `tests/test_studio_inspector.py` — Inspector KB auth/scoping/cross-user isolation,
+  upload vs shared corpus separation, file preview/download, chunk explorer and
+  neighbors, real embedding/vector records, reprocess versions/rechunk/reembed/
+  reindex/rollback, failed reprocess preservation, replace/delete confirmation,
+  version compare, trace prompt/token/graph/cost derivation, and unavailable pricing.
 - `frontend/src/api/studio.test.ts` and `frontend/src/lib/studio.test.ts` — API client
   and graph/format helpers.
 - Frontend static-render/component suites:
@@ -460,7 +588,11 @@ Dedicated tests:
   `RagStudioView.overview.test.ts` (six-stage gating/invalidation via
   `resolveRagStages`, Stage 1 extraction-only view, strict single-stage rendering),
   `StudioConfirmDialog.test.ts` (accessible Start fresh confirmation, busy and
-  failure states), `ChunkingPlayground.test.ts`, and `RagStudioView.test.ts`.
+  failure states), `ChunkingPlayground.test.ts`, `RagStudioView.test.ts`, and
+  `Inspector.test.ts` (Inspector tabs/static rendering, lifecycle stages, routing,
+  actual prompt sections/copy controls, retrieval ranking/inclusion/context,
+  workflow/tool calls, message trace picker, token/cost/unavailable notices, and
+  `trace_id` normalization).
 - `frontend/src/lib/theme.test.ts` and `frontend/src/components/ThemeToggle.test.ts` —
   theme normalization, bootstrap/storage behavior, document application, and
   light/dark option rendering.

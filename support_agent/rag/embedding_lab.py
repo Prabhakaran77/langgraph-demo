@@ -1466,6 +1466,26 @@ def generate_embeddings(
                 f"The provider returned {actual_dimensions} dimensions; "
                 f"requested {requested_dim}."
             )
+    if cleaned_provider == "ollama":
+        # Cross-check the observed vector size against the dimension Ollama
+        # reports for the model when that metadata is exposed. Show metadata
+        # is optional (older servers or restricted mocks may not provide it),
+        # so an unavailable /api/show response never blocks a valid vector.
+        show = _ollama_show(cleaned_model, ollama_base_url(), 2.0)
+        model_info = (
+            show.get("model_info") if isinstance(show, Mapping) else None
+        )
+        reported_dimensions = _embedding_length_from_info(
+            model_info if isinstance(model_info, Mapping) else {}
+        )
+        if (
+            reported_dimensions is not None
+            and reported_dimensions != actual_dimensions
+        ):
+            raise EmbeddingError(
+                f"Ollama returned {actual_dimensions} dimensions, but the "
+                f"model reports {reported_dimensions}."
+            )
     norms = [_vector_norm(vector) for vector in vectors]
     explanation = model_explanation(cleaned_provider, cleaned_model)
     return {
