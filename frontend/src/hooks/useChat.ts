@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { deleteSession, getHealth, openSession, streamChat } from '../api/client'
+import { getStudioTrace, listStudioTraces } from '../api/studio'
+import type { StudioTraceDetail } from '../api/studio'
 import {
   emptyAssistant,
   mergeCitations,
@@ -19,6 +21,11 @@ import type {
   UiMessage,
 } from '../api/types'
 import { titleFromMessage } from '../lib/format'
+import {
+  executionEventFromChatEvent,
+  executionStatusForEvent,
+} from '../lib/execution'
+import type { ExecutionEvent, ExecutionStatus } from '../lib/execution'
 
 const SESSION_KEY = 'nexus.session.v1'
 const DEMO_KEY = 'nexus.demo.v1'
@@ -31,6 +38,13 @@ export interface ConversationSummary {
   id: string
   title: string
   updatedAt: string
+}
+
+export interface ExecutionState {
+  events: ExecutionEvent[]
+  trace: StudioTraceDetail | null
+  traceError: string
+  status: ExecutionStatus
 }
 
 export interface ChatController {
@@ -48,6 +62,7 @@ export interface ChatController {
   switching: boolean
   currentStatus: string
   error: string | null
+  execution: ExecutionState
   send: (message: string) => void
   retry: () => void
   stop: () => void
@@ -172,6 +187,13 @@ export function useChat(): ChatController {
   const [switching, setSwitching] = useState(false)
   const [currentStatus, setCurrentStatus] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [executionEvents, setExecutionEvents] = useState<ExecutionEvent[]>([])
+  const [executionTrace, setExecutionTrace] = useState<StudioTraceDetail | null>(
+    null,
+  )
+  const [executionTraceError, setExecutionTraceError] = useState('')
+  const [executionStatus, setExecutionStatus] =
+    useState<ExecutionStatus>('idle')
 
   const bootedRef = useRef(false)
   const sessionIdRef = useRef<string | null>(null)
@@ -182,6 +204,8 @@ export function useChat(): ChatController {
   const stoppedRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
   const lastAttemptRef = useRef<string | null>(null)
+  const executionSequence = useRef(0)
+  const executionToken = useRef(0)
 
   useEffect(() => {
     storageSet(CONVERSATIONS_KEY, JSON.stringify(conversations))
@@ -295,6 +319,55 @@ export function useChat(): ChatController {
     }))
   }
 
+  function resetExecution(): void {
+    executionToken.current += 1
+    executionSequence.current = 0
+    setExecutionEvents([])
+    setExecutionTrace(null)
+    setExecutionTraceError('')
+    setExecutionStatus('idle')
+  }
+
+  async function loadTrace(
+    token: number,
+    requestId: string,
+    turnId: string,
+  ): Promise<void> {
+    if (!requestId && !turnId) {
+      setExecutionTraceError(
+        'No request or turn id was provided for this execution.',
+      )
+      return
+    }
+    try {
+      const listing = await listStudioTraces(50)
+      const summary = listing.traces.find(
+        (item) =>
+          (requestId && item.request_id === requestId) ||
+          (turnId && item.turn_id === turnId),
+      )
+      if (!summary) {
+        if (executionToken.current === token) {
+          setExecutionTraceError(
+            'No stored execution trace matched this turn yet.',
+          )
+        }
+        return
+      }
+      const detail = await getStudioTrace(summary.trace_id)
+      if (executionToken.current !== token) return
+      setExecutionTrace(detail.trace)
+      setExecutionTraceError('')
+    } catch (caught) {
+      if (executionToken.current !== token) return
+      setExecutionTraceError(
+        caught instanceof Error
+          ? caught.message
+          : 'Unable to load the execution trace.',
+      )
+    }
+  }
+
   async function streamTurn(
     activeSessionId: string,
     text: string,
@@ -330,6 +403,15 @@ export function useChat(): ChatController {
     const controller = new AbortController()
     abortRef.current = controller
     let terminal = false
+    executionToken.current += 1
+    const executionId = executionToken.current
+    executionSequence.current = 0
+    setExecutionEvents([])
+    setExecutionTrace(null)
+    setExecutionTraceError('')
+    setExecutionStatus('running')
+    let requestId = ''
+    let turnId = ''
 
     try {
       await streamChat(
@@ -342,6 +424,25 @@ export function useChat(): ChatController {
           signal: controller.signal,
           onEvent: (event: ChatEvent) => {
             if (stoppedRef.current) return
+            if (event.event === 'assistant_start') {
+              requestId = event.data.request_id || requestId
+              turnId = event.data.turn_id || turnId
+            }
+            executionSequence.current += 1
+            const executionEvent = executionEventFromChatEvent(
+              event,
+              executionSequence.current,
+              new Date().toISOString(),
+              { requestId, turnId },
+            )
+            requestId = executionEvent.requestId || requestId
+            turnId = executionEvent.turnId || turnId
+            setExecutionEvents((previous) =>
+              previous.length >= 200
+                ? [...previous.slice(previous.length - 199), executionEvent]
+                : [...previous, executionEvent],
+            )
+            setExecutionStatus(executionStatusForEvent(event))
             switch (event.event) {
               case 'assistant_start': {
                 const data = event.data
@@ -447,6 +548,29 @@ export function useChat(): ChatController {
                 if (data.current_status) setCurrentStatus(data.current_status)
                 break
               }
+              case 'approval_required': {
+                const data = event.data
+                terminal = true
+                if (data.assistant) {
+                  const waiting = normalizeAssistant(data.assistant)
+                  if (!waiting.id) waiting.id = messageId
+                  setMessages((previous) =>
+                    previous.map((message) =>
+                      message.id === messageId
+                        ? {
+                            ...message,
+                            assistant: waiting,
+                            content: waiting.content,
+                            pending: false,
+                          }
+                        : message,
+                    ),
+                  )
+                }
+                setCurrentStatus(data.current_status || 'Approval required')
+                void loadTrace(executionId, requestId, turnId)
+                break
+              }
               case 'final': {
                 const data = event.data
                 const final = normalizeAssistant(data.assistant)
@@ -472,6 +596,7 @@ export function useChat(): ChatController {
                   text,
                   final.completed_at || new Date().toISOString(),
                 )
+                void loadTrace(executionId, requestId, turnId)
                 break
               }
               case 'error': {
@@ -505,6 +630,7 @@ export function useChat(): ChatController {
                 }
                 setError(data.message)
                 setCurrentStatus('')
+                void loadTrace(executionId, requestId, turnId)
                 break
               }
               default:
@@ -533,6 +659,7 @@ export function useChat(): ChatController {
         if (isNetworkError(caught)) setConnection('offline')
       }
     } finally {
+      if (stoppedRef.current) setExecutionStatus('cancelled')
       streamingRef.current = false
       setStreaming(false)
       setCurrentStatus('')
@@ -634,6 +761,7 @@ export function useChat(): ChatController {
       const session = await openSession(undefined, demoRef.current)
       applySession(session, true)
       setMessages([])
+      resetExecution()
       setConnection('online')
     } catch (caught) {
       setError(errorMessage(caught))
@@ -654,6 +782,7 @@ export function useChat(): ChatController {
     try {
       const session = await openSession(id, demoRef.current)
       applySession(session, true)
+      resetExecution()
       setConnection('online')
     } catch (caught) {
       setError(errorMessage(caught))
@@ -737,6 +866,12 @@ export function useChat(): ChatController {
     switching,
     currentStatus,
     error,
+    execution: {
+      events: executionEvents,
+      trace: executionTrace,
+      traceError: executionTraceError,
+      status: executionStatus,
+    },
     send,
     retry,
     stop,

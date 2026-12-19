@@ -977,19 +977,19 @@ def checkpoint_status(checkpointer: Any) -> Dict[str, Any]:
 
     if checkpointer is None:
         return {"enabled": False, "backend": "none"}
-    if isinstance(checkpointer, SQLiteCheckpointSaver):
-        return {
-            "enabled": True,
-            "backend": "sqlite",
-            "durable": True,
-            "path": str(checkpointer.db_path),
-        }
     if isinstance(checkpointer, PostgresCheckpointSaver):
         return {
             "enabled": True,
             "backend": "postgres",
             "durable": True,
             "schema": checkpointer.schema,
+        }
+    if isinstance(checkpointer, SQLiteCheckpointSaver):
+        return {
+            "enabled": True,
+            "backend": "sqlite",
+            "durable": True,
+            "path": str(checkpointer.db_path),
         }
     return {
         "enabled": True,

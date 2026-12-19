@@ -12,13 +12,17 @@ from dataclasses import dataclass, field, replace
 from typing import Mapping
 
 SUPPORTED_BACKENDS = {"faiss", "pgvector"}
-SUPPORTED_PROVIDERS = {"fake", "gemini"}
+SUPPORTED_PROVIDERS = {"fake", "gemini", "ollama"}
 SUPPORTED_ADAPTERS = {"google", "openai_compat"}
 SUPPORTED_STRATEGIES = {
     "fixed",
     "recursive",
     "heading",
     "sentence",
+    "structure",
+    "sliding_window",
+    "semantic_embedding",
+    "parent_child",
     "semantic",
 }
 MAX_VECTOR_DIM = 2000
@@ -60,10 +64,35 @@ class RagSettings:
     max_embedding_tokens: int = 300_000
     max_answer_turns: int = 10
     faiss_index_path: str = "faiss_index"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_timeout_seconds: float = 30.0
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "RagSettings":
         env = environ if environ is not None else os.environ
+        provider = (
+            env.get("EMBEDDING_PROVIDER") or "gemini"
+        ).strip().lower()
+        if provider == "ollama":
+            default_model = (
+                env.get("OLLAMA_EMBEDDING_MODEL") or "nomic-embed-text"
+            ).strip()
+            default_dim = 768
+        else:
+            default_model = "gemini-embedding-2"
+            default_dim = 1536
+        model = (env.get("EMBEDDING_MODEL") or default_model).strip()
+        raw_base = (
+            env.get("OLLAMA_BASE_URL")
+            or env.get("OLLAMA_HOST")
+            or "http://127.0.0.1:11434"
+        ).strip()
+        if not raw_base.startswith(("http://", "https://")):
+            raw_base = f"http://{raw_base}"
+        try:
+            timeout = float(env.get("OLLAMA_TIMEOUT") or 30.0)
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError("OLLAMA_TIMEOUT must be a number") from exc
         settings = cls(
             retrieval_backend=(env.get("RETRIEVAL_BACKEND") or "faiss").strip().lower(),
             fallback_enabled=_bool(env.get("RETRIEVAL_FALLBACK_ENABLED"), False),
@@ -72,16 +101,12 @@ class RagSettings:
             k=_int(env.get("RETRIEVAL_K"), 4),
             schema=(env.get("RAG_SCHEMA") or "nexus").strip(),
             strategy=(env.get("RAG_CHUNK_STRATEGY") or "recursive").strip().lower(),
-            embedding_provider=(
-                env.get("EMBEDDING_PROVIDER") or "gemini"
-            ).strip().lower(),
+            embedding_provider=provider,
             embedding_adapter=(
                 env.get("EMBEDDING_ADAPTER") or "google"
             ).strip().lower(),
-            embedding_model=(
-                env.get("EMBEDDING_MODEL") or "gemini-embedding-2"
-            ).strip(),
-            embedding_dim=_int(env.get("EMBEDDING_DIM"), 1536),
+            embedding_model=model,
+            embedding_dim=_int(env.get("EMBEDDING_DIM"), default_dim),
             allow_live_calls=_bool(
                 env.get("ALLOW_LIVE_PROVIDER_CALLS"), False
             ),
@@ -92,6 +117,8 @@ class RagSettings:
             faiss_index_path=(
                 env.get("FAISS_INDEX_PATH") or "faiss_index"
             ).strip(),
+            ollama_base_url=raw_base.rstrip("/"),
+            ollama_timeout_seconds=timeout,
         )
         settings.validate()
         return settings
@@ -120,6 +147,18 @@ class RagSettings:
                 f"EMBEDDING_DIM must be between 1 and {MAX_VECTOR_DIM}; "
                 "3072-dimensional halfvec experiments are deferred"
             )
+        if self.embedding_provider == "ollama":
+            if not self.embedding_model:
+                raise ConfigurationError(
+                    "EMBEDDING_MODEL or OLLAMA_EMBEDDING_MODEL is required "
+                    "for Ollama embeddings"
+                )
+            if not self.ollama_base_url.startswith(("http://", "https://")):
+                raise ConfigurationError(
+                    "OLLAMA_BASE_URL must be an http(s) URL"
+                )
+            if self.ollama_timeout_seconds <= 0:
+                raise ConfigurationError("OLLAMA_TIMEOUT must be positive")
         if self.max_embedding_tokens <= 0:
             raise ConfigurationError("M4_MAX_EMBEDDING_TOKENS must be positive")
         if self.max_answer_turns <= 0:
@@ -150,4 +189,6 @@ class RagSettings:
             "allow_live_calls": self.allow_live_calls,
             "max_embedding_tokens": self.max_embedding_tokens,
             "max_answer_turns": self.max_answer_turns,
+            "ollama_base_url": self.ollama_base_url,
+            "ollama_timeout_seconds": self.ollama_timeout_seconds,
         }

@@ -13,6 +13,7 @@ from support_agent.rag.embeddings import (
     EmbeddingBudgetExceeded,
     FakeEmbeddingProvider,
     LiveProviderBlocked,
+    OllamaEmbeddingProvider,
     build_embedding_provider,
 )
 from support_agent.rag.ingest import ingest_manifest
@@ -31,6 +32,13 @@ def test_manifest_covers_the_approved_m4_corpus() -> None:
 
     assert manifest.version == "m4-corpus-v1"
     assert len(manifest.documents) == 9
+    assert [doc.id for doc in manifest.active_documents] == [
+        "doc-vpn-user-guide"
+    ]
+    assert manifest.active_documents[0].source_type == "pdf"
+    assert not any(
+        doc.synthetic for doc in manifest.active_documents
+    )
     by_type = {}
     for document in manifest.documents:
         by_type.setdefault(document.source_type, []).append(document)
@@ -142,11 +150,16 @@ def test_pdf_loader_preserves_page_and_section_metadata() -> None:
     assert spec is not None
 
     loaded = load_document(spec)
+    from pypdf import PdfReader
 
-    assert len(loaded.blocks) >= 20
+    page_count = len(PdfReader(str(spec.path)).pages)
+    assert page_count >= 1
+    assert len(loaded.blocks) == page_count
     assert loaded.blocks[0].page == 1
-    assert all(block.page for block in loaded.blocks)
-    assert any("Forcepoint VPN Client" in block.text for block in loaded.blocks)
+    assert [block.page for block in loaded.blocks] == list(
+        range(1, page_count + 1)
+    )
+    assert all(block.text.strip() for block in loaded.blocks)
 
 
 def test_chunking_is_deterministic_and_preserves_provenance() -> None:
@@ -194,6 +207,23 @@ def test_fake_embeddings_are_deterministic_and_unit_length() -> None:
     norm = sum(value * value for value in first[0]) ** 0.5
     assert abs(norm - 1.0) < 1e-9
     assert first[0] != provider.embed_query("cafeteria menu")
+
+
+def test_ollama_embeddings_use_the_configured_model_and_endpoint() -> None:
+    settings = RagSettings(
+        embedding_provider="ollama",
+        embedding_model="nomic-embed-text",
+        embedding_dim=768,
+        ollama_base_url="http://127.0.0.1:11434",
+        ollama_timeout_seconds=5.0,
+    )
+
+    provider = build_embedding_provider(settings)
+
+    assert isinstance(provider, OllamaEmbeddingProvider)
+    assert provider.model == "nomic-embed-text"
+    assert provider.base_url == "http://127.0.0.1:11434"
+    assert provider.timeout == 5.0
 
 
 def test_gemini_embeddings_are_blocked_without_live_permission(
@@ -250,8 +280,8 @@ def test_dry_run_ingests_every_document_without_a_database(tmp_path: Path) -> No
     )
 
     assert report["status"] == "dry_run"
-    assert report["document_count"] == 9
-    assert report["ingested_documents"] == 9
+    assert report["document_count"] == 1
+    assert report["ingested_documents"] == 1
     assert report["chunk_count"] > 0
     assert report["errors"] == []
     assert (tmp_path / f"{report['run_id']}.json").exists()
@@ -279,7 +309,7 @@ def test_cli_dry_run_ignores_pgvector_settings_without_database(
 
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "dry_run"
-    assert report["document_count"] == 9
+    assert report["document_count"] == 1
 
 
 def test_gold_set_has_thirty_valid_provisional_cases() -> None:

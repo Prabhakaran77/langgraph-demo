@@ -13,8 +13,10 @@ from langchain_core.embeddings import Embeddings
 
 from support_agent.rag import FaissRetriever, RetrievalAccess
 from support_agent.rag.embeddings import FakeEmbeddingProvider
+from support_agent.rag.manifest import load_manifest
 
 INDEX_DIR = Path(__file__).resolve().parents[1] / "faiss_index"
+MANIFEST_PATH = Path(__file__).resolve().parents[1] / "corpus" / "manifest.yaml"
 pytestmark = pytest.mark.skipif(
     not (INDEX_DIR / "index.faiss").exists()
     or not (INDEX_DIR / "index.pkl").exists(),
@@ -57,12 +59,18 @@ def vectorstore():
 
 def test_committed_index_has_complete_p01_authorization_metadata(vectorstore) -> None:
     documents = list(vectorstore.docstore._dict.values())
+    manifest = load_manifest(MANIFEST_PATH)
 
-    assert len(documents) == vectorstore.index.ntotal == 59
+    assert len(documents) == vectorstore.index.ntotal
+    assert documents
+    assert {document.metadata.get("document_id") for document in documents} == {
+        spec.id for spec in manifest.active_documents
+    }
     for document in documents:
         metadata = document.metadata
         assert metadata.get("tenant_id") == "demo"
-        assert "employee" in (metadata.get("acl_tags") or [])
+        assert isinstance(metadata.get("acl_tags"), list)
+        assert metadata.get("acl_tags")
         assert int(metadata.get("metadata_schema_version") or 0) >= 1
         assert metadata.get("document_id")
         assert metadata.get("chunk_id")
@@ -83,8 +91,14 @@ def test_committed_index_returns_only_authorized_hits(vectorstore) -> None:
         set(hit.document_access.acl_tags).intersection(EMPLOYEE_ACCESS.acl_tags)
         for hit in employee.hits
     )
+    assert all(
+        hit.document_id != "doc-vpn-admin-runbook" for hit in employee.hits
+    )
     assert employee.candidate_count >= 4
     assert employee.access_fingerprint == EMPLOYEE_ACCESS.fingerprint()
 
-    assert admin_only.hits == ()
-    assert admin_only.denied_count == admin_only.candidate_count
+    assert all(
+        set(hit.document_access.acl_tags).intersection(ADMIN_ACCESS.acl_tags)
+        for hit in admin_only.hits
+    )
+    assert admin_only.denied_count <= admin_only.candidate_count

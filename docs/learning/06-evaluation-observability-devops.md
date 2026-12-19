@@ -784,7 +784,8 @@ bottleneck and the exact tool/node.
 ### 8. Trade-offs
 
 Traces are powerful but can contain prompts, messages, and tool arguments. NEXUS
-logs avoid raw content, but LangSmith records prompts/messages when enabled. A
+logs avoid raw content; Studio debug traces keep only bounded, redacted data visible
+to the same caller, while LangSmith records prompts/messages when enabled. A
 retention and redaction policy is mandatory for real employee conversations.
 OpenTelemetry adds dependency and exporter overhead; it is optional by design.
 

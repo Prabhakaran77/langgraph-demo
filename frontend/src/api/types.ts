@@ -222,6 +222,16 @@ export interface AssistantStartEventData {
   contract_version?: string
 }
 
+export interface ApprovalRequiredEventData {
+  session_id: string
+  request_id?: string
+  turn_id?: string
+  approval?: Record<string, unknown>
+  assistant?: Assistant
+  current_status?: string
+  contract_version?: string
+}
+
 export interface ChatEventMap {
   assistant_start: AssistantStartEventData
   status: StatusEventData
@@ -229,6 +239,7 @@ export interface ChatEventMap {
   tool: ToolEventData
   evaluation: EvaluationEventData
   correction: CorrectionEventData
+  approval_required: ApprovalRequiredEventData
   final: FinalEventData
   error: ErrorEventData
 }

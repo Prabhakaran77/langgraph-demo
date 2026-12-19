@@ -319,19 +319,29 @@ existing tickets and VPN users are preserved.
 ### FAISS index
 
 `faiss_index/` is intentionally committed so the demo runs without rebuilding
-embeddings. Rebuild only when the source PDF changes:
+embeddings. It is built from the manifest's **`active_documents`** list with the
+same Gemini embedding configuration the runtime uses for query vectors. The
+current active knowledge base is only `doc-vpn-user-guide` (`vpn_user_guide.pdf`);
+the other manifest entries remain inventory for loaders and experiments but are
+not ingested or retrieved. Rebuild whenever the active list, corpus resources,
+chunking parameters, or the embedding model change:
 
 ```bash
 python build_knowledge_base.py
-python migrate_faiss_index.py --manifest corpus/manifest.yaml --apply
+python build_knowledge_base.py --check
 ```
 
-`build_knowledge_base.py` emits only the PDF text/vector index. The migration adds
-tenant/ACL/document/version/chunk metadata from `corpus/manifest.yaml` without
-touching vectors or calling a provider. It preserves the original under a
-timestamped `faiss_index.backup-*` directory and writes a journal plus a report.
-Use `--rollback <backup> --journal <journal>` or `--recover <journal>` after an
-interruption. Legacy unmigrated records are denied by `FaissRetriever`.
+The builder writes `faiss_index/nexus_index.json` with the manifest, model and
+chunking fingerprint, keeps the previous index under a timestamped
+`faiss_index.backup-*` directory, and swaps the new index in only after a
+successful build. On startup the app compares that fingerprint with the current
+corpus and warns loudly if the index is stale; set `NEXUS_AUTO_REFRESH_KB=1` to
+rebuild automatically at startup instead (this makes real embedding calls).
+Legacy indexes without metadata can still be migrated with
+`migrate_faiss_index.py --manifest corpus/manifest.yaml --apply`, which adds
+tenant/ACL/document/version/chunk metadata without touching vectors. A corpus
+refresh replaces a legacy index with a fully built one, so migration is only
+needed when preserving the old PDF-only vectors.
 
 ### Optional pgvector path
 
@@ -352,6 +362,34 @@ python ingest_corpus.py --embedding-provider fake
 python ingest_corpus.py --stats
 pytest -o addopts='' -q tests/test_rag_pgvector.py
 ```
+
+RAG Studio upload embeddings are persisted separately from the shared corpus
+index in the `upload_vectors` table (migration
+`migrations/002_upload_vectors.sql`). With `DATABASE_URL` set, Stage 3 writes
+every generated chunk vector with its text, page/section, model, dimensions,
+owner/session identifiers, and timestamp; records survive restarts and are read
+by RAG Studio → Vector storage and by upload-scoped retrieval.
+
+Required configuration:
+
+```bash
+POSTGRES_PASSWORD=<local-password>   # consumed by compose.yaml
+DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus
+```
+
+Start the database and let the app apply pending migrations:
+
+```bash
+docker compose up -d postgres
+# migrations run automatically on first RAG Studio vector access
+```
+
+The stored vector dimension is fixed by `EMBEDDING_DIM` (default 1536) at
+migration time. Generate embeddings at that dimension or use a new schema for a
+different model/dimension; mismatches fail with an error instead of mixing
+vector spaces. If `DATABASE_URL` is configured but PostgreSQL is unreachable,
+Stage 3 storage fails clearly. If `DATABASE_URL` is unset, the UI labels
+vectors as temporary process memory instead of claiming persistence.
 
 The fake provider is for plumbing tests only. Live Gemini ingestion requires
 rotated keys and explicit `--allow-live`; E-04/E-05/E-06 remain blocked until

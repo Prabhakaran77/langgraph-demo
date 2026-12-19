@@ -149,13 +149,19 @@ Verify they exist:
 ls -l faiss_index
 ```
 
-Rebuild only when the PDF or embedding model changes:
+Rebuild when corpus resources, chunking parameters, or the embedding model change:
 
 ```bash
 python build_knowledge_base.py
+python build_knowledge_base.py --check
 ```
 
-This requires `GEMINI_API_KEY` and network access, and it overwrites the local index. The index must be built with the same embedding model used at runtime (`gemini-embedding-2`).
+This requires `GEMINI_API_KEY` and network access. The builder indexes every
+document in `corpus/manifest.yaml`, records a corpus/model fingerprint in
+`faiss_index/nexus_index.json`, and keeps the previous index under a timestamped
+`faiss_index.backup-*` directory before replacing it. The index must be built with
+the same embedding model used at runtime (`gemini-embedding-2`). Startup warns if
+the fingerprint is stale; `NEXUS_AUTO_REFRESH_KB=1` rebuilds automatically.
 
 ### Optional M4 pgvector path
 
@@ -176,6 +182,22 @@ python ingest_corpus.py --embedding-provider fake
 python ingest_corpus.py --stats
 pytest -o addopts='' -q tests/test_rag_pgvector.py
 ```
+
+RAG Studio persists upload embeddings in the same PostgreSQL instance under
+`upload_vectors` (migration `002_upload_vectors.sql`). Configure:
+
+```bash
+POSTGRES_PASSWORD=<local-password>
+DATABASE_URL=postgresql://nexus:<local-password>@127.0.0.1:5432/nexus
+```
+
+`docker compose up -d postgres` starts the database; pending migrations are
+applied automatically on first RAG Studio vector access. Stored upload vectors
+survive restarts and back upload-scoped similarity search. The vector dimension
+is fixed by `EMBEDDING_DIM` (default 1536); incompatible dimensions are rejected
+rather than mixed. If PostgreSQL is configured but unreachable, storage fails
+with an error; if `DATABASE_URL` is unset, the UI labels vectors as temporary
+process memory.
 
 The fake provider is for plumbing/ACL tests only. Live Gemini ingestion and
 E-04/E-05/E-06 remain blocked until keys are rotated; use `--allow-live`
