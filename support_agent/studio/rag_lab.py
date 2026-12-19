@@ -2999,6 +2999,508 @@ class StudioRagLab:
             raise StudioNotFoundError("Ollama pull job not found.")
         return job
 
+    # -- vector database playground ---------------------------------------
+    def _require_vector_playground_store(
+        self, access: RetrievalAccess
+    ) -> Any:
+        store, reason = self._pgvector_store()
+        if store is None:
+            raise StudioBackendError(
+                reason or "PostgreSQL/pgvector is unavailable."
+            )
+        return store
+
+    def _experiment_embedding_model(self) -> Tuple[str, str, int]:
+        settings = self._settings_or_default()
+        provider = str(settings.embedding_provider or "").strip()
+        model = str(settings.embedding_model or "").strip()
+        dimensions = int(settings.embedding_dim or 0)
+        if not provider or not model or dimensions <= 0:
+            raise StudioRequestError(
+                "No embedding model is configured for experiments."
+            )
+        return provider, model, dimensions
+
+    def vector_database_overview(
+        self, access: RetrievalAccess
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        store = self._require_vector_playground_store(access)
+        schema = store.inspect_schema(access)
+        documents = store.list_upload_documents(access)
+        experiments = store.list_vector_experiments(access)
+        vector_count = sum(len(item.get("vectors") or []) for item in documents)
+        chunk_count = sum(int(item.get("chunk_count") or 0) for item in documents)
+        return {
+            "available": True,
+            "backend": "pgvector",
+            "persistent": True,
+            "process_local": False,
+            "schema": schema,
+            "documents": documents,
+            "document_count": len(documents),
+            "chunk_count": chunk_count,
+            "vector_count": vector_count,
+            "experiments": experiments,
+            "experiment_count": len(experiments),
+            "note": (
+                "All values are read from PostgreSQL + pgvector for this access "
+                "scope. Uploaded-document records and isolated experiments are "
+                "separate; the shared FAISS corpus index is not part of this "
+                "playground."
+            ),
+        }
+
+    def vector_database_records(
+        self,
+        access: RetrievalAccess,
+        *,
+        document_id: Optional[str] = None,
+        limit: int = 200,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        store = self._require_vector_playground_store(access)
+        records = store.list_upload_vectors(
+            access, document_id=document_id, limit=limit
+        )
+        documents = store.list_upload_documents(access)
+        experiments = store.list_vector_experiments(access)
+        return {
+            "available": True,
+            "backend": "pgvector",
+            "records": records,
+            "count": len(records),
+            "documents": documents,
+            "experiments": experiments,
+            "note": (
+                "Records are scoped by access fingerprint, tenant, and ACL. "
+                "Full vector values are returned for the caller's own records."
+            ),
+        }
+
+    def vector_database_search(
+        self,
+        access: RetrievalAccess,
+        *,
+        query: str,
+        top_k: int = 5,
+        metric: str = "cosine",
+        document_id: Optional[str] = None,
+        include_experiments: bool = False,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        cleaned = str(query or "").strip()
+        if not cleaned:
+            raise StudioRequestError("query is required.")
+        if len(cleaned) > 2000:
+            raise StudioRequestError("query must be at most 2000 characters.")
+        k = max(1, min(20, int(top_k or 5)))
+        metric_name = str(metric or "cosine").strip().lower()
+        if metric_name not in {"cosine", "l2", "inner_product"}:
+            raise StudioRequestError(
+                "metric must be cosine, l2, or inner_product."
+            )
+        store = self._require_vector_playground_store(access)
+        records = store.list_upload_vectors(
+            access, document_id=document_id, limit=2000
+        )
+        models = {
+            (
+                str(item.get("provider") or ""),
+                str(item.get("model") or ""),
+                int(item.get("dimensions") or 0),
+            )
+            for item in records
+            if item.get("model") and item.get("dimensions")
+        }
+        if len(models) > 1:
+            raise StudioRequestError(
+                "Stored vectors use more than one embedding model. Select one "
+                "document before searching."
+            )
+        if models:
+            provider, model, dimensions = next(iter(models))
+        else:
+            provider, model, dimensions = self._experiment_embedding_model()
+        model_id = f"{provider}:{model}" if provider else model
+        vector, embedding_info = _embed_query_for_stored_model(
+            provider=provider,
+            model=model,
+            model_id=model_id,
+            dimensions=dimensions,
+            query=cleaned,
+        )
+        hits = store.search_upload_vectors(
+            vector,
+            access=access,
+            k=k,
+            model=model,
+            dimensions=dimensions,
+            document_id=document_id,
+            metric=metric_name,
+            include_experiments=include_experiments,
+        )
+        metric_explanation = {
+            "cosine": (
+                "Cosine ranks by vector direction; the score is 1 - cosine "
+                "distance, where 1 means the same direction."
+            ),
+            "l2": (
+                "Euclidean (L2) ranks by straight-line distance; the displayed "
+                "score is 1 / (1 + distance), so closer is higher."
+            ),
+            "inner_product": (
+                "Inner product ranks by dot product; the displayed score is the "
+                "dot product (it can be negative)."
+            ),
+        }[metric_name]
+        return {
+            "available": True,
+            "query": cleaned,
+            "metric": metric_name,
+            "top_k": k,
+            "model": model,
+            "model_id": model_id,
+            "dimensions": dimensions,
+            "embedding": embedding_info,
+            "results": [
+                {
+                    "rank": hit.rank,
+                    "chunk_id": hit.chunk_id,
+                    "document_id": hit.document_id,
+                    "document_name": hit.title,
+                    "version": hit.version,
+                    "page": hit.page,
+                    "section": hit.section,
+                    "content": hit.content,
+                    "score": hit.score,
+                    "distance": (hit.metadata or {}).get("distance"),
+                    "backend": hit.backend,
+                    "source": (
+                        "experiment"
+                        if hit.backend == "pgvector-experiment"
+                        else "upload"
+                    ),
+                    "metadata": hit.metadata,
+                }
+                for hit in hits
+            ],
+            "result_count": len(hits),
+            "explanation": metric_explanation,
+            "note": (
+                "Scores are comparable only within this metric and model. "
+                "Uploaded-document and experiment records are labelled "
+                "separately."
+            ),
+        }
+
+    def vector_database_sql(
+        self, access: RetrievalAccess, *, sql_text: str
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        store = self._require_vector_playground_store(access)
+        from ..rag.store import StoreError
+
+        try:
+            return store.run_readonly_query(access, sql_text)
+        except StoreError as exc:
+            raise StudioRequestError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - never leak SQL details
+            raise StudioBackendError(
+                f"SQL execution failed ({type(exc).__name__})."
+            ) from exc
+
+    def _playground_vector(
+        self, access: RetrievalAccess, record_id: str
+    ) -> Optional[Dict[str, Any]]:
+        store = self._require_vector_playground_store(access)
+        record = store.get_upload_vector(access, record_id)
+        if record is not None:
+            return {**record, "source": "upload"}
+        experiment = store.get_vector_experiment(access, record_id)
+        if experiment is not None:
+            return {**experiment, "source": "experiment"}
+        return None
+
+    def vector_database_compare(
+        self,
+        access: RetrievalAccess,
+        *,
+        left_id: str,
+        right_id: str,
+        metric: str = "cosine",
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        left = self._playground_vector(access, left_id)
+        right = self._playground_vector(access, right_id)
+        if left is None or right is None:
+            raise StudioNotFoundError("Vector record not found.")
+        left_vector = [float(value) for value in left.get("vector_values") or []]
+        right_vector = [float(value) for value in right.get("vector_values") or []]
+        if not left_vector or not right_vector:
+            raise StudioRequestError("Both records need stored vector values.")
+        if len(left_vector) != len(right_vector):
+            raise StudioRequestError(
+                "These vectors have different dimensions and cannot be compared."
+            )
+        dot = sum(a * b for a, b in zip(left_vector, right_vector))
+        left_norm = math.sqrt(sum(value * value for value in left_vector))
+        right_norm = math.sqrt(sum(value * value for value in right_vector))
+        cosine = (
+            dot / (left_norm * right_norm)
+            if left_norm > 0 and right_norm > 0
+            else None
+        )
+        l2 = math.sqrt(
+            sum((a - b) ** 2 for a, b in zip(left_vector, right_vector))
+        )
+        manhattan = sum(abs(a - b) for a, b in zip(left_vector, right_vector))
+        differences = [
+            {
+                "index": index,
+                "left": left_value,
+                "right": right_value,
+                "delta": right_value - left_value,
+                "abs_delta": abs(right_value - left_value),
+            }
+            for index, (left_value, right_value) in enumerate(
+                zip(left_vector, right_vector)
+            )
+        ]
+        top_differences = sorted(
+            differences, key=lambda item: item["abs_delta"], reverse=True
+        )[:16]
+        metric_name = str(metric or "cosine").strip().lower()
+        return {
+            "available": True,
+            "metric": metric_name,
+            "dimensions": len(left_vector),
+            "same_dimensions": True,
+            "left": left,
+            "right": right,
+            "metrics": {
+                "cosine_similarity": (
+                    round(cosine, 6) if cosine is not None else None
+                ),
+                "cosine_distance": (
+                    round(1.0 - cosine, 6) if cosine is not None else None
+                ),
+                "l2_distance": round(l2, 6),
+                "inner_product": round(dot, 6),
+                "manhattan_distance": round(manhattan, 6),
+                "mean_abs_delta": round(
+                    sum(item["abs_delta"] for item in differences)
+                    / len(differences),
+                    6,
+                ),
+                "max_abs_delta": round(
+                    max(item["abs_delta"] for item in differences), 6
+                ),
+            },
+            "top_differences": top_differences,
+            "explanation": (
+                "Cosine compares direction and ignores length; L2 compares "
+                "straight-line distance; inner product also depends on vector "
+                "length. A large per-dimension delta means that coordinate "
+                "changed more, not that it has a human-readable meaning."
+            ),
+            "note": (
+                "Both records belong to your access scope. Uploaded and "
+                "experimental records are labelled; nothing was modified."
+            ),
+        }
+
+    def vector_experiment_list(
+        self, access: RetrievalAccess
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        store = self._require_vector_playground_store(access)
+        experiments = store.list_vector_experiments(access)
+        return {
+            "available": True,
+            "backend": "pgvector",
+            "table": "vector_experiments",
+            "experiments": experiments,
+            "count": len(experiments),
+            "note": (
+                "Experiments are isolated from uploaded-document records and "
+                "scoped to your access fingerprint."
+            ),
+        }
+
+    def vector_experiment_create(
+        self,
+        access: RetrievalAccess,
+        *,
+        label: str,
+        content: str,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        cleaned = str(content or "").strip()
+        if not cleaned:
+            raise StudioRequestError("content is required.")
+        if len(cleaned) > 8000:
+            raise StudioRequestError("content must be at most 8000 characters.")
+        store = self._require_vector_playground_store(access)
+        provider, model, dimensions = self._experiment_embedding_model()
+        model_id = f"{provider}:{model}"
+        vector, info = _embed_query_for_stored_model(
+            provider=provider,
+            model=model,
+            model_id=model_id,
+            dimensions=dimensions,
+            query=cleaned,
+        )
+        record = store.create_vector_experiment(
+            access,
+            label=str(label or "Experiment")[:160],
+            content=cleaned,
+            vector=vector,
+            model=model,
+            provider=provider,
+            provider_label=info.get("backend") or provider,
+        )
+        return {
+            "available": True,
+            "record": record,
+            "model": model,
+            "dimensions": dimensions,
+            "latency_ms": info.get("latency_ms"),
+            "note": "Stored only in vector_experiments; upload records were not changed.",
+        }
+
+    def vector_experiment_update(
+        self,
+        access: RetrievalAccess,
+        *,
+        experiment_id: str,
+        label: Optional[str] = None,
+        content: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        store = self._require_vector_playground_store(access)
+        existing = store.get_vector_experiment(access, experiment_id)
+        if existing is None:
+            raise StudioNotFoundError("Experiment not found.")
+        vector = None
+        model = None
+        provider = None
+        provider_label = None
+        if content is not None:
+            cleaned = str(content).strip()
+            if not cleaned:
+                raise StudioRequestError("content cannot be empty.")
+            if len(cleaned) > 8000:
+                raise StudioRequestError("content must be at most 8000 characters.")
+            provider, model, dimensions = self._experiment_embedding_model()
+            vector, info = _embed_query_for_stored_model(
+                provider=provider,
+                model=model,
+                model_id=f"{provider}:{model}",
+                dimensions=dimensions,
+                query=cleaned,
+            )
+            provider_label = info.get("backend") or provider
+        record = store.update_vector_experiment(
+            access,
+            experiment_id,
+            label=label,
+            content=content,
+            vector=vector,
+            model=model,
+            provider=provider,
+            provider_label=provider_label,
+        )
+        if record is None:
+            raise StudioNotFoundError("Experiment not found.")
+        return {"available": True, "record": record}
+
+    def vector_experiment_delete(
+        self, access: RetrievalAccess, *, experiment_id: str
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        store = self._require_vector_playground_store(access)
+        deleted = store.delete_vector_experiment(access, experiment_id)
+        if not deleted:
+            raise StudioNotFoundError("Experiment not found.")
+        return {"available": True, "deleted": True, "id": experiment_id}
+
+    def vector_experiment_reset(
+        self, access: RetrievalAccess
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        store = self._require_vector_playground_store(access)
+        deleted = store.reset_vector_experiments(access)
+        return {"available": True, "deleted": deleted}
+
+    def _require_playground_table(self, table_name: str) -> None:
+        from ..rag.store import PLAYGROUND_TABLES
+
+        if str(table_name or "") not in PLAYGROUND_TABLES:
+            raise StudioNotFoundError("Table not found.")
+
+    def vector_table_list(self, access: RetrievalAccess) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        store = self._require_vector_playground_store(access)
+        tables = store.browse_tables(access)
+        return {
+            "available": True,
+            "schema": self._settings_or_default().schema,
+            "tables": tables,
+            "count": len(tables),
+            "note": (
+                "Only access-scoped vector tables are exposed. System catalogs "
+                "and shared corpus tables are not part of this browser."
+            ),
+        }
+
+    def vector_table_metadata(
+        self, access: RetrievalAccess, *, table_name: str
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        self._require_playground_table(table_name)
+        store = self._require_vector_playground_store(access)
+        return store.table_metadata(access, table_name)
+
+    def vector_table_records(
+        self,
+        access: RetrievalAccess,
+        *,
+        table_name: str,
+        page: int = 1,
+        page_size: int = 25,
+        sort_column: Optional[str] = None,
+        sort_direction: str = "asc",
+        search: str = "",
+        filter_column: Optional[str] = None,
+        filter_value: str = "",
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        self._require_playground_table(table_name)
+        store = self._require_vector_playground_store(access)
+        return store.table_records(
+            access,
+            table_name,
+            page=page,
+            page_size=page_size,
+            sort_column=sort_column,
+            sort_direction=sort_direction,
+            search=search,
+            filter_column=filter_column,
+            filter_value=filter_value,
+        )
+
+    def vector_table_record(
+        self, access: RetrievalAccess, *, table_name: str, row_id: str
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        self._require_playground_table(table_name)
+        store = self._require_vector_playground_store(access)
+        record = store.table_record_detail(access, table_name, row_id)
+        if not record.get("available"):
+            raise StudioNotFoundError("Record not found.")
+        return record
+
     # -- vector store ------------------------------------------------------
     def _faiss_docstore_records(
         self, access: RetrievalAccess, *, with_ids: bool = False

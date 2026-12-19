@@ -10,7 +10,7 @@ from psycopg import Connection, sql
 
 SCHEMA_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
-EXPECTED_VERSION = "002_upload_vectors"
+EXPECTED_VERSION = "003_vector_experiments"
 MAX_VECTOR_DIM = 2000
 
 

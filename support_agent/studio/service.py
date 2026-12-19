@@ -117,6 +117,34 @@ class RetrievalQueryRequest(BaseModel):
     document_id: Optional[str] = None
 
 
+class VectorSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=20)
+    metric: str = Field(default="cosine", pattern="^(cosine|l2|inner_product)$")
+    document_id: Optional[str] = None
+    include_experiments: bool = False
+
+
+class VectorSqlRequest(BaseModel):
+    sql: str = Field(min_length=1, max_length=8000)
+
+
+class VectorCompareRequest(BaseModel):
+    left_id: str = Field(min_length=1, max_length=160)
+    right_id: str = Field(min_length=1, max_length=160)
+    metric: str = Field(default="cosine", pattern="^(cosine|l2|inner_product)$")
+
+
+class VectorExperimentCreateRequest(BaseModel):
+    label: str = Field(default="", max_length=160)
+    content: str = Field(min_length=1, max_length=8000)
+
+
+class VectorExperimentUpdateRequest(BaseModel):
+    label: Optional[str] = Field(default=None, max_length=160)
+    content: Optional[str] = Field(default=None, max_length=8000)
+
+
 class SecurityInspectRequest(BaseModel):
     text: str = Field(max_length=8000)
 
@@ -584,6 +612,148 @@ def register_studio_routes(
             source=payload.source,
             technique=payload.technique,
             document_id=payload.document_id,
+        )
+
+    # -- Vector database playground --------------------------------------
+    @app.get("/api/studio/rag/vector-db")
+    def studio_vector_db(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_database_overview(access)
+
+    @app.get("/api/studio/rag/vector-db/records")
+    def studio_vector_db_records(
+        http_request: Request,
+        document_id: Optional[str] = None,
+        limit: int = Query(default=200, ge=1, le=500),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_database_records(
+            access, document_id=document_id, limit=limit
+        )
+
+    @app.get("/api/studio/rag/vector-db/tables")
+    def studio_vector_db_tables(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_table_list(access)
+
+    @app.get("/api/studio/rag/vector-db/tables/{table_name}")
+    def studio_vector_db_table(
+        table_name: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_table_metadata(
+            access, table_name=table_name
+        )
+
+    @app.get("/api/studio/rag/vector-db/tables/{table_name}/records")
+    def studio_vector_db_table_records(
+        table_name: str,
+        http_request: Request,
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=25, ge=5, le=100),
+        sort_column: Optional[str] = None,
+        sort_direction: str = "asc",
+        search: str = "",
+        filter_column: Optional[str] = None,
+        filter_value: str = "",
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_table_records(
+            access,
+            table_name=table_name,
+            page=page,
+            page_size=page_size,
+            sort_column=sort_column,
+            sort_direction=sort_direction,
+            search=search,
+            filter_column=filter_column,
+            filter_value=filter_value,
+        )
+
+    @app.get("/api/studio/rag/vector-db/tables/{table_name}/records/{row_id}")
+    def studio_vector_db_table_record(
+        table_name: str, row_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_table_record(
+            access, table_name=table_name, row_id=row_id
+        )
+
+    @app.post("/api/studio/rag/vector-db/search")
+    def studio_vector_db_search(
+        payload: VectorSearchRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_database_search(
+            access,
+            query=payload.query,
+            top_k=payload.top_k,
+            metric=payload.metric,
+            document_id=payload.document_id,
+            include_experiments=payload.include_experiments,
+        )
+
+    @app.post("/api/studio/rag/vector-db/sql")
+    def studio_vector_db_sql(
+        payload: VectorSqlRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_database_sql(access, sql_text=payload.sql)
+
+    @app.post("/api/studio/rag/vector-db/compare")
+    def studio_vector_db_compare(
+        payload: VectorCompareRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_database_compare(
+            access,
+            left_id=payload.left_id,
+            right_id=payload.right_id,
+            metric=payload.metric,
+        )
+
+    @app.get("/api/studio/rag/vector-db/experiments")
+    def studio_vector_db_experiments(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_experiment_list(access)
+
+    @app.post("/api/studio/rag/vector-db/experiments")
+    def studio_vector_db_experiment_create(
+        payload: VectorExperimentCreateRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_experiment_create(
+            access, label=payload.label, content=payload.content
+        )
+
+    @app.post("/api/studio/rag/vector-db/experiments/reset")
+    def studio_vector_db_experiment_reset(
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_experiment_reset(access)
+
+    @app.patch("/api/studio/rag/vector-db/experiments/{experiment_id}")
+    def studio_vector_db_experiment_update(
+        experiment_id: str,
+        payload: VectorExperimentUpdateRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_experiment_update(
+            access,
+            experiment_id=experiment_id,
+            label=payload.label,
+            content=payload.content,
+        )
+
+    @app.delete("/api/studio/rag/vector-db/experiments/{experiment_id}")
+    def studio_vector_db_experiment_delete(
+        experiment_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rag.vector_experiment_delete(
+            access, experiment_id=experiment_id
         )
 
     # -- Workflow / Tools / LLM -------------------------------------------

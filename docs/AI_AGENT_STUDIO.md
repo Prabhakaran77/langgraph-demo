@@ -147,6 +147,18 @@ scoping. Writes and retrieval/inspection calls are rate limited.
 | POST | `/api/studio/rag/embedding/ollama/pull` | Start an Ollama model pull job (optional local provider) |
 | GET | `/api/studio/rag/embedding/ollama/pull/{job_id}` | Poll real Ollama pull progress |
 | GET | `/api/studio/rag/vector-store` | Inspect the caller's persisted pgvector upload records plus read-only shared FAISS/pgvector state with ACL checks |
+| GET | `/api/studio/rag/vector-db` | Vector Database Playground overview: actual pgvector schema, tables, columns, indexes, configuration, scoped documents and experiments |
+| GET | `/api/studio/rag/vector-db/records` | Scoped upload vector records with full values and metadata |
+| GET | `/api/studio/rag/vector-db/tables` | Authorized playground tables with schema, type and exact scoped row counts |
+| GET | `/api/studio/rag/vector-db/tables/{table_name}` | Columns, primary/foreign keys, indexes and exact/estimated statistics |
+| GET | `/api/studio/rag/vector-db/tables/{table_name}/records` | Paginated, sorted, filtered and searched access-scoped records |
+| GET | `/api/studio/rag/vector-db/tables/{table_name}/records/{row_id}` | One access-scoped row with all stored field values |
+| POST | `/api/studio/rag/vector-db/search` | Embed a query with the stored model and run metric-aware pgvector similarity search |
+| POST | `/api/studio/rag/vector-db/sql` | Validate and run one read-only SELECT against scoped temporary vector tables |
+| POST | `/api/studio/rag/vector-db/compare` | Compare two scoped records and compute cosine, L2, inner-product and delta metrics |
+| GET/POST | `/api/studio/rag/vector-db/experiments` | List or create isolated experiment records |
+| PATCH/DELETE | `/api/studio/rag/vector-db/experiments/{experiment_id}` | Update or delete one isolated experiment |
+| POST | `/api/studio/rag/vector-db/experiments/reset` | Delete all isolated experiments for the caller |
 | POST | `/api/studio/rag/retrieval/query` | Real retrieval query + advanced technique execution; `document_id` restricts results to one upload or shared-corpus document |
 | POST | `/api/studio/rag/session/clear` | Clear only this caller's RAG learning session (including persisted upload vectors); `DELETE /api/studio/rag/session` is an alias |
 | GET | `/api/studio/experiments` | Caller-scoped saved experiments; optional `kind` and `document_id` filters |
@@ -302,6 +314,23 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   collapsed read-only reference disclosure. Index internals, schema names,
   ACL/tenant metadata, IDs, and policy versions stay in closed `<details>`
   disclosures.
+- **Vector Database Playground** (Vector Storage stage) is a six-tab experience:
+  Overview, Database Explorer, Similarity Search, SQL Playground, Vector
+  Comparison, and Experiments. Database Explorer adds a pgAdmin-style table
+  browser: the backend introspects only allowlisted, access-scoped vector tables
+  (never system catalogs or shared corpus tables), groups them by schema, and
+  exposes Records, Columns/Schema, Indexes, and Statistics tabs. Records support
+  pagination, page size, sorting, column filters, text search, sticky headers,
+  independent scrolling, row detail, and summarized vector columns with full
+  values behind a disclosure. The playground also reads real PostgreSQL +
+  pgvector records, embeds custom queries with the stored document model,
+  supports cosine / L2 / inner-product ranking, compares two records, and runs
+  CRUD only on the isolated `vector_experiments` table. The SQL tab accepts one
+  validated SELECT against temporary tables containing only the caller's rows,
+  inside a read-only transaction with a statement timeout; destructive keywords,
+  schema-qualified names, system catalogs and multiple statements are rejected.
+  Uploaded-document records are never modified by experiments, and all
+  operations are scoped by access fingerprint, tenant, and ACL.
 - **Retrieval Playground** searches either the current session document
   (`source=uploads` plus `document_id`) or the shared knowledge base
   (`source=configured`). The response always includes a `scope` object

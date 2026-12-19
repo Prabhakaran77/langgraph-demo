@@ -22,6 +22,7 @@ import {
   UnavailableNotice,
 } from './StudioUi'
 import VectorStoreConcept from './learning/VectorStoreConcept'
+import VectorDatabasePlayground from './VectorDatabasePlayground'
 
 interface VectorStoreLabProps {
   store: StudioVectorStore | null
@@ -824,6 +825,14 @@ export default function VectorStoreLab({
       {VISUAL_LEARNING_ENABLED ? (
         <VectorStoreConcept store={store} document={document} />
       ) : null}
+
+      <VectorDatabasePlayground
+        store={store}
+        document={document}
+        busy={busy}
+        error={error}
+        onRefresh={onRefresh}
+      />
 
       <section className="learn-panel">
         <header className="learn-panel__head">

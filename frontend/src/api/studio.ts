@@ -225,6 +225,7 @@ export interface StudioSessionVector {
   model?: string
   model_id?: string
   created_at?: string
+  metadata?: Record<string, unknown>
   provenance?: Record<string, unknown>
 }
 
@@ -283,6 +284,241 @@ export interface StudioVectorStore {
     note: string
   }
   policy_version: string
+}
+
+export interface StudioVectorDbColumn {
+  column: string
+  data_type: string
+  udt_name: string
+  nullable: boolean
+  default: unknown
+}
+
+export interface StudioVectorDbTable {
+  name: string
+  columns: StudioVectorDbColumn[]
+}
+
+export interface StudioVectorDbSchema {
+  available: boolean
+  backend: string
+  schema: string
+  database: string
+  server_version: string
+  pgvector_version: string | null
+  configured_vector_dimension: number
+  tables: StudioVectorDbTable[]
+  indexes: Array<{ name: string; definition: string }>
+  configuration: Record<string, unknown>
+  scope: string
+}
+
+export interface StudioVectorExperiment extends StudioSessionVector {
+  id: string
+  label: string
+  document_id: string
+  filename: string
+  updated_at?: string
+  source: 'experiment'
+}
+
+export interface StudioVectorDbOverview {
+  available: boolean
+  backend: string
+  persistent: boolean
+  process_local: boolean
+  schema: StudioVectorDbSchema
+  documents: StudioSessionVectorDocument[]
+  document_count: number
+  chunk_count: number
+  vector_count: number
+  experiments: StudioVectorExperiment[]
+  experiment_count: number
+  note: string
+}
+
+export interface StudioVectorDbRecordsResponse {
+  available: boolean
+  backend: string
+  records: StudioSessionVector[]
+  count: number
+  documents: StudioSessionVectorDocument[]
+  experiments: StudioVectorExperiment[]
+  note: string
+}
+
+export interface StudioVectorSearchResult {
+  rank: number
+  chunk_id: string
+  document_id: string
+  document_name: string
+  version: string
+  page: number | null
+  section: string
+  content: string
+  score: number | null
+  distance: number | null
+  backend: string
+  source: 'upload' | 'experiment'
+  metadata: Record<string, unknown>
+}
+
+export interface StudioVectorSearchResponse {
+  available: boolean
+  query: string
+  metric: string
+  top_k: number
+  model: string
+  model_id: string
+  dimensions: number
+  embedding: Record<string, unknown>
+  results: StudioVectorSearchResult[]
+  result_count: number
+  explanation: string
+  note: string
+}
+
+export interface StudioVectorSqlResponse {
+  available: boolean
+  sql: string
+  columns: string[]
+  rows: Array<Record<string, unknown>>
+  row_count: number
+  truncated: boolean
+  max_rows: number
+  duration_ms: number
+  read_only: boolean
+  tables: string[]
+  note: string
+}
+
+export interface StudioVectorCompareResponse {
+  available: boolean
+  metric: string
+  dimensions: number
+  same_dimensions: boolean
+  left: StudioSessionVector & { source?: string }
+  right: StudioSessionVector & { source?: string }
+  metrics: Record<string, number | null>
+  top_differences: Array<{
+    index: number
+    left: number
+    right: number
+    delta: number
+    abs_delta: number
+  }>
+  explanation: string
+  note: string
+}
+
+export interface StudioVectorExperimentList {
+  available: boolean
+  backend: string
+  table: string
+  experiments: StudioVectorExperiment[]
+  count: number
+  note: string
+}
+
+export interface StudioVectorExperimentMutation {
+  available: boolean
+  record: StudioVectorExperiment
+  model?: string
+  dimensions?: number
+  latency_ms?: number | null
+  note?: string
+}
+
+export interface StudioVectorTableSummary {
+  schema: string
+  name: string
+  type: string
+  row_count: number
+  row_count_exact: boolean
+  columns: number
+  vector_column: string | null
+}
+
+export interface StudioVectorTableList {
+  available: boolean
+  schema: string
+  tables: StudioVectorTableSummary[]
+  count: number
+  note: string
+}
+
+export interface StudioVectorTableColumn {
+  column: string
+  data_type: string
+  udt_name: string
+  nullable: boolean
+  default: unknown
+  primary_key: boolean
+  foreign_key: {
+    schema: string
+    table: string
+    column: string
+  } | null
+}
+
+export interface StudioVectorTableIndex {
+  name: string
+  type: string
+  definition: string
+  columns: string[]
+}
+
+export interface StudioVectorTableStatistics {
+  row_count_exact: number
+  scoped_row_bytes_exact: number
+  table_row_estimate: number | null
+  vector_dimensions: Array<{ dimensions: number; records: number }>
+  note: string
+}
+
+export interface StudioVectorTableMetadata {
+  available: boolean
+  schema: string
+  table: string
+  type: string
+  columns: StudioVectorTableColumn[]
+  indexes: StudioVectorTableIndex[]
+  statistics: StudioVectorTableStatistics
+  configured_vector_dimension: number
+  note: string
+}
+
+export interface StudioVectorTableRecords {
+  available: boolean
+  schema: string
+  table: string
+  type: string
+  columns: StudioVectorTableColumn[]
+  rows: Array<Record<string, unknown>>
+  page: number
+  page_size: number
+  total_rows: number
+  total_pages: number
+  has_next: boolean
+  has_previous: boolean
+  sort_column: string | null
+  sort_direction: string
+  search: string
+  filter_column: string | null
+  filter_value: string
+  duration_ms: number
+  note: string
+}
+
+export interface StudioVectorTableRecord {
+  available: boolean
+  schema: string
+  table: string
+  row_id: string
+  fields: Record<string, unknown>
+  vector_values: number[]
+  vector_dimensions: number
+  note: string
 }
 
 export interface StudioRagOverview {
@@ -1919,6 +2155,175 @@ export async function getStudioOllamaPull(
 
 export async function getStudioVectorStore(): Promise<StudioVectorStore> {
   return readJson<StudioVectorStore>(await fetch('/api/studio/rag/vector-store'))
+}
+
+export async function getStudioVectorDatabase(): Promise<StudioVectorDbOverview> {
+  return readJson<StudioVectorDbOverview>(
+    await fetch('/api/studio/rag/vector-db'),
+  )
+}
+
+export async function getStudioVectorRecords(
+  documentId?: string,
+  limit = 200,
+): Promise<StudioVectorDbRecordsResponse> {
+  return readJson<StudioVectorDbRecordsResponse>(
+    await fetch(
+      withQuery('/api/studio/rag/vector-db/records', {
+        document_id: documentId,
+        limit,
+      }),
+    ),
+  )
+}
+
+export async function searchStudioVectors(payload: {
+  query: string
+  top_k?: number
+  metric?: string
+  document_id?: string
+  include_experiments?: boolean
+}): Promise<StudioVectorSearchResponse> {
+  return readJson<StudioVectorSearchResponse>(
+    await fetch('/api/studio/rag/vector-db/search', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function runStudioVectorSql(
+  sqlText: string,
+): Promise<StudioVectorSqlResponse> {
+  return readJson<StudioVectorSqlResponse>(
+    await fetch('/api/studio/rag/vector-db/sql', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ sql: sqlText }),
+    }),
+  )
+}
+
+export async function compareStudioVectors(payload: {
+  left_id: string
+  right_id: string
+  metric?: string
+}): Promise<StudioVectorCompareResponse> {
+  return readJson<StudioVectorCompareResponse>(
+    await fetch('/api/studio/rag/vector-db/compare', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function listStudioVectorExperiments(): Promise<StudioVectorExperimentList> {
+  return readJson<StudioVectorExperimentList>(
+    await fetch('/api/studio/rag/vector-db/experiments'),
+  )
+}
+
+export async function createStudioVectorExperiment(payload: {
+  label?: string
+  content: string
+}): Promise<StudioVectorExperimentMutation> {
+  return readJson<StudioVectorExperimentMutation>(
+    await fetch('/api/studio/rag/vector-db/experiments', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
+  )
+}
+
+export async function updateStudioVectorExperiment(
+  experimentId: string,
+  payload: { label?: string; content?: string },
+): Promise<StudioVectorExperimentMutation> {
+  return readJson<StudioVectorExperimentMutation>(
+    await fetch(
+      `/api/studio/rag/vector-db/experiments/${encodeURIComponent(experimentId)}`,
+      {
+        method: 'PATCH',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(payload),
+      },
+    ),
+  )
+}
+
+export async function deleteStudioVectorExperiment(
+  experimentId: string,
+): Promise<{ available: boolean; deleted: boolean; id: string }> {
+  return readJson(
+    await fetch(
+      `/api/studio/rag/vector-db/experiments/${encodeURIComponent(experimentId)}`,
+      { method: 'DELETE' },
+    ),
+  )
+}
+
+export async function resetStudioVectorExperiments(): Promise<{
+  available: boolean
+  deleted: number
+}> {
+  return readJson(
+    await fetch('/api/studio/rag/vector-db/experiments/reset', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+    }),
+  )
+}
+
+export async function listStudioVectorTables(): Promise<StudioVectorTableList> {
+  return readJson<StudioVectorTableList>(
+    await fetch('/api/studio/rag/vector-db/tables'),
+  )
+}
+
+export async function getStudioVectorTable(
+  tableName: string,
+): Promise<StudioVectorTableMetadata> {
+  return readJson<StudioVectorTableMetadata>(
+    await fetch(
+      `/api/studio/rag/vector-db/tables/${encodeURIComponent(tableName)}`,
+    ),
+  )
+}
+
+export async function getStudioVectorTableRecords(
+  tableName: string,
+  params: {
+    page?: number
+    page_size?: number
+    sort_column?: string
+    sort_direction?: string
+    search?: string
+    filter_column?: string
+    filter_value?: string
+  } = {},
+): Promise<StudioVectorTableRecords> {
+  return readJson<StudioVectorTableRecords>(
+    await fetch(
+      withQuery(
+        `/api/studio/rag/vector-db/tables/${encodeURIComponent(tableName)}/records`,
+        params,
+      ),
+    ),
+  )
+}
+
+export async function getStudioVectorTableRecord(
+  tableName: string,
+  rowId: string,
+): Promise<StudioVectorTableRecord> {
+  return readJson<StudioVectorTableRecord>(
+    await fetch(
+      `/api/studio/rag/vector-db/tables/${encodeURIComponent(tableName)}/records/${encodeURIComponent(rowId)}`,
+    ),
+  )
 }
 
 export async function clearStudioRagSession(): Promise<StudioRagClearSessionResponse> {

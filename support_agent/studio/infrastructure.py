@@ -27,6 +27,7 @@ DEPLOYMENT_ARTIFACTS = [
     "deploy/observability/prometheus.yml",
     "migrations/001_initial.sql",
     "migrations/002_upload_vectors.sql",
+    "migrations/003_vector_experiments.sql",
     "web_app.py",
     "pyproject.toml",
     "requirements.txt",
