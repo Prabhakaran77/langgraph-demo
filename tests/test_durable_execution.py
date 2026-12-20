@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -14,7 +17,10 @@ from langgraph.types import Command
 from support_agent.db import init_database
 from support_agent.graph import build_agent
 from support_agent.platform.approvals import ApprovalManager
-from support_agent.platform.checkpoint import SQLiteCheckpointSaver
+from support_agent.platform.checkpoint import (
+    PostgresCheckpointSaver,
+    SQLiteCheckpointSaver,
+)
 from support_agent.platform.idempotency import DurableOperationLedger, operation_key
 from support_agent.platform.services import build_platform_services
 from support_agent.platform.sessions import DurableSessionStore
@@ -28,6 +34,8 @@ from tests.conftest import (
     plan_response,
     tool_call,
 )
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "")
 
 
 def _ticket_count(db_path: Path) -> int:
@@ -76,6 +84,80 @@ def test_sqlite_checkpoint_survives_reopen_and_resumes_interrupt(tmp_path: Path)
     assert state.values["value"] == "v-a"
     assert state.values["answer"] == "yes"
     assert reopened.get_tuple(config) is not None
+
+
+def test_postgres_checkpointer_initializes_shared_lock(monkeypatch) -> None:
+    """Regression: PostgresCheckpointSaver skipped the lock initialization.
+
+    ``PostgresCheckpointSaver.__init__`` deliberately does not call
+    ``SQLiteCheckpointSaver.__init__`` (which expects a file path), but the
+    shared query logic still uses the re-entrant lock created there. Without
+    it, the first ``get_tuple`` of every chat turn raised AttributeError.
+    """
+
+    from support_agent.platform import checkpoint as checkpoint_module
+
+    if checkpoint_module.psycopg is None:  # pragma: no cover - dependency guard
+        pytest.skip("psycopg is not installed")
+
+    class _FakeCursor:
+        def fetchone(self):
+            return None
+
+        def fetchall(self):
+            return []
+
+    class _FakeConnection:
+        def execute(self, *args, **kwargs):
+            return _FakeCursor()
+
+    @contextmanager
+    def fake_connect(self):
+        yield _FakeConnection()
+
+    monkeypatch.setattr(
+        checkpoint_module.PostgresCheckpointSaver, "_connect", fake_connect
+    )
+    saver = PostgresCheckpointSaver("postgresql://unused/db")
+    assert saver._lock is not None
+    # The exact call the graph makes before its first node runs.
+    assert saver.get_tuple({"configurable": {"thread_id": "missing"}}) is None
+
+
+@pytest.mark.skipif(
+    not TEST_DATABASE_URL, reason="TEST_DATABASE_URL is not configured"
+)
+def test_postgres_checkpoint_roundtrip_survives_reopen() -> None:
+    from typing import TypedDict
+
+    import psycopg
+
+    class State(TypedDict, total=False):
+        value: str
+
+    def step(state: State) -> dict:
+        return {"value": state.get("value", "") + "-done"}
+
+    schema = f"checkpoint_test_{uuid.uuid4().hex[:10]}"
+    saver = PostgresCheckpointSaver(TEST_DATABASE_URL, schema=schema)
+    try:
+        builder = StateGraph(State)
+        builder.add_node("step", step)
+        builder.add_edge(START, "step")
+        builder.add_edge("step", END)
+        graph = builder.compile(checkpointer=saver)
+        config = {"configurable": {"thread_id": "pg-thread"}}
+        graph.invoke({"value": "v"}, config)
+        assert graph.get_state(config).values["value"] == "v-done"
+
+        reopened = PostgresCheckpointSaver(TEST_DATABASE_URL, schema=schema)
+        assert reopened.get_tuple(config) is not None
+        assert reopened.get_tuple(
+            {"configurable": {"thread_id": "pg-thread"}}
+        ).checkpoint["channel_values"]["value"] == "v-done"
+    finally:
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
 
 
 def test_durable_session_survives_store_reopen(tmp_path: Path) -> None:

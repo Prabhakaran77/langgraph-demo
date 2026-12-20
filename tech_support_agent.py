@@ -37,6 +37,7 @@ from support_agent.rag.access import (
     RetrievalAccess,
     with_access,
 )
+from support_agent.rag.settings import RagSettings
 from support_agent.state import carry_state
 from support_agent.tools import (
     DEFAULT_SUPPORT_TOOLS,
@@ -134,6 +135,20 @@ vectorstore = FAISS.load_local(
     embeddings,
     allow_dangerous_deserialization=True,
 )
+_VECTOR_SETTINGS = RagSettings.from_env()
+if _VECTOR_SETTINGS.database_url:
+    logging.getLogger(__name__).info(
+        "Upload vector storage: PostgreSQL + pgvector configured "
+        "(schema=%s, dimension=%s).",
+        _VECTOR_SETTINGS.schema,
+        _VECTOR_SETTINGS.embedding_dim,
+    )
+else:
+    logging.getLogger(__name__).warning(
+        "Upload vector storage: DATABASE_URL is not configured. RAG Studio "
+        "upload vectors will be temporary process memory and pgvector "
+        "similarity search will be unavailable."
+    )
 retriever = vectorstore.as_retriever(search_kwargs={"k": 4})
 # FAISS remains the default. Set RETRIEVAL_BACKEND=pgvector to opt in; a
 # configured FAISS store remains the safe fallback when pgvector is unavailable.

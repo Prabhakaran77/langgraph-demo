@@ -3743,6 +3743,8 @@ class StudioRagLab:
                         "acl_tags": list(document_access.acl_tags),
                         "strategy": str(metadata.get("strategy") or "")[:40],
                         "content_preview": content[:240],
+                        "content": content[:4000],
+                        "content_full_truncated": len(content) > 4000,
                         "content_truncated": len(content) > 240,
                     }
                     if vector is not None:
@@ -3967,6 +3969,29 @@ class StudioRagLab:
         }
 
     # -- retrieval playground ---------------------------------------------
+    def runtime_vector_store(self, access: RetrievalAccess) -> Dict[str, Any]:
+        """Return only the agent runtime knowledge-base vector state.
+
+        RAG Studio's experimental uploads and experiments are deliberately
+        excluded so the Inspector cannot display another feature's records.
+        """
+
+        access = ensure_retrieval_access(access)
+        payload = self.vector_store(access)
+        return {
+            "available": bool(payload.get("available")),
+            "read_only": True,
+            "scope": "agent_runtime",
+            "faiss": payload.get("faiss"),
+            "pgvector": payload.get("pgvector"),
+            "policy_version": payload.get("policy_version"),
+            "note": (
+                "Agent runtime knowledge-base index only. RAG Studio "
+                "experimental uploads, session vectors, and experiments are "
+                "excluded."
+            ),
+        }
+
     @staticmethod
     def _query_embedding_info(retriever: Any, query: str) -> Dict[str, Any]:
         """Describe the query embedding without triggering live provider calls."""

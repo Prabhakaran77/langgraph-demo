@@ -1,25 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import {
+  applyInspectorChunkCleaning,
   compareInspectorVersions,
   deleteInspectorDocument,
+  getInspectorChunkDetail,
   getInspectorChunks,
   getInspectorDocumentEmbeddings,
   getInspectorDocumentHistory,
   getInspectorEmbeddings,
   getInspectorKb,
-  getStudioVectorDatabase,
-  getStudioVectorRecords,
-  getStudioVectorStore,
+  getInspectorRuntimeVectors,
   inspectorDocumentFileUrl,
+  previewInspectorChunkCleaning,
   replaceInspectorDocument,
   reprocessInspectorDocument,
   rollbackInspectorDocument,
-  searchStudioVectors,
+  searchInspectorRuntime,
   uploadStudioDocument,
 } from '../../api/studio'
 import type {
-  StudioInspectorChunk,
+  StudioChunkCleaningApplyResponse,
+  StudioChunkDetailResponse,
+  StudioCleaningPreview,
   StudioInspectorChunksResponse,
   StudioInspectorCompareResponse,
   StudioInspectorDocument,
@@ -28,13 +31,21 @@ import type {
   StudioInspectorHistoryResponse,
   StudioInspectorKbResponse,
   StudioInspectorOperationResponse,
-  StudioVectorDbOverview,
-  StudioVectorDbRecordsResponse,
-  StudioVectorSearchResponse,
-  StudioVectorStore,
+  StudioInspectorRuntimeVectors,
+  StudioRetrievalResponse,
 } from '../../api/studio'
+import {
+  CHUNK_VIEW_MODES,
+  canApplyCleaning,
+  cleaningChangeSummary,
+  defaultCleaningSelection,
+  downloadText,
+  resolveChunkView,
+  toggleExpandedChunk,
+} from '../../lib/chunkViewer'
+import type { ChunkViewMode } from '../../lib/chunkViewer'
 import { classNames } from '../../lib/format'
-import { formatBytes, formatDateTime } from '../../lib/studio'
+import { formatBytes, formatDateTime, formatNumber } from '../../lib/studio'
 import Icon from '../Icon'
 import { EmptyState, InlineError, KeyValueList, StudioPill } from '../studio/StudioUi'
 import {
@@ -784,6 +795,436 @@ function DocumentDetail({
   )
 }
 
+function ChunkCleaningPlayground({
+  documentId,
+  detail,
+  onApplied,
+}: {
+  documentId: string
+  detail: StudioChunkDetailResponse
+  onApplied: () => void
+}) {
+  const [selected, setSelected] = useState<string[]>(() =>
+    defaultCleaningSelection(detail.cleaning_options),
+  )
+  const [preview, setPreview] = useState<StudioCleaningPreview | null>(null)
+  const [accepted, setAccepted] = useState(false)
+  const [confirmed, setConfirmed] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [result, setResult] = useState<StudioChunkCleaningApplyResponse | null>(
+    null,
+  )
+
+  const gate = canApplyCleaning(preview, accepted, confirmed)
+  const chunkId = detail.chunk.chunk_id
+
+  function resetWorkflow(): void {
+    setPreview(null)
+    setAccepted(false)
+    setConfirmed(false)
+    setResult(null)
+  }
+
+  function toggleOption(optionId: string): void {
+    setSelected((current) =>
+      current.includes(optionId)
+        ? current.filter((item) => item !== optionId)
+        : [...current, optionId],
+    )
+    resetWorkflow()
+  }
+
+  async function runPreview(): Promise<void> {
+    setBusy(true)
+    setError('')
+    setResult(null)
+    try {
+      setPreview(
+        await previewInspectorChunkCleaning(documentId, chunkId, selected),
+      )
+      setAccepted(false)
+      setConfirmed(false)
+    } catch (caught) {
+      setError(errorText(caught, 'Unable to preview cleaning.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function apply(): Promise<void> {
+    if (!preview || !gate.allowed) return
+    setBusy(true)
+    setError('')
+    try {
+      const body = await applyInspectorChunkCleaning(documentId, chunkId, {
+        cleaned_content: preview.proposed,
+        options: preview.options,
+        confirm: true,
+        note,
+      })
+      setResult(body)
+      if (body.status === 'success') {
+        resetWorkflow()
+        onApplied()
+      }
+    } catch (caught) {
+      setError(errorText(caught, 'Unable to save the cleaned chunk.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="inspector__cleaning">
+      <div>
+        <strong>Content formatting &amp; cleaning playground</strong>
+        <p className="studio__muted">
+          Preview only. Nothing is stored until you accept the proposal, confirm
+          the new version, and apply it.
+        </p>
+      </div>
+      <div className="inspector__cleaning-options">
+        {detail.cleaning_options.map((option) => (
+          <label key={option.id} title={option.description}>
+            <input
+              type="checkbox"
+              checked={selected.includes(option.id)}
+              onChange={() => toggleOption(option.id)}
+            />
+            <span>{option.label}</span>
+            <StudioPill tone={option.risk === 'review' ? 'warn' : 'muted'}>
+              {option.risk}
+            </StudioPill>
+          </label>
+        ))}
+      </div>
+      <div className="inspector__actions">
+        <button
+          type="button"
+          className="studio__button studio__button--ghost studio__button--small"
+          disabled={busy}
+          onClick={() => void runPreview()}
+        >
+          {busy && !result ? 'Working…' : 'Preview cleaning'}
+        </button>
+        <button
+          type="button"
+          className="studio__button studio__button--ghost studio__button--small"
+          disabled={busy || (!preview && !result)}
+          onClick={resetWorkflow}
+        >
+          Reset
+        </button>
+      </div>
+      {error ? <InlineError message={error} /> : null}
+      {preview ? (
+        <>
+          <div className="inspector__stats">
+            <div>
+              <span>Characters</span>
+              <strong>
+                {formatNumber(preview.stats.chars_before)} →{' '}
+                {formatNumber(preview.stats.chars_after)}
+              </strong>
+            </div>
+            <div>
+              <span>Lines</span>
+              <strong>
+                {formatNumber(preview.stats.lines_before)} →{' '}
+                {formatNumber(preview.stats.lines_after)}
+              </strong>
+            </div>
+            <div>
+              <span>Removed</span>
+              <strong>{formatNumber(Math.max(0, preview.stats.removed_chars))}</strong>
+            </div>
+            <div>
+              <span>Options</span>
+              <strong>{preview.options.join(', ') || 'none'}</strong>
+            </div>
+          </div>
+          <p className="studio__muted">{cleaningChangeSummary(preview)}</p>
+          {preview.changes.length ? (
+            <ul className="inspector__cleaning-changes">
+              {preview.changes.map((change) => (
+                <li key={change.code}>
+                  <StudioPill tone={change.risk === 'review' ? 'warn' : 'muted'}>
+                    {change.label}
+                  </StudioPill>
+                  <span>{change.count} change(s)</span>
+                  <small>{change.detail}</small>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="inspector__chunk-compare">
+            <div>
+              <h5>Original (stored)</h5>
+              <pre>{preview.original}</pre>
+            </div>
+            <div>
+              <h5>Proposed (preview)</h5>
+              <pre>{preview.proposed}</pre>
+            </div>
+          </div>
+          {!accepted ? (
+            <div className="inspector__actions">
+              <button
+                type="button"
+                className="studio__button studio__button--small"
+                disabled={busy || !preview.stats.changed}
+                onClick={() => setAccepted(true)}
+              >
+                Accept preview
+              </button>
+              <button
+                type="button"
+                className="studio__button studio__button--ghost studio__button--small"
+                disabled={busy}
+                onClick={resetWorkflow}
+              >
+                Reject
+              </button>
+            </div>
+          ) : (
+            <div className="inspector__confirm">
+              <p className="studio__muted">
+                Applying creates a new document version: the source is
+                re-chunked, embeddings are regenerated, and vectors are
+                re-indexed. The previous version stays available for rollback.
+              </p>
+              <label className="inspector__confirm-check">
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  onChange={(event) => setConfirmed(event.target.checked)}
+                />
+                <span>
+                  I understand this replaces the active version and re-runs
+                  chunking, embedding, and indexing.
+                </span>
+              </label>
+              <input
+                placeholder="Optional note for the version history"
+                value={note}
+                maxLength={400}
+                onChange={(event) => setNote(event.target.value)}
+              />
+              <div className="inspector__actions">
+                <button
+                  type="button"
+                  className="studio__button studio__button--small"
+                  disabled={busy || !gate.allowed}
+                  title={gate.reason || undefined}
+                  onClick={() => void apply()}
+                >
+                  {busy ? 'Applying…' : 'Apply as new version'}
+                </button>
+                <button
+                  type="button"
+                  className="studio__button studio__button--ghost studio__button--small"
+                  disabled={busy}
+                  onClick={() => {
+                    setAccepted(false)
+                    setConfirmed(false)
+                  }}
+                >
+                  Back to preview
+                </button>
+              </div>
+              {!gate.allowed ? (
+                <p className="studio__muted">{gate.reason}</p>
+              ) : null}
+            </div>
+          )}
+        </>
+      ) : null}
+      {result ? (
+        <div className="inspector__result">
+          <header className="inspector__result-head">
+            <StudioPill tone={result.status === 'success' ? 'ok' : 'danger'}>
+              {result.status}
+            </StudioPill>
+            <span>
+              {result.before_version_id || '—'} → {result.after_version_id || 'not activated'}
+            </span>
+          </header>
+          {result.error ? <p className="studio__muted">{result.error}</p> : null}
+          {result.applied ? (
+            <KeyValueList
+              data={{
+                chunk: result.applied.chunk_id,
+                options: result.applied.options.join(', ') || 'none',
+                characters: `${result.applied.chars_before} → ${result.applied.chars_after}`,
+                rechunked: result.applied.rechunked,
+                embeddings_regenerated: result.applied.embeddings_regenerated,
+                vectors_reindexed: result.applied.vectors_reindexed,
+                original_preserved: result.applied.original_preserved,
+              }}
+            />
+          ) : null}
+          {result.counts ? (
+            <KeyValueList
+              data={{
+                chunks: result.counts.chunk_count,
+                vectors: result.counts.vector_count,
+              }}
+            />
+          ) : null}
+          {result.pipeline?.steps?.length ? (
+            <ul className="inspector__pipeline">
+              {result.pipeline.steps.map((step, index) => (
+                <li key={index}>
+                  <StudioPill
+                    tone={
+                      String(step.status) === 'success'
+                        ? 'ok'
+                        : String(step.status) === 'failed'
+                          ? 'danger'
+                          : 'muted'
+                    }
+                  >
+                    {String(step.status || 'unknown')}
+                  </StudioPill>
+                  <strong>{String(step.stage || 'stage')}</strong>
+                  <span>
+                    {String(step.detail || step.message || step.reason || '')}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function ChunkDetailViewer({
+  documentId,
+  detail,
+  onApplied,
+}: {
+  documentId: string
+  detail: StudioChunkDetailResponse
+  onApplied: () => void
+}) {
+  const [mode, setMode] = useState<ChunkViewMode>('raw')
+  const view = resolveChunkView(detail, mode)
+  const chunk = detail.chunk
+
+  return (
+    <div className="inspector__chunk-detail">
+      <div className="inspector__chunk-tabs" role="tablist">
+        {CHUNK_VIEW_MODES.map((item) => (
+          <button
+            key={item}
+            type="button"
+            role="tab"
+            aria-selected={mode === item}
+            className={classNames(
+              'studio__button studio__button--ghost studio__button--small',
+              mode === item && 'is-active',
+            )}
+            onClick={() => setMode(item)}
+          >
+            {item === 'raw'
+              ? 'Raw Text'
+              : item === 'formatted'
+                ? 'Formatted'
+                : item === 'markdown'
+                  ? 'Markdown'
+                  : 'JSON'}
+          </button>
+        ))}
+      </div>
+      <div className="inspector__stats">
+        <div><span>Chunk ID</span><strong><code>{chunk.chunk_id}</code></strong></div>
+        <div><span>Document</span><strong>{chunk.title || chunk.document_id}</strong></div>
+        <div><span>Page</span><strong>{chunk.page ?? 'Not mapped'}</strong></div>
+        <div><span>Strategy</span><strong>{chunk.strategy || '—'}</strong></div>
+        <div><span>Characters</span><strong>{formatNumber(chunk.char_count)}</strong></div>
+        <div><span>Tokens (est.)</span><strong>~{formatNumber(chunk.token_estimate)}</strong></div>
+      </div>
+      {mode !== 'raw' ? <p className="studio__muted">{view.note}</p> : null}
+      {view.inferred.length ? (
+        <ul className="inspector__inferred">
+          {view.inferred.map((item, index) => (
+            <li key={index}>{item}</li>
+          ))}
+        </ul>
+      ) : null}
+      {view.available ? (
+        <pre className="inspector__chunk-full">{view.text}</pre>
+      ) : (
+        <UnavailableLine>
+          {view.note || 'This view is unavailable; raw text remains available.'}
+        </UnavailableLine>
+      )}
+      <div className="inspector__chunk-actions">
+        <CopyButton text={view.text} />
+        <button
+          type="button"
+          className="studio__button studio__button--ghost studio__button--small"
+          onClick={() => downloadText(`${chunk.chunk_id}-${mode}.txt`, view.text)}
+        >
+          Download
+        </button>
+        {detail.pdf.available ? (
+          <a
+            className="studio__button studio__button--ghost studio__button--small"
+            href={inspectorDocumentFileUrl(
+              documentId,
+              detail.pdf.page_mapping_available
+                ? { page: detail.pdf.page }
+                : {},
+            )}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {detail.pdf.page_mapping_available
+              ? `View original PDF (p.${detail.pdf.page})`
+              : 'View original PDF'}
+          </a>
+        ) : null}
+      </div>
+      {detail.pdf.available ? (
+        <p className="studio__muted">{detail.pdf.reason}</p>
+      ) : null}
+      <JsonBlock label="Chunk metadata" value={chunk.metadata} maxHeight={180} />
+      <div>
+        <strong>Data quality indicators</strong>
+        {detail.quality.warnings.length ? (
+          <ul className="inspector__warnings">
+            {detail.quality.warnings.map((warning) => (
+              <li key={warning.code}>
+                <StudioPill
+                  tone={warning.severity === 'warning' ? 'warn' : 'muted'}
+                >
+                  {warning.severity}
+                </StudioPill>
+                <span>{warning.message}</span>
+                {warning.evidence ? <code>{warning.evidence}</code> : null}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="studio__muted">
+            No evidence-based warnings for this chunk.
+          </p>
+        )}
+      </div>
+      <ChunkCleaningPlayground
+        documentId={documentId}
+        detail={detail}
+        onApplied={onApplied}
+      />
+    </div>
+  )
+}
+
 function ChunkExplorer({ documentId }: { documentId: string }) {
   const [search, setSearch] = useState('')
   const [section, setSection] = useState('')
@@ -791,7 +1232,12 @@ function ChunkExplorer({ documentId }: { documentId: string }) {
   const [strategy, setStrategy] = useState('')
   const [page, setPage] = useState(1)
   const [data, setData] = useState<StudioInspectorChunksResponse | null>(null)
-  const [selected, setSelected] = useState<StudioInspectorChunk | null>(null)
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [details, setDetails] = useState<Record<string, StudioChunkDetailResponse>>(
+    {},
+  )
+  const [detailBusy, setDetailBusy] = useState('')
+  const [detailError, setDetailError] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -819,16 +1265,45 @@ function ChunkExplorer({ documentId }: { documentId: string }) {
     void Promise.resolve().then(load)
   }, [load])
 
+  const loadDetail = useCallback(
+    async (chunkId: string) => {
+      setDetailBusy(chunkId)
+      setDetailError('')
+      try {
+        const body = await getInspectorChunkDetail(documentId, chunkId)
+        setDetails((current) => ({ ...current, [chunkId]: body }))
+      } catch (caught) {
+        setDetailError(errorText(caught, 'Unable to load the full chunk.'))
+      } finally {
+        setDetailBusy('')
+      }
+    },
+    [documentId],
+  )
+
+  const toggle = useCallback(
+    (chunkId: string) => {
+      const next = toggleExpandedChunk(expandedId, chunkId)
+      setExpandedId(next)
+      setDetailError('')
+      if (next && !details[next]) void loadDetail(next)
+    },
+    [details, expandedId, loadDetail],
+  )
+
+  const refreshAfterApply = useCallback(() => {
+    setDetails({})
+    if (expandedId) void loadDetail(expandedId)
+    void load()
+  }, [expandedId, load, loadDetail])
+
   const chunks = data?.chunks ?? []
-  const selectedIndex = selected
-    ? chunks.findIndex((item) => item.chunk_id === selected.chunk_id)
-    : -1
 
   return (
     <div className="inspector__stack">
       <InspectorSection
         title="Chunk Explorer"
-        subtitle="Actual active chunks with metadata, char/token counts, neighbors, and PDF page links."
+        subtitle="Actual chunks with metadata, char/token counts, neighbors, full-content views, quality checks, and PDF page links."
       >
         <div className="inspector__filters">
           <input
@@ -872,96 +1347,79 @@ function ChunkExplorer({ documentId }: { documentId: string }) {
             </p>
             {chunks.length ? (
               <div className="inspector__chunk-list">
-                {chunks.map((chunk) => (
-                  <article
-                    key={chunk.chunk_id}
-                    className={classNames(
-                      'inspector__chunk',
-                      selected?.chunk_id === chunk.chunk_id &&
-                        'inspector__chunk--active',
-                    )}
-                  >
-                    <header>
-                      <div>
-                        <strong>#{chunk.ordinal}</strong>{' '}
-                        <code>{chunk.chunk_id}</code>
-                        {chunk.section ? <span> · {chunk.section}</span> : null}
-                        {chunk.page ? <span> · p.{chunk.page}</span> : null}
-                      </div>
-                      <div className="inspector__chunk-actions">
-                        <StudioPill tone="muted">{chunk.char_count} chars</StudioPill>
-                        <StudioPill tone="muted">~{chunk.token_estimate} tok</StudioPill>
-                        {chunk.page ? (
-                          <a
-                            className="studio__button studio__button--ghost studio__button--small"
-                            href={inspectorDocumentFileUrl(documentId, {
-                              page: chunk.page,
-                            })}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            PDF p.{chunk.page}
-                          </a>
-                        ) : null}
-                        <CopyButton text={chunk.content} />
-                        <button
-                          type="button"
-                          className="studio__button studio__button--ghost studio__button--small"
-                          onClick={() =>
-                            setSelected(
-                              selected?.chunk_id === chunk.chunk_id ? null : chunk,
-                            )
-                          }
-                        >
-                          {selected?.chunk_id === chunk.chunk_id ? 'Collapse' : 'Details'}
-                        </button>
-                      </div>
-                    </header>
-                    <p className={selected?.chunk_id === chunk.chunk_id ? 'is-full' : ''}>
-                      {chunk.content}
-                      {chunk.content_truncated ? '…' : ''}
-                    </p>
-                    {selected?.chunk_id === chunk.chunk_id ? (
-                      <div className="inspector__chunk-detail">
-                        <div className="inspector__stats">
-                          <div><span>Document</span><strong>{chunk.document_id}</strong></div>
-                          <div><span>Version</span><strong>{chunk.document_version}</strong></div>
-                          <div><span>Strategy</span><strong>{chunk.strategy}</strong></div>
-                          <div><span>Size / overlap</span><strong>{chunk.chunk_size ?? '—'} / {chunk.chunk_overlap ?? '—'}</strong></div>
-                          <div><span>Boundary</span><strong>{chunk.boundary_policy ?? '—'}</strong></div>
-                          <div><span>Prev / next</span><strong>{chunk.prev_chunk_id ? 'prev' : '—'} / {chunk.next_chunk_id ? 'next' : '—'}</strong></div>
+                {chunks.map((chunk) => {
+                  const expanded = expandedId === chunk.chunk_id
+                  return (
+                    <article
+                      key={chunk.chunk_id}
+                      className={classNames(
+                        'inspector__chunk',
+                        expanded && 'inspector__chunk--active',
+                      )}
+                    >
+                      <header>
+                        <div>
+                          <strong>#{chunk.ordinal}</strong>{' '}
+                          <code>{chunk.chunk_id}</code>
+                          {chunk.section ? <span> · {chunk.section}</span> : null}
+                          {chunk.page ? <span> · p.{chunk.page}</span> : null}
                         </div>
-                        <JsonBlock label="Chunk metadata" value={chunk.metadata} maxHeight={200} />
-                        <div className="inspector__actions">
+                        <div className="inspector__chunk-actions">
+                          <StudioPill tone="muted">{chunk.char_count} chars</StudioPill>
+                          <StudioPill tone="muted">~{chunk.token_estimate} tok</StudioPill>
+                          {chunk.quality_count ? (
+                            <StudioPill tone="warn">
+                              {chunk.quality_count} check(s)
+                            </StudioPill>
+                          ) : null}
+                          {chunk.page ? (
+                            <a
+                              className="studio__button studio__button--ghost studio__button--small"
+                              href={inspectorDocumentFileUrl(documentId, {
+                                page: chunk.page,
+                              })}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              PDF p.{chunk.page}
+                            </a>
+                          ) : null}
+                          <CopyButton text={chunk.content} />
                           <button
                             type="button"
                             className="studio__button studio__button--ghost studio__button--small"
-                            disabled={selectedIndex <= 0}
-                            onClick={() => {
-                              const prevId = chunk.prev_chunk_id
-                              const match = chunks.find((item) => item.chunk_id === prevId)
-                              if (match) setSelected(match)
-                            }}
+                            aria-expanded={expanded}
+                            onClick={() => toggle(chunk.chunk_id)}
                           >
-                            Previous chunk
-                          </button>
-                          <button
-                            type="button"
-                            className="studio__button studio__button--ghost studio__button--small"
-                            disabled={selectedIndex < 0 || selectedIndex >= chunks.length - 1}
-                            onClick={() => {
-                              const nextId = chunk.next_chunk_id
-                              const match = chunks.find((item) => item.chunk_id === nextId)
-                              if (match) setSelected(match)
-                            }}
-                          >
-                            Next chunk
+                            {expanded ? 'Collapse' : 'View full content'}
                           </button>
                         </div>
-                      </div>
-                    ) : null}
-                  </article>
-                ))}
+                      </header>
+                      {!expanded ? (
+                        <p>
+                          {chunk.content}
+                          {chunk.content_truncated ? '…' : ''}
+                        </p>
+                      ) : null}
+                      {expanded ? (
+                        detailBusy === chunk.chunk_id && !details[chunk.chunk_id] ? (
+                          <div className="studio__loading">Loading full chunk…</div>
+                        ) : details[chunk.chunk_id] ? (
+                          <ChunkDetailViewer
+                            documentId={documentId}
+                            detail={details[chunk.chunk_id]}
+                            onApplied={refreshAfterApply}
+                          />
+                        ) : detailError ? (
+                          <InlineError
+                            message={detailError}
+                            onRetry={() => void loadDetail(chunk.chunk_id)}
+                          />
+                        ) : null
+                      ) : null}
+                    </article>
+                  )
+                })}
               </div>
             ) : (
               <EmptyState title="No chunks match these filters." />
@@ -1049,7 +1507,7 @@ function EmbeddingExplorer({ documentId }: { documentId: string }) {
             <div className="inspector__stats">
               <div><span>Documents</span><strong>{overview.document_count}</strong></div>
               <div><span>Stored vectors</span><strong>{overview.vector_count}</strong></div>
-              <div><span>Storage</span><strong>process memory / pgvector</strong></div>
+              <div><span>Storage</span><strong>{overview.storage?.backend === 'pgvector' ? 'PostgreSQL + pgvector' : 'Process memory (temporary)'}</strong></div>
             </div>
             {overview.documents.length ? (
               <div className="inspector__table-wrap">
@@ -1086,6 +1544,9 @@ function EmbeddingExplorer({ documentId }: { documentId: string }) {
               </EmptyState>
             )}
             <UnavailableLine>{overview.shared_corpus.reason}</UnavailableLine>
+            {overview.storage?.reason ? (
+              <UnavailableLine>{overview.storage.reason}</UnavailableLine>
+            ) : null}
           </>
         ) : null}
       </InspectorSection>
@@ -1160,30 +1621,22 @@ function EmbeddingExplorer({ documentId }: { documentId: string }) {
 }
 
 function VectorDbExplorer() {
-  const [overview, setOverview] = useState<StudioVectorDbOverview | null>(null)
-  const [records, setRecords] = useState<StudioVectorDbRecordsResponse | null>(
+  const [runtime, setRuntime] = useState<StudioInspectorRuntimeVectors | null>(
     null,
   )
-  const [store, setStore] = useState<StudioVectorStore | null>(null)
-  const [query, setQuery] = useState('')
-  const [search, setSearch] = useState<StudioVectorSearchResponse | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [query, setQuery] = useState('How do I reset the VPN client?')
+  const [search, setSearch] = useState<StudioRetrievalResponse | null>(null)
+  const [selectedRecordId, setSelectedRecordId] = useState('')
 
   const load = useCallback(async () => {
     setBusy(true)
     setError('')
     try {
-      const [db, rec, st] = await Promise.all([
-        getStudioVectorDatabase().catch(() => null),
-        getStudioVectorRecords(undefined, 50),
-        getStudioVectorStore().catch(() => null),
-      ])
-      setOverview(db)
-      setRecords(rec)
-      setStore(st)
+      setRuntime(await getInspectorRuntimeVectors())
     } catch (caught) {
-      setError(errorText(caught, 'Unable to load vector database.'))
+      setError(errorText(caught, 'Unable to load the agent runtime vector DB.'))
     } finally {
       setBusy(false)
     }
@@ -1197,21 +1650,25 @@ function VectorDbExplorer() {
     if (!query.trim()) return
     setBusy(true)
     setError('')
+    setSearch(null)
     try {
-      const response = await searchStudioVectors({ query: query.trim(), top_k: 8 })
-      setSearch(response)
+      setSearch(await searchInspectorRuntime({ query: query.trim(), k: 8 }))
     } catch (caught) {
-      setError(errorText(caught, 'Vector similarity search failed.'))
+      setError(errorText(caught, 'Agent vector similarity search failed.'))
     } finally {
       setBusy(false)
     }
   }
 
+  const records = runtime?.records ?? []
+  const selectedRecord =
+    records.find((record) => record.chunk_id === selectedRecordId) ?? records[0]
+
   return (
     <div className="inspector__stack">
       <InspectorSection
-        title="Vector DB Explorer"
-        subtitle="Actual persisted records and similarity search against the real index."
+        title="Agent Runtime Vector DB"
+        subtitle="Only the selected agent's runtime knowledge-base index. RAG Studio experimental uploads and vectors are excluded."
         actions={
           <button
             type="button"
@@ -1224,75 +1681,143 @@ function VectorDbExplorer() {
         }
       >
         {error ? <InlineError message={error} onRetry={() => void load()} /> : null}
-        {busy && !overview && !records ? (
-          <div className="studio__loading">Loading vector store…</div>
+        {busy && !runtime ? (
+          <div className="studio__loading">Loading agent runtime vector index…</div>
         ) : null}
-        {overview ? (
+        {runtime ? (
           <>
             <div className="inspector__stats">
-              <div><span>Backend</span><strong>{overview.backend}</strong></div>
-              <div><span>Persistent</span><strong>{overview.persistent ? 'yes' : 'no (process memory)'}</strong></div>
-              <div><span>Documents</span><strong>{overview.document_count}</strong></div>
-              <div><span>Vectors</span><strong>{overview.vector_count}</strong></div>
-              <div><span>Schema / dims</span><strong>{overview.schema.schema} / {overview.schema.configured_vector_dimension}</strong></div>
-              <div><span>Experiments</span><strong>{overview.experiment_count}</strong></div>
+              <div><span>Backend</span><strong>{runtime.backend}</strong></div>
+              <div><span>Persistent</span><strong>{runtime.persistent ? 'yes' : 'no'}</strong></div>
+              <div><span>Documents</span><strong>{runtime.document_count}</strong></div>
+              <div><span>Vectors</span><strong>{runtime.vector_count}</strong></div>
+              <div><span>Dimensions</span><strong>{runtime.index.dimension ? formatNumber(runtime.index.dimension) : 'Not captured'}</strong></div>
+              <div><span>Model</span><strong>{runtime.index.model || 'Not captured'}</strong></div>
             </div>
-            <UnavailableLine>{overview.note}</UnavailableLine>
-            {store ? (
-              <div className="inspector__result">
-                <strong>Shared / sample corpus index (read-only)</strong>
-                <KeyValueList
-                  data={{
-                    faiss_available: store.faiss?.available,
-                    faiss_reason: store.faiss?.reason,
-                    chunk_count: store.faiss?.chunk_count,
-                    embedding: store.faiss?.embedding,
-                    pgvector: store.pgvector,
-                  }}
-                />
-              </div>
-            ) : null}
-            {overview.documents.length ? (
+            <UnavailableLine>{runtime.note}</UnavailableLine>
+            <div className="inspector__result">
+              <strong>Agent runtime index</strong>
+              <KeyValueList
+                data={{
+                  backend: runtime.index.backend,
+                  available: runtime.index.available,
+                  reason: runtime.index.reason,
+                  total_vectors: runtime.index.total_vectors,
+                  dimension: runtime.index.dimension,
+                  model: runtime.index.model,
+                  embedding_available: runtime.index.embedding_available,
+                  scope: runtime.scope,
+                }}
+              />
+            </div>
+            {runtime.documents.length ? (
               <div className="inspector__table-wrap">
                 <table className="inspector__table">
                   <thead>
                     <tr>
-                      <th>Document</th>
-                      <th>Collection</th>
+                      <th>Agent document</th>
                       <th>Chunks</th>
-                      <th>Vectors</th>
-                      <th>Storage</th>
-                      <th>Model</th>
+                      <th>Collection</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {overview.documents.map((doc) => (
-                      <tr key={doc.document_id}>
-                        <td>{doc.title || doc.filename}</td>
-                        <td>upload</td>
-                        <td>{doc.chunk_count}</td>
-                        <td>{doc.vector_count}</td>
-                        <td>{doc.persistent ? 'pgvector' : doc.storage_backend || 'session'}</td>
-                        <td>{String(doc.embedding?.provider || '—')} / {String(doc.embedding?.model || '—')}</td>
+                    {runtime.documents.map((doc, index) => (
+                      <tr key={`${String(doc.document_id)}-${index}`}>
+                        <td>{String(doc.title || doc.document_id || 'Runtime document')}</td>
+                        <td>{formatNumber(Number(doc.chunk_count || 0))}</td>
+                        <td>agent_runtime</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             ) : (
-              <EmptyState title="No upload vectors in the vector database yet." />
+              <EmptyState title="No agent runtime documents returned.">
+                The configured index did not expose any authorized documents.
+              </EmptyState>
             )}
-            {overview.experiments.length ? (
+
+            {records.length ? (
+              <div className="learn-stack">
+                <div className="learn-record-list" role="list">
+                  {records.map((record) => (
+                    <button
+                      type="button"
+                      role="listitem"
+                      key={record.chunk_id}
+                      className={classNames(
+                        'learn-record',
+                        selectedRecord?.chunk_id === record.chunk_id && 'learn-record--active',
+                      )}
+                      aria-pressed={selectedRecord?.chunk_id === record.chunk_id}
+                      onClick={() => setSelectedRecordId(record.chunk_id)}
+                    >
+                      <span className="learn-record__head">
+                        <strong>{record.title || record.document_id}</strong>
+                        <span className="learn-record__meta">
+                          {record.section || 'Whole document'}
+                          {record.page !== null ? ` · p.${record.page}` : ''}
+                        </span>
+                      </span>
+                      <span className="learn-record__preview">
+                        {record.content_preview || record.content}
+                      </span>
+                      <span className="learn-record__tags">
+                        <span className="studio__tag">{formatNumber(record.dimensions)} dims</span>
+                        <span className="studio__tag">{record.model || 'model not reported'}</span>
+                        <span className="studio__tag">agent runtime</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                {selectedRecord ? (
+                  <article className="learn-record-detail">
+                    <header className="learn-record-detail__head">
+                      <div>
+                        <p className="learn-kicker">Agent runtime vector record</p>
+                        <h4>{selectedRecord.title || selectedRecord.document_id}</h4>
+                        <p className="studio__muted">
+                          {selectedRecord.section || 'Whole document'}
+                          {selectedRecord.page !== null ? ` · page ${selectedRecord.page}` : ''}
+                        </p>
+                      </div>
+                      <StudioPill tone="ok">{formatNumber(selectedRecord.dimensions)} dims</StudioPill>
+                    </header>
+                    <pre className="studio__chunk-text">{selectedRecord.content || 'Not captured'}</pre>
+                    <dl className="learn-facts">
+                      <div><dt>Document ID</dt><dd><code>{selectedRecord.document_id}</code></dd></div>
+                      <div><dt>Chunk ID</dt><dd><code>{selectedRecord.chunk_id}</code></dd></div>
+                      <div><dt>Model</dt><dd>{selectedRecord.model || 'Not reported'}</dd></div>
+                      <div><dt>Dimensions</dt><dd>{formatNumber(selectedRecord.dimensions)}</dd></div>
+                      <div><dt>Vector norm</dt><dd>{selectedRecord.vector_norm}</dd></div>
+                      <div><dt>Storage</dt><dd>Agent runtime FAISS index</dd></div>
+                    </dl>
+                    <details className="studio__details">
+                      <summary>Advanced details: full stored vector values</summary>
+                      {selectedRecord.vector_values.length ? (
+                        <div className="learn-vector-grid">
+                          {selectedRecord.vector_values.map((value, index) => (
+                            <span className="learn-vector-cell" key={index}>
+                              <em>{index}</em>
+                              <code>{value}</code>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="studio__muted">
+                          This record returned a preview only; full vector values were not reconstructed.
+                        </p>
+                      )}
+                    </details>
+                  </article>
+                ) : null}
+              </div>
+            ) : null}
+
+            {runtime.pgvector ? (
               <details className="studio__details">
-                <summary>{overview.experiments.length} vector experiment record(s)</summary>
-                {overview.experiments.slice(0, 20).map((item) => (
-                  <JsonBlock
-                    key={item.id}
-                    label={`${item.label} · ${item.chunk_id}`}
-                    value={item}
-                    maxHeight={180}
-                  />
-                ))}
+                <summary>Agent runtime pgvector status (read-only)</summary>
+                <KeyValueList data={runtime.pgvector} />
               </details>
             ) : null}
           </>
@@ -1300,14 +1825,14 @@ function VectorDbExplorer() {
       </InspectorSection>
 
       <InspectorSection
-        title="Similarity search"
-        subtitle="Query against the actual configured vector index; scores are returned by the backend."
+        title="Agent similarity search"
+        subtitle="Search only the agent runtime knowledge-base index. RAG Studio vectors are never used as a fallback."
       >
         <div className="inspector__form inspector__form--inline">
           <input
             placeholder="Query text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(event) => setQuery(event.target.value)}
           />
           <button
             type="button"
@@ -1315,7 +1840,7 @@ function VectorDbExplorer() {
             disabled={busy || !query.trim()}
             onClick={() => void runSearch()}
           >
-            Search vectors
+            Search agent index
           </button>
         </div>
         {search ? (
@@ -1323,58 +1848,33 @@ function VectorDbExplorer() {
             <KeyValueList
               data={{
                 query: search.query,
-                metric: search.metric,
-                top_k: search.top_k,
-                model: `${search.model} (${search.dimensions}d)`,
+                backend: search.backend || '',
+                hits: search.hit_count ?? search.hits.length,
+                scope: search.scope,
                 embedding: search.embedding,
-                note: search.note,
               }}
             />
-            {search.results.length ? (
-              search.results.map((hit) => (
+            {search.hits.length ? (
+              search.hits.map((hit) => (
                 <div className="inspector__chunk" key={`${hit.rank}-${hit.chunk_id}`}>
                   <header>
-                    <strong>#{hit.rank} {hit.document_name}</strong>
+                    <strong>#{hit.rank} {hit.title}</strong>
                     <span>
-                      score {hit.score ?? '—'} · distance {hit.distance ?? '—'} ·{' '}
-                      {hit.source} · {hit.backend}
+                      score {hit.score ?? '—'} · {hit.backend || 'runtime'} · page {hit.page ?? '—'}
                     </span>
                   </header>
-                  <p>{hit.content}</p>
+                  <p>{hit.snippet}</p>
+                  <span className="studio__muted">
+                    {hit.section || 'Whole document'} · {hit.chunk_id}
+                  </span>
                 </div>
               ))
             ) : (
-              <UnavailableLine>{search.explanation || search.note}</UnavailableLine>
+              <UnavailableLine>No agent runtime chunk matched that query.</UnavailableLine>
             )}
           </div>
         ) : null}
       </InspectorSection>
-
-      {records ? (
-        <InspectorSection
-          title="Stored vector records"
-          subtitle={`${records.count} record(s) returned from the vector store.`}
-        >
-          {records.records.length ? (
-            <div className="inspector__stack inspector__stack--tight">
-              {records.records.slice(0, 25).map((record, index) => (
-                <details
-                  className="studio__details"
-                  key={`${record.chunk_id}-${record.document_id || index}`}
-                >
-                  <summary>
-                    <code>{record.chunk_id}</code> · {record.filename || record.document_id} ·{' '}
-                    {record.dimensions}d · {record.provider}/{record.model}
-                  </summary>
-                  <JsonBlock label="Stored record" value={record} maxHeight={200} />
-                </details>
-              ))}
-            </div>
-          ) : (
-            <EmptyState title="No stored vector records returned." />
-          )}
-        </InspectorSection>
-      ) : null}
     </div>
   )
 }

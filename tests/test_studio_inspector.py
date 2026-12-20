@@ -129,28 +129,20 @@ def test_inspector_kb_requires_authentication(temp_db) -> None:
     )
 
 
-def test_kb_overview_distinguishes_uploads_from_shared_corpus(temp_db) -> None:
+def test_kb_overview_excludes_rag_studio_uploads_from_agent_scope(temp_db) -> None:
     client = _client()
     uploaded = _upload(client)
     body = client.get("/api/studio/inspector/kb").json()
     assert body["available"] is True
-    assert body["uploads"]["count"] == 1
-    doc = body["uploads"]["documents"][0]
-    assert doc["document_id"] == uploaded["document_id"]
-    assert doc["source_collection"] == "upload"
-    assert doc["manageable"] is True
-    assert doc["origin"] == "upload"
+    assert body["uploads"]["count"] == 0
+    assert body["uploads"]["documents"] == []
+    assert body["uploads"]["excluded"] is True
+    assert "RAG Studio" in body["uploads"]["note"]
     assert body["shared_corpus"]["read_only"] is True
     assert all(
         item["source_collection"] == "shared_corpus"
         and item["read_only"] is True
         for item in body["shared_corpus"]["documents"]
-    )
-    # Other callers cannot see this upload.
-    other = _client(OTHER).get("/api/studio/inspector/kb").json()
-    assert all(
-        item["document_id"] != uploaded["document_id"]
-        for item in other["uploads"]["documents"]
     )
     assert (
         client.get(
@@ -244,16 +236,13 @@ def test_reprocess_creates_versions_and_rollback_restores_content(
     v2_chunks = first["counts"]["chunk_count"]
     assert v2_chunks >= 2
     assert first["counts"]["vector_count"] == v2_chunks
-    emb = client.get(
-        f"/api/studio/inspector/kb/documents/{doc_id}/embeddings"
-    ).json()
-    assert emb["available"] is True
-    assert emb["vector_count"] == v2_chunks
-    record = emb["records"][0]
-    assert len(record["vector_values"]) == 16
-    assert record["provider"] == "fake"
-    assert record["model"] == "fake-hash-v1"
-    assert record["dimensions"] == 16
+    # RAG Studio upload embeddings are excluded from the Agent Inspector.
+    assert (
+        client.get(
+            f"/api/studio/inspector/kb/documents/{doc_id}/embeddings"
+        ).status_code
+        == 404
+    )
 
     # Re-embed with a different provider/model and dimensions.
     second = client.post(
@@ -266,12 +255,12 @@ def test_reprocess_creates_versions_and_rollback_restores_content(
     ).json()
     assert second["status"] == "success"
     assert second["after_version_id"] == "v3"
-    emb2 = client.get(
-        f"/api/studio/inspector/kb/documents/{doc_id}/embeddings"
-    ).json()
-    assert emb2["records"][0]["provider"] == "ollama"
-    assert emb2["records"][0]["dimensions"] == 8
-    assert len(emb2["records"][0]["vector_values"]) == 8
+    assert (
+        client.get(
+            f"/api/studio/inspector/kb/documents/{doc_id}/embeddings"
+        ).status_code
+        == 404
+    )
 
     history = client.get(
         f"/api/studio/inspector/kb/documents/{doc_id}/history"
@@ -491,7 +480,9 @@ def test_pdf_upload_preview_and_download(temp_db) -> None:
     assert denied.status_code in {403, 404}
 
 
-def test_embeddings_overview_isolated_between_callers(temp_db, monkeypatch) -> None:
+def test_embeddings_overview_excludes_rag_studio_uploads(
+    temp_db, monkeypatch
+) -> None:
     _clear_env(monkeypatch)
     client = _client()
     uploaded = _upload(client)
@@ -508,19 +499,118 @@ def test_embeddings_overview_isolated_between_callers(temp_db, monkeypatch) -> N
         },
     )
     mine = client.get("/api/studio/inspector/kb/embeddings").json()
-    assert mine["vector_count"] > 0
-    theirs = _client(OTHER).get("/api/studio/inspector/kb/embeddings").json()
-    assert theirs["vector_count"] == 0
+    assert mine["vector_count"] == 0
     assert all(
         item["document_id"] != uploaded["document_id"]
-        for item in theirs["documents"]
+        for item in mine["documents"]
     )
+    theirs = _client(OTHER).get("/api/studio/inspector/kb/embeddings").json()
+    assert theirs["vector_count"] == 0
+    assert (
+        client.get(
+            f"/api/studio/inspector/kb/documents/{uploaded['document_id']}/embeddings",
+            params={"include_values": False},
+        ).status_code
+        == 404
+    )
+
+
+def test_embeddings_explorer_uses_agent_runtime_vectors_only(
+    temp_db, monkeypatch
+) -> None:
+    runtime_payload = {
+        "available": True,
+        "read_only": True,
+        "scope": "agent_runtime",
+        "faiss": {
+            "available": True,
+            "backend": "faiss",
+            "index": {"total_vectors": 2, "dimension": 8},
+            "documents": [
+                {
+                    "document_id": "doc-agent",
+                    "title": "Agent VPN KB",
+                    "version": "1.0",
+                    "tenant_id": "demo",
+                    "acl_tags": ["employee"],
+                    "chunk_count": 2,
+                }
+            ],
+            "embedding": {
+                "dimension": 8,
+                "model": "gemini-embedding-2",
+                "available": True,
+            },
+            "chunks": [
+                {
+                    "chunk_id": f"chk_agent_{index}",
+                    "document_id": "doc-agent",
+                    "title": "Agent VPN KB",
+                    "version": "1.0",
+                    "page": index,
+                    "section": "Reset",
+                    "tenant_id": "demo",
+                    "acl_tags": ["employee"],
+                    "strategy": "recursive",
+                    "content_preview": f"Agent chunk {index}",
+                    "content": f"Agent chunk {index}",
+                    "content_truncated": False,
+                    "vector_preview": [0.1] * 8,
+                    "vector_values": [0.1] * 8,
+                    "vector_dimension": 8,
+                }
+                for index in (1, 2)
+            ],
+            "chunk_count": 2,
+        },
+        "pgvector": {"available": False, "reason": "not configured"},
+        "policy_version": "test",
+        "note": "Agent runtime only.",
+    }
+    monkeypatch.setattr(
+        "support_agent.studio.rag_lab.StudioRagLab.runtime_vector_store",
+        lambda self, access: runtime_payload,
+    )
+    client = _client()
+    uploaded = _upload(client)
+
+    overview = client.get("/api/studio/inspector/kb/embeddings").json()
+    assert overview["document_count"] == 1
+    assert overview["vector_count"] == 2
+    assert overview["process_local"] is False
+    assert overview["storage"]["backend"] == "faiss"
+    assert [item["document_id"] for item in overview["documents"]] == [
+        "doc-agent"
+    ]
+    assert all(
+        item["document_id"] != uploaded["document_id"]
+        for item in overview["documents"]
+    )
+
+    kb = client.get("/api/studio/inspector/kb").json()
+    assert kb["uploads"]["count"] == 0
+    assert kb["uploads"]["excluded"] is True
+
+    runtime = client.get("/api/studio/inspector/kb/runtime-vectors").json()
+    assert runtime["scope"] == "agent_runtime"
+    assert runtime["document_count"] == 1
+    assert runtime["vector_count"] == 2
+    assert runtime["records"][0]["content"] == "Agent chunk 1"
+
     detail = client.get(
-        f"/api/studio/inspector/kb/documents/{uploaded['document_id']}/embeddings",
+        "/api/studio/inspector/kb/documents/doc-agent/embeddings",
         params={"include_values": False},
     ).json()
-    assert detail["records"]
+    assert detail["available"] is True
+    assert detail["vector_count"] == 2
     assert "vector_values" not in detail["records"][0]
+
+    assert (
+        client.get(
+            f"/api/studio/inspector/kb/documents/{uploaded['document_id']}/embeddings"
+        ).status_code
+        == 404
+    )
 
 
 def test_trace_inspector_derives_prompt_tokens_graph_cost() -> None:
@@ -592,3 +682,303 @@ def test_trace_inspector_without_pricing_reports_unavailable() -> None:
     assert payload["tokens"]["context_limit"] is None
     assert payload["prompt"]["available"] is False
     assert payload["tokens"]["tokenizer"]["exact_token_ids"] is False
+
+
+# ---------------------------------------------------------------------------
+# Chunk Explorer: full content, views, diagnostics, and cleaning workflow
+# ---------------------------------------------------------------------------
+
+LONG_CONTENT = "\n\n".join(
+    f"Paragraph {index}: the VPN client reconnects automatically after a "
+    f"network change. Ticket reference T-{index:04d}."
+    for index in range(400)
+)
+
+MESSY_CONTENT = (
+    "VPN Reset Guide Ã©\n\n"
+    "the vpn client is configured on this machine and\n"
+    "continues on the next line because the extractor wrapped it\n"
+    "without a sentence break\n\n"
+    "Repeated footer line for the VPN reset guide\n"
+    "Repeated footer line for the VPN reset guide\n"
+)
+
+
+def _chunks(client: TestClient, document_id: str, **params: Any) -> dict:
+    response = client.get(
+        f"/api/studio/inspector/kb/documents/{document_id}/chunks",
+        params={"page_size": 10, **params},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _detail(client: TestClient, document_id: str, chunk_id: str) -> dict:
+    response = client.get(
+        f"/api/studio/inspector/kb/documents/{document_id}/chunks/{chunk_id}"
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _rechunk(
+    client: TestClient, document_id: str, size: int = 100, overlap: int = 10
+) -> None:
+    response = client.post(
+        f"/api/studio/inspector/kb/documents/{document_id}/reprocess",
+        json={
+            "operation": "rechunk",
+            "strategy": "fixed",
+            "chunk_size": size,
+            "chunk_overlap": overlap,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "success", response.text
+
+
+def _preview(
+    client: TestClient, document_id: str, chunk_id: str, options: list[str]
+) -> dict:
+    response = client.post(
+        f"/api/studio/inspector/kb/documents/{document_id}/chunks/"
+        f"{chunk_id}/clean-preview",
+        json={"options": options},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_chunk_detail_returns_full_content_and_derived_views(temp_db) -> None:
+    client = _client()
+    uploaded = _upload(client, content=LONG_CONTENT)
+    doc_id = uploaded["document_id"]
+    reprocessed = client.post(
+        f"/api/studio/inspector/kb/documents/{doc_id}/reprocess",
+        json={
+            "operation": "rechunk",
+            "strategy": "fixed",
+            "chunk_size": 20000,
+            "chunk_overlap": 0,
+        },
+    )
+    assert reprocessed.status_code == 200, reprocessed.text
+
+    listing = _chunks(client, doc_id, page_size=1)
+    first = listing["chunks"][0]
+    assert first["char_count"] > 12000
+    assert first["content_truncated"] is True
+    assert len(first["content"]) == 12000
+
+    detail = _detail(client, doc_id, first["chunk_id"])
+    chunk = detail["chunk"]
+    assert chunk["content_truncated"] is False
+    assert len(chunk["content"]) == chunk["char_count"]
+    assert chunk["content"] in LONG_CONTENT
+    assert chunk["metadata"] is not None
+
+    views = detail["views"]
+    assert views["raw"] == chunk["content"]
+    assert views["formatted"]["available"] is True
+    assert views["markdown"]["available"] is True
+    assert views["json"]["content"] == chunk["content"]
+    assert views["json"]["chunk_id"] == chunk["chunk_id"]
+    assert detail["quality"]["warnings"] is not None
+    assert detail["pdf"]["available"] is False
+    assert detail["cleaning_options"]
+
+
+def test_cleaning_preview_is_non_destructive_and_evidence_based(temp_db) -> None:
+    client = _client()
+    uploaded = _upload(client, content=MESSY_CONTENT)
+    doc_id = uploaded["document_id"]
+    _rechunk(client, doc_id, size=400, overlap=0)
+    first = _chunks(client, doc_id)["chunks"][0]
+
+    detail = _detail(client, doc_id, first["chunk_id"])
+    codes = {item["code"] for item in detail["quality"]["warnings"]}
+    assert "broken_line_breaks" in codes
+    assert "duplicate_text" in codes
+    assert "broken_encoding" in codes
+
+    preview = _preview(
+        client,
+        doc_id,
+        first["chunk_id"],
+        ["join_wrapped_lines"],
+    )
+    assert preview["original"] == first["content"]
+    assert preview["proposed"] != preview["original"]
+    assert preview["stats"]["changed"] is True
+    assert preview["changes"]
+    assert {item["code"] for item in preview["changes"]} >= {
+        "join_wrapped_lines",
+    }
+    assert preview["option_catalog"]
+
+    # The stored chunk is untouched by the preview.
+    again = _detail(client, doc_id, first["chunk_id"])
+    assert again["chunk"]["content"] == first["content"]
+
+    unknown = client.post(
+        f"/api/studio/inspector/kb/documents/{doc_id}/chunks/"
+        f"{first['chunk_id']}/clean-preview",
+        json={"options": ["not-a-real-option"]},
+    )
+    assert unknown.status_code == 422
+
+
+def test_apply_cleaning_requires_confirmation_and_matching_preview(
+    temp_db, monkeypatch
+) -> None:
+    _clear_env(monkeypatch)
+    client = _client()
+    uploaded = _upload(client, content=MESSY_CONTENT)
+    doc_id = uploaded["document_id"]
+    _rechunk(client, doc_id, size=400, overlap=0)
+    first = _chunks(client, doc_id)["chunks"][0]
+    options = ["join_wrapped_lines"]
+    preview = _preview(client, doc_id, first["chunk_id"], options)
+    url = (
+        f"/api/studio/inspector/kb/documents/{doc_id}/chunks/"
+        f"{first['chunk_id']}/apply-cleaning"
+    )
+
+    unconfirmed = client.post(
+        url, json={"cleaned_content": preview["proposed"], "options": options}
+    )
+    assert unconfirmed.status_code == 422
+    assert "confirmation" in unconfirmed.json()["detail"].lower()
+
+    stale = client.post(
+        url,
+        json={
+            "cleaned_content": "made up content",
+            "options": options,
+            "confirm": True,
+        },
+    )
+    assert stale.status_code == 422
+    assert "preview" in stale.json()["detail"].lower()
+
+    # Nothing was persisted by either rejected attempt.
+    history = client.get(
+        f"/api/studio/inspector/kb/documents/{doc_id}/history"
+    ).json()
+    assert history["versions"][0]["version_id"] == "v2"
+
+
+def test_apply_cleaning_creates_version_reindexes_and_rolls_back(
+    temp_db, monkeypatch
+) -> None:
+    _clear_env(monkeypatch)
+    client = _client()
+    uploaded = _upload(client, content=MESSY_CONTENT)
+    doc_id = uploaded["document_id"]
+    _rechunk(client, doc_id, size=400, overlap=0)
+    first = _chunks(client, doc_id)["chunks"][0]
+    options = ["join_wrapped_lines"]
+    preview = _preview(client, doc_id, first["chunk_id"], options)
+
+    applied = client.post(
+        f"/api/studio/inspector/kb/documents/{doc_id}/chunks/"
+        f"{first['chunk_id']}/apply-cleaning",
+        json={
+            "cleaned_content": preview["proposed"],
+            "options": options,
+            "confirm": True,
+            "note": "inspector cleaning",
+            "provider": "fake",
+            "model": "fake-hash-v1",
+            "dimensions": 16,
+        },
+    )
+    assert applied.status_code == 200, applied.text
+    body = applied.json()
+    assert body["status"] == "success"
+    assert body["before_version_id"] == "v2"
+    assert body["after_version_id"] == "v3"
+    assert body["applied"]["chunk_id"] == first["chunk_id"]
+    assert body["applied"]["rechunked"] is True
+    assert body["applied"]["embeddings_regenerated"] is True
+    assert body["applied"]["vectors_reindexed"] is True
+    assert body["applied"]["original_preserved"] is True
+    assert body["counts"]["vector_count"] == body["counts"]["chunk_count"] > 0
+    assert body["original_content"] == first["content"]
+    assert body["cleaned_content"] == preview["proposed"]
+
+    history = client.get(
+        f"/api/studio/inspector/kb/documents/{doc_id}/history"
+    ).json()
+    assert [item["version_id"] for item in history["versions"]][:3] == [
+        "v3",
+        "v2",
+        "v1",
+    ]
+    assert history["versions"][0]["active"] is True
+    assert history["versions"][1]["status"] == "superseded"
+
+    after = _chunks(client, doc_id)
+    joined = "\n".join(item["content"] for item in after["chunks"])
+    assert (
+        "configured on this machine and continues on the next line" in joined
+    )
+
+    rolled = client.post(
+        f"/api/studio/inspector/kb/documents/{doc_id}/rollback",
+        json={"version_id": "v2"},
+    )
+    assert rolled.status_code == 200, rolled.text
+    assert rolled.json()["status"] == "success"
+    restored = _chunks(client, doc_id)
+    assert restored["chunks"][0]["content"] == first["content"]
+
+
+def test_chunk_detail_is_access_scoped_and_shared_pdf_maps_pages(temp_db) -> None:
+    client = _client()
+    uploaded = _upload(client)
+    doc_id = uploaded["document_id"]
+    _rechunk(client, doc_id)
+    first = _chunks(client, doc_id)["chunks"][0]
+    chunk_url = (
+        f"/api/studio/inspector/kb/documents/{doc_id}/chunks/{first['chunk_id']}"
+    )
+    assert client.get(chunk_url).status_code == 200
+    assert _client(OTHER).get(chunk_url).status_code == 404
+    assert (
+        _client(OTHER)
+        .post(f"{chunk_url}/clean-preview", json={"options": []})
+        .status_code
+        == 404
+    )
+    assert (
+        _client(OTHER)
+        .post(
+            f"{chunk_url}/apply-cleaning",
+            json={"cleaned_content": "x", "confirm": True},
+        )
+        .status_code
+        == 404
+    )
+
+    overview = client.get("/api/studio/inspector/kb").json()
+    pdf = next(
+        (
+            item
+            for item in overview["shared_corpus"]["documents"]
+            if item.get("source_type") == "pdf"
+        ),
+        None,
+    )
+    assert pdf is not None
+    shared_chunks = _chunks(client, pdf["document_id"])
+    mapped = next(
+        (item for item in shared_chunks["chunks"] if item.get("page")), None
+    )
+    assert mapped is not None
+    detail = _detail(client, pdf["document_id"], mapped["chunk_id"])
+    assert detail["pdf"]["page_mapping_available"] is True
+    assert detail["pdf"]["page"] == mapped["page"]
+    assert detail["pdf"]["highlighting_available"] is False
+    assert detail["pdf"]["file_path"].endswith("/file")
+    assert detail["pdf"]["reason"]

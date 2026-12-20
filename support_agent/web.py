@@ -90,6 +90,7 @@ from .public_payloads import (
 from .rag.access import (
     AccessContextError,
     RetrievalAccess,
+    RetrievalError,
     ensure_retrieval_access,
     with_access,
 )
@@ -110,6 +111,75 @@ DEFAULT_EXAMPLES = [
     "Is my VPN account active?",
     "I was told my VPN account does not exist. Can you help?",
 ]
+
+INTERNAL_ERROR_MESSAGE = (
+    "I could not complete this request because the agent hit an internal "
+    "error. Please try again."
+)
+
+
+def _classify_turn_error(exc: BaseException) -> tuple[str, str, str]:
+    """Return ``(category, user_message, issue)`` for a failed chat turn.
+
+    The category is stable and safe to log; the user-facing message never
+    contains the provider response, credentials, or the raw exception text.
+    """
+
+    if isinstance(exc, ProviderConfigurationError):
+        return (
+            "provider_configuration",
+            "The AI provider is not configured correctly for this request. "
+            "An administrator needs to check the provider settings.",
+            "The AI provider is not configured correctly.",
+        )
+    if isinstance(exc, ProviderBudgetExceeded):
+        return (
+            "provider_budget",
+            "The AI provider usage budget for this deployment is exhausted. "
+            "An administrator needs to raise the limit before retrying.",
+            "The AI provider budget is exhausted.",
+        )
+    if isinstance(exc, ProviderUnavailable):
+        return (
+            "provider_unavailable",
+            "The AI provider is temporarily unavailable. Please try again "
+            "in a moment.",
+            "The AI provider is temporarily unavailable.",
+        )
+    if isinstance(exc, ProviderError):
+        return (
+            "provider_error",
+            "The AI provider could not complete this request. Please try "
+            "again in a moment.",
+            "The AI provider failed to process the request.",
+        )
+    if isinstance(exc, AccessContextError):
+        return (
+            "access_context",
+            "Your session could not be authorized for this request. Please "
+            "sign in again and retry.",
+            "The retrieval access context is missing or invalid.",
+        )
+    if isinstance(exc, RetrievalError):
+        return (
+            "retrieval_error",
+            "The knowledge base could not be searched for this request. "
+            "Please try again.",
+            "The knowledge-base retrieval failed.",
+        )
+    module = type(exc).__module__ or ""
+    if module.startswith(("psycopg", "sqlite3", "asyncpg")):
+        return (
+            "storage_error",
+            "The agent's saved conversation state could not be read. Please "
+            "start a new chat.",
+            "The durable execution storage failed.",
+        )
+    return (
+        "internal_error",
+        INTERNAL_ERROR_MESSAGE,
+        "The agent encountered an internal error.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1284,24 +1354,30 @@ def _stream_turn(
             },
         )
 
-    except Exception as exc:  # pragma: no cover - integration failure path
-        LOGGER.warning(
-            "Chat turn failed for session %s: %s",
+    except Exception as exc:  # integration failure path
+        category, user_message, issue = _classify_turn_error(exc)
+        trace_id = str(getattr(trace, "trace_id", "") or "")
+        # Detailed stack traces stay in the secure backend log. The client
+        # receives only the category-specific, secret-free message below.
+        LOGGER.exception(
+            "Chat turn failed: session=%s request_id=%s turn_id=%s trace_id=%s "
+            "category=%s error=%s",
             session.id,
+            request_id,
+            turn_id,
+            trace_id or "-",
+            category,
             type(exc).__name__,
         )
         assistant = recorder.assistant
         assistant.update(
             {
-                "content": (
-                    "I could not complete this request because the agent hit "
-                    "an internal error. Please try again."
-                ),
+                "content": user_message,
                 "pending": False,
                 "verification": "failed",
                 "verification_label": "Failed",
                 "execution_status": "error",
-                "issues": ["The agent encountered an internal error."],
+                "issues": [issue],
                 "feedback": "",
                 "completed_at": _now_iso(),
             }
@@ -1323,10 +1399,27 @@ def _stream_turn(
             model=runtime.model_name,
             tool_calls=len(turn_records),
             tokens=usage_totals(usage.usage_metadata),
-            error=f"{type(exc).__name__}: {exc}",
+            error=f"{category}: {type(exc).__name__}",
         )
         public_assistant = project_assistant(
             recorder.assistant, recorder.public_context
+        )
+        # Keep the failed turn inspectable in Agent Inspector: the trace is
+        # finished with an explicit error status and a category-tagged stage.
+        stage_call(
+            "record_stage",
+            "error",
+            status="failed",
+            label="Agent execution error",
+            output_summary=f"{category}: {type(exc).__name__}",
+            errors=[f"{category}: {type(exc).__name__}"],
+            metadata={
+                "trace_id": trace_id,
+                "request_id": request_id,
+                "turn_id": turn_id,
+                "error_category": category,
+                "exception_type": type(exc).__name__,
+            },
         )
         stage_call(
             "end_stage",
@@ -1334,18 +1427,20 @@ def _stream_turn(
             status="failed",
             output_summary=(
                 f"Graph stopped after {graph_update_count} node update(s) "
-                f"with {type(exc).__name__}."
+                f"with {type(exc).__name__} ({category})."
             ),
-            errors=[type(exc).__name__],
-            metadata={"node_updates": graph_update_count},
+            errors=[f"{category}: {type(exc).__name__}"],
+            metadata={"node_updates": graph_update_count, "error_category": category},
         )
         stage_call(
             "record_stage",
             "response_delivery",
             status="failed",
-            output_summary="Delivered sanitized error response to the client.",
-            errors=[type(exc).__name__],
-            metadata={"trace_id": str(getattr(trace, "trace_id", "") or "")},
+            output_summary=(
+                "Delivered a category-specific error response to the client."
+            ),
+            errors=[category],
+            metadata={"trace_id": trace_id},
         )
         finish_trace(
             "error",
@@ -1360,7 +1455,7 @@ def _stream_turn(
                 "assistant": public_assistant,
                 "request_id": request_id,
                 "turn_id": turn_id,
-                "trace_id": str(getattr(trace, "trace_id", "") or ""),
+                "trace_id": trace_id,
                 "timeline": public_assistant["timeline"],
                 "activity": activity_from_timeline(
                     public_assistant["timeline"],

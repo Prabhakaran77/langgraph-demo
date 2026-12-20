@@ -171,6 +171,25 @@ class VectorExperimentUpdateRequest(BaseModel):
     content: Optional[str] = Field(default=None, max_length=8000)
 
 
+class InspectorRuntimeSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    k: int = Field(default=4, ge=1, le=20)
+
+
+class ChunkCleanPreviewRequest(BaseModel):
+    options: Optional[List[str]] = Field(default=None, max_length=20)
+
+
+class ChunkCleanApplyRequest(BaseModel):
+    cleaned_content: str = Field(min_length=1, max_length=2_000_000)
+    options: Optional[List[str]] = Field(default=None, max_length=20)
+    confirm: bool = False
+    note: str = Field(default="", max_length=400)
+    provider: Optional[str] = Field(default=None, max_length=80)
+    model: Optional[str] = Field(default=None, max_length=160)
+    dimensions: Optional[int] = Field(default=None, ge=1, le=8192)
+
+
 class SecurityInspectRequest(BaseModel):
     text: str = Field(max_length=8000)
 
@@ -843,6 +862,20 @@ def register_studio_routes(
         access = context(http_request)
         return inspector_kb.embeddings_overview(service.rag, access)
 
+    @app.get("/api/studio/inspector/kb/runtime-vectors")
+    def studio_inspector_runtime_vectors(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.runtime_vectors(service.rag, access)
+
+    @app.post("/api/studio/inspector/kb/runtime-search")
+    def studio_inspector_runtime_search(
+        payload: InspectorRuntimeSearchRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.runtime_search(
+            service.rag, access, query=payload.query, k=payload.k
+        )
+
     @app.get("/api/studio/inspector/kb/documents/{document_id}/history")
     def studio_inspector_kb_history(
         document_id: str, http_request: Request
@@ -994,6 +1027,50 @@ def register_studio_routes(
         access = context(http_request)
         return inspector_kb.chunk_detail(
             service.rag, access, document_id=document_id, chunk_id=chunk_id
+        )
+
+    @app.post(
+        "/api/studio/inspector/kb/documents/{document_id}/chunks/{chunk_id}"
+        "/clean-preview"
+    )
+    def studio_inspector_kb_chunk_clean_preview(
+        document_id: str,
+        chunk_id: str,
+        payload: ChunkCleanPreviewRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.clean_chunk_preview(
+            service.rag,
+            access,
+            document_id=document_id,
+            chunk_id=chunk_id,
+            options=payload.options,
+        )
+
+    @app.post(
+        "/api/studio/inspector/kb/documents/{document_id}/chunks/{chunk_id}"
+        "/apply-cleaning"
+    )
+    def studio_inspector_kb_chunk_apply_cleaning(
+        document_id: str,
+        chunk_id: str,
+        payload: ChunkCleanApplyRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return inspector_kb.apply_chunk_cleaning(
+            service.rag,
+            access,
+            document_id=document_id,
+            chunk_id=chunk_id,
+            cleaned_content=payload.cleaned_content,
+            options=payload.options,
+            confirm=payload.confirm,
+            note=payload.note,
+            provider=payload.provider,
+            model=payload.model,
+            dimensions=payload.dimensions,
         )
 
     @app.get("/api/studio/inspector/kb/documents/{document_id}/embeddings")

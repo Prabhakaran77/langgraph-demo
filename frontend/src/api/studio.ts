@@ -2902,6 +2902,7 @@ export interface StudioInspectorChunk {
   page: number | null
   section: string
   content: string
+  content_preview?: string
   content_truncated: boolean
   char_count: number
   token_estimate: number
@@ -2913,6 +2914,125 @@ export interface StudioInspectorChunk {
   prev_chunk_id: string | null
   next_chunk_id: string | null
   source_collection: string
+  quality?: StudioChunkQualityWarning[]
+  quality_count?: number
+}
+
+export interface StudioChunkQualityWarning {
+  code: string
+  severity: 'warning' | 'info' | string
+  message: string
+  evidence?: string
+}
+
+export interface StudioChunkDerivedView {
+  available: boolean
+  text: string
+  inferred: string[]
+  source_structure?: Record<string, number>
+  note: string
+}
+
+export interface StudioChunkViews {
+  raw: string
+  formatted: StudioChunkDerivedView
+  markdown: StudioChunkDerivedView
+  json: Record<string, unknown>
+  note: string
+}
+
+export interface StudioChunkPdfSource {
+  available: boolean
+  page_mapping_available: boolean
+  page: number | null
+  highlighting_available: boolean
+  coordinate_fields: string[]
+  file_path: string
+  reason: string
+}
+
+export interface StudioCleaningOption {
+  id: string
+  label: string
+  description: string
+  default: boolean
+  risk: 'safe' | 'review' | string
+}
+
+export interface StudioCleaningChange {
+  code: string
+  label: string
+  risk: string
+  count: number
+  detail: string
+}
+
+export interface StudioCleaningPreview {
+  available: boolean
+  original: string
+  proposed: string
+  options: string[]
+  option_catalog: StudioCleaningOption[]
+  changes: StudioCleaningChange[]
+  stats: {
+    chars_before: number
+    chars_after: number
+    lines_before: number
+    lines_after: number
+    removed_chars: number
+    changed: boolean
+  }
+  note: string
+  chunk_id?: string
+  document_id?: string
+  source_collection?: string
+}
+
+export interface StudioChunkDetailResponse {
+  available: boolean
+  document: StudioInspectorDocument
+  chunk: StudioInspectorChunk
+  source_collection: string
+  chunk_config: Record<string, unknown>
+  views: StudioChunkViews
+  quality: {
+    warnings: StudioChunkQualityWarning[]
+    count: number
+    note: string
+  }
+  pdf: StudioChunkPdfSource
+  cleaning_options: StudioCleaningOption[]
+}
+
+export interface StudioChunkCleaningApplyResponse {
+  available: boolean
+  status: string
+  before_version_id: string
+  after_version_id: string | null
+  active_version_id: string
+  counts?: Record<string, number>
+  pipeline?: {
+    operation: string
+    status: string
+    steps: Array<Record<string, unknown>>
+  }
+  error?: string | null
+  applied?: {
+    chunk_id: string
+    document_id: string
+    options: string[]
+    changes: StudioCleaningChange[]
+    chars_before: number
+    chars_after: number
+    source_version_id: string
+    after_version_id: string
+    rechunked: boolean
+    embeddings_regenerated: boolean
+    vectors_reindexed: boolean
+    original_preserved: boolean
+  }
+  original_content?: string
+  cleaned_content?: string
 }
 
 export interface StudioInspectorChunksResponse {
@@ -2992,6 +3112,55 @@ export interface StudioInspectorEmbeddingsOverview {
   vector_count: number
   shared_corpus: { available: boolean; reason: string }
   process_local: boolean
+  storage?: {
+    backend: string
+    persistent: boolean
+    reason?: string
+  }
+}
+
+export interface StudioInspectorRuntimeRecord {
+  chunk_id: string
+  document_id: string
+  title: string
+  page: number | null
+  section: string
+  content: string
+  content_preview: string
+  content_truncated: boolean
+  dimensions: number
+  vector_preview: number[]
+  vector_values: number[]
+  vector_norm: number
+  provider: string
+  model: string
+  model_id: string
+  storage_backend: string
+  persistent: boolean
+  status: string
+}
+
+export interface StudioInspectorRuntimeVectors {
+  available: boolean
+  backend: string
+  persistent: boolean
+  process_local: boolean
+  scope: string
+  documents: Array<Record<string, unknown>>
+  records: StudioInspectorRuntimeRecord[]
+  document_count: number
+  vector_count: number
+  index: {
+    backend: string
+    available: boolean
+    reason: string
+    total_vectors?: number | null
+    dimension?: number | null
+    model?: string | null
+    embedding_available?: boolean
+  }
+  pgvector: Record<string, unknown>
+  note: string
 }
 
 export interface StudioInspectorHistoryResponse {
@@ -3100,6 +3269,25 @@ export async function getInspectorKb(search = ''): Promise<StudioInspectorKbResp
 export async function getInspectorEmbeddings(): Promise<StudioInspectorEmbeddingsOverview> {
   return readJson<StudioInspectorEmbeddingsOverview>(
     await fetch('/api/studio/inspector/kb/embeddings'),
+  )
+}
+
+export async function getInspectorRuntimeVectors(): Promise<StudioInspectorRuntimeVectors> {
+  return readJson<StudioInspectorRuntimeVectors>(
+    await fetch('/api/studio/inspector/kb/runtime-vectors'),
+  )
+}
+
+export async function searchInspectorRuntime(payload: {
+  query: string
+  k?: number
+}): Promise<StudioRetrievalResponse> {
+  return readJson<StudioRetrievalResponse>(
+    await fetch('/api/studio/inspector/kb/runtime-search', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(payload),
+    }),
   )
 }
 
@@ -3238,15 +3426,52 @@ export async function getInspectorChunks(
 export async function getInspectorChunkDetail(
   documentId: string,
   chunkId: string,
-): Promise<{
-  available: boolean
-  document: StudioInspectorDocument
-  chunk: StudioInspectorChunk
-  source_collection: string
-}> {
-  return readJson(
+): Promise<StudioChunkDetailResponse> {
+  return readJson<StudioChunkDetailResponse>(
     await fetch(
       `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}`,
+    ),
+  )
+}
+
+export async function previewInspectorChunkCleaning(
+  documentId: string,
+  chunkId: string,
+  options?: string[],
+): Promise<StudioCleaningPreview> {
+  return readJson<StudioCleaningPreview>(
+    await fetch(
+      `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}/clean-preview`,
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(options ? { options } : {}),
+      },
+    ),
+  )
+}
+
+export async function applyInspectorChunkCleaning(
+  documentId: string,
+  chunkId: string,
+  payload: {
+    cleaned_content: string
+    options: string[]
+    confirm: boolean
+    note?: string
+    provider?: string
+    model?: string
+    dimensions?: number
+  },
+): Promise<StudioChunkCleaningApplyResponse> {
+  return readJson<StudioChunkCleaningApplyResponse>(
+    await fetch(
+      `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}/apply-cleaning`,
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(payload),
+      },
     ),
   )
 }

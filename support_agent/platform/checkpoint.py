@@ -574,7 +574,9 @@ class PostgresCheckpointSaver(SQLiteCheckpointSaver):
             character for character in str(schema) if character.isalnum() or character == "_"
         ) or "public"
         self.schema = safe_schema
-        # Do not call SQLiteCheckpointSaver.__init__ (it expects a path).
+        # Do not call SQLiteCheckpointSaver.__init__ (it expects a path), but
+        # the shared query logic still requires the re-entrant lock it creates.
+        self._lock = threading.RLock()
         BaseCheckpointSaver.__init__(self)
         with self._connect() as conn:
             conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')

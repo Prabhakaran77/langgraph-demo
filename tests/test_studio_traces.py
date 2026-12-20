@@ -487,6 +487,18 @@ def test_failed_turn_records_an_error_trace(temp_db) -> None:
     assert traces[0]["error_type"] == "RuntimeError"
     assert "simulated graph failure" not in json.dumps(traces)
 
+    # A failed execution stays inspectable: the trace records an explicit
+    # error stage tagged with the category and the message trace ID.
+    detail = client.get(f"/api/studio/traces/{traces[0]['trace_id']}").json()
+    stages = detail["trace"]["stages"]
+    error_stages = [stage for stage in stages if stage["stage"] == "error"]
+    assert error_stages
+    assert error_stages[0]["status"] == "failed"
+    assert error_stages[0]["errors"] == ["internal_error: RuntimeError"]
+    assert error_stages[0]["metadata"]["error_category"] == "internal_error"
+    assert error_stages[0]["metadata"]["trace_id"] == traces[0]["trace_id"]
+    assert "simulated graph failure" not in json.dumps(detail)
+
 
 def test_busy_session_records_a_busy_trace(temp_db) -> None:
     client = _client(_Graph())

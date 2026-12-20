@@ -16,6 +16,7 @@ import json
 import math
 import time
 import uuid
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -27,6 +28,13 @@ from ..rag.loaders import LoaderError, load_document, normalize_text
 from ..rag.manifest import sha256_bytes
 from ..rag.models import Chunk, DocumentSpec, LoadedDocument, TextBlock
 from ..rag.settings import SUPPORTED_STRATEGIES
+from .chunk_content import (
+    CLEANING_OPTIONS,
+    clean_chunk_content,
+    compact_warnings,
+    content_views,
+    diagnose_chunk,
+)
 from .errors import StudioBackendError, StudioNotFoundError, StudioRequestError
 from .rag_lab import (
     _PARAGRAPH_SPLIT,
@@ -35,8 +43,8 @@ from .rag_lab import (
     StudioRagLab,
     UploadedDocument,
     UploadStageError,
-    _Lifecycle,
     _embed_query_for_stored_model,
+    _Lifecycle,
     _now_iso,
     _safe_filename,
 )
@@ -1879,6 +1887,63 @@ def _document_summary(
     return payload
 
 
+def runtime_vectors(
+    lab: StudioRagLab, access: RetrievalAccess
+) -> Dict[str, Any]:
+    """Agent runtime vector index only; RAG Studio data is excluded."""
+
+    access = ensure_retrieval_access(access)
+    payload, documents, records = _runtime_vector_records(lab, access)
+    faiss = payload.get("faiss") or {}
+    index = faiss.get("index") or {}
+    embedding = faiss.get("embedding") or {}
+    return {
+        "available": True,
+        "backend": "faiss",
+        "persistent": True,
+        "process_local": False,
+        "scope": "agent_runtime",
+        "documents": documents,
+        "records": records,
+        "document_count": len(documents),
+        "vector_count": len(records),
+        "index": {
+            "backend": "faiss",
+            "available": bool(faiss.get("available")),
+            "reason": str(faiss.get("reason") or ""),
+            "total_vectors": index.get("total_vectors"),
+            "dimension": index.get("dimension"),
+            "model": embedding.get("model"),
+            "embedding_available": embedding.get("available"),
+        },
+        "pgvector": payload.get("pgvector"),
+        "note": (
+            "Agent runtime knowledge-base index only. RAG Studio experimental "
+            "uploads, session vectors, and experiments are excluded."
+        ),
+    }
+
+
+def runtime_search(
+    lab: StudioRagLab,
+    access: RetrievalAccess,
+    *,
+    query: str,
+    k: int = 4,
+) -> Dict[str, Any]:
+    access = ensure_retrieval_access(access)
+    cleaned = str(query or "").strip()
+    if not cleaned:
+        raise StudioRequestError("query is required.")
+    return lab.retrieval_query(
+        access,
+        query=cleaned,
+        k=max(1, min(20, int(k or 4))),
+        source="configured",
+        technique="basic",
+    )
+
+
 def kb_overview(
     lab: StudioRagLab, access: RetrievalAccess, *, search: str = ""
 ) -> Dict[str, Any]:
@@ -1925,14 +1990,6 @@ def kb_overview(
             continue
         shared.append(item)
     uploads: List[Dict[str, Any]] = []
-    for upload in lab.uploads.list_for_access(access.fingerprint()):
-        item = _document_summary(lab, access, upload)
-        if needle and not any(
-            needle in str(item.get(key) or "").lower()
-            for key in ("document_id", "title", "filename", "source_type")
-        ) and not any(needle in str(tag).lower() for tag in item.get("tags") or []):
-            continue
-        uploads.append(item)
     return {
         "available": True,
         "shared_corpus": {
@@ -1945,11 +2002,16 @@ def kb_overview(
             "note": "Shared/sample corpus documents are authorized by tenant/ACL and read-only.",
         },
         "uploads": {
-            "available": True,
-            "documents": uploads,
-            "count": len(uploads),
-            "process_local": True,
-            "note": "Uploads are caller-scoped process-local documents with version history.",
+            "available": False,
+            "documents": [],
+            "count": 0,
+            "process_local": False,
+            "persistent": False,
+            "excluded": True,
+            "note": (
+                "RAG Studio experimental uploads are excluded from the Agent "
+                "Inspector. Use the Agent runtime knowledge base above."
+            ),
         },
         "totals": {
             "shared_corpus": len(shared),
@@ -1959,7 +2021,7 @@ def kb_overview(
         "supported_file_types": sorted(ALLOWED_UPLOAD_EXTENSIONS.keys()),
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         "search": str(search or ""),
-        "process_local": True,
+        "process_local": False,
     }
 
 
@@ -2074,12 +2136,13 @@ def _chunks_payload(
     strategy: str,
     chunk_config: Mapping[str, Any],
     source_collection: str,
+    truncate: bool = True,
 ) -> List[Dict[str, Any]]:
     entries: List[Dict[str, Any]] = []
     for index, chunk in enumerate(chunks):
         meta = dict(getattr(chunk, "metadata", None) or {})
         content = chunk.content or ""
-        truncated = len(content) > MAX_CHUNK_CONTENT_CHARS
+        truncated = truncate and len(content) > MAX_CHUNK_CONTENT_CHARS
         entries.append(
             {
                 "chunk_id": chunk.chunk_id,
@@ -2089,7 +2152,10 @@ def _chunks_payload(
                 "ordinal": chunk.ordinal,
                 "page": chunk.page,
                 "section": chunk.section,
-                "content": content[:MAX_CHUNK_CONTENT_CHARS],
+                "content": (
+                    content[:MAX_CHUNK_CONTENT_CHARS] if truncated else content
+                ),
+                "content_preview": content[:280],
                 "content_truncated": truncated,
                 "char_count": len(content),
                 "token_estimate": chunk.token_estimate,
@@ -2118,6 +2184,11 @@ def _chunks_payload(
                 "source_collection": source_collection,
             }
         )
+        # Diagnostics always run over the complete chunk text, never the
+        # truncated list payload.
+        warnings = diagnose_chunk({**entries[-1], "content": content})
+        entries[-1]["quality"] = compact_warnings(warnings)
+        entries[-1]["quality_count"] = len(warnings)
     return entries
 
 
@@ -2270,6 +2341,57 @@ def list_chunks(
     }
 
 
+def _pdf_source_info(
+    document: Mapping[str, Any], chunk: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Describe honest PDF comparison support for one chunk."""
+
+    page = chunk.get("page")
+    metadata = dict(chunk.get("metadata") or {})
+    coordinate_fields = sorted(
+        key
+        for key in (
+            "bbox",
+            "bounding_box",
+            "coordinates",
+            "coords",
+            "rect",
+            "polygon",
+            "spans",
+            "text_positions",
+        )
+        if metadata.get(key)
+    )
+    pdf_available = str(document.get("source_type") or "") == "pdf"
+    page_mapped = bool(pdf_available and isinstance(page, int) and page > 0)
+    if not pdf_available:
+        reason = "The source document is not a PDF."
+    elif not page_mapped:
+        reason = "The parser did not map this chunk to a PDF page."
+    elif coordinate_fields:
+        reason = (
+            "Page mapping is available. Coordinate metadata exists but the "
+            "browser PDF viewer cannot render reliable highlights, so none are "
+            "claimed."
+        )
+    else:
+        reason = (
+            "Page mapping is available. The parser exposes no text coordinates "
+            "for this chunk, so the original page is opened without highlighting."
+        )
+    return {
+        "available": pdf_available,
+        "page_mapping_available": page_mapped,
+        "page": page if page_mapped else None,
+        "highlighting_available": False,
+        "coordinate_fields": coordinate_fields,
+        "file_path": (
+            f"/api/studio/inspector/kb/documents/{chunk.get('document_id')}/file"
+        ),
+        "reason": reason,
+    }
+
+
 def chunk_detail(
     lab: StudioRagLab,
     access: RetrievalAccess,
@@ -2287,17 +2409,221 @@ def chunk_detail(
         strategy=active_strategy,
         chunk_config=config,
         source_collection=collection,
+        truncate=False,
     )
     target = next((item for item in entries if item["chunk_id"] == chunk_id), None)
     if target is None:
         raise StudioNotFoundError("Chunk not found.")
+    warnings = diagnose_chunk(target)
     return {
         "available": True,
         "document": document,
         "chunk": target,
         "source_collection": collection,
         "chunk_config": config,
+        "views": content_views(str(target.get("content") or ""), chunk=target),
+        "quality": {
+            "warnings": warnings,
+            "count": len(warnings),
+            "note": "Warnings are deterministic evidence checks, not a quality score.",
+        },
+        "pdf": _pdf_source_info(document, target),
+        "cleaning_options": [dict(option) for option in CLEANING_OPTIONS],
     }
+
+
+def clean_chunk_preview(
+    lab: StudioRagLab,
+    access: RetrievalAccess,
+    *,
+    document_id: str,
+    chunk_id: str,
+    options: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Preview a cleaning proposal without touching stored chunks."""
+
+    access = ensure_retrieval_access(access)
+    _document, chunks, _strategy, _config, collection = _chunk_source(
+        lab, access, document_id
+    )
+    target = next((item for item in chunks if item.chunk_id == chunk_id), None)
+    if target is None:
+        raise StudioNotFoundError("Chunk not found.")
+    try:
+        preview = clean_chunk_content(target.content, options)
+    except ValueError as exc:
+        raise StudioRequestError(str(exc)) from exc
+    preview.update(
+        {
+            "chunk_id": target.chunk_id,
+            "document_id": target.document_id,
+            "source_collection": collection,
+            "option_catalog": [dict(option) for option in CLEANING_OPTIONS],
+        }
+    )
+    return preview
+
+
+def _loaded_text(loaded: LoadedDocument) -> str:
+    return "\n\n".join(block.text for block in loaded.blocks)
+
+
+def _loaded_with_replacement(
+    loaded: LoadedDocument, old_text: str, new_text: str
+) -> LoadedDocument:
+    """Return a LoadedDocument whose extracted text has one exact edit.
+
+    The edit is mapped back onto the real block structure so page and section
+    metadata survive. Ambiguous matches are refused rather than guessed.
+    """
+
+    blocks = list(loaded.blocks)
+    full_text = _loaded_text(loaded)
+    occurrences = full_text.count(old_text)
+    if occurrences == 0:
+        raise StudioRequestError(
+            "The chunk text no longer matches the document source; "
+            "re-chunk the document before editing it."
+        )
+    if occurrences > 1:
+        raise StudioRequestError(
+            "The chunk text occurs multiple times in the document source; "
+            "an exact edit cannot be mapped safely. Re-chunk with a "
+            "page-aware policy or replace the full document instead."
+        )
+    position = full_text.find(old_text)
+    old_end = position + len(old_text)
+    spans: List[Tuple[TextBlock, int, int]] = []
+    offset = 0
+    for block in blocks:
+        start = offset
+        end = start + len(block.text)
+        spans.append((block, start, end))
+        offset = end + 2  # chunker joins blocks with "\n\n"
+
+    new_blocks: List[TextBlock] = []
+    placed = False
+    for block, start, end in spans:
+        if end <= position or start >= old_end:
+            new_blocks.append(block)
+            continue
+        prefix = block.text[: max(0, position - start)] if start < position else ""
+        suffix = block.text[min(len(block.text), old_end - start) :] if end > old_end else ""
+        middle = "" if placed else new_text
+        placed = True
+        text = prefix + middle + suffix
+        if text.strip():
+            new_blocks.append(
+                TextBlock(text=text, page=block.page, section=block.section)
+            )
+    if not placed or not new_blocks:
+        raise StudioRequestError("The cleaned content could not be mapped to the source.")
+    new_full_text = "\n\n".join(block.text for block in new_blocks)
+    checksum = sha256_bytes(new_full_text.encode("utf-8"))
+    spec = dataclass_replace(loaded.spec, checksum=checksum)
+    return LoadedDocument(spec=spec, blocks=tuple(new_blocks), checksum=checksum)
+
+
+def apply_chunk_cleaning(
+    lab: StudioRagLab,
+    access: RetrievalAccess,
+    *,
+    document_id: str,
+    chunk_id: str,
+    cleaned_content: str,
+    options: Optional[Sequence[str]] = None,
+    confirm: bool = False,
+    note: str = "",
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    dimensions: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Persist an accepted cleaning as a new version with fresh vectors.
+
+    The original source and every previous version stay intact. Re-chunking,
+    re-embedding, and re-indexing run through the existing staged pipeline and
+    only become active together when every stage succeeds.
+    """
+
+    access = ensure_retrieval_access(access)
+    if not confirm:
+        raise StudioRequestError(
+            "Explicit confirmation is required before saving cleaned content."
+        )
+    upload = _require_upload(lab, access, document_id)
+    _ensure_versions(upload)
+    chunk = next(
+        (item for item in upload.chunks if item.chunk_id == chunk_id), None
+    )
+    if chunk is None:
+        raise StudioNotFoundError("Chunk not found.")
+    proposed = str(cleaned_content or "")
+    if not proposed.strip():
+        raise StudioRequestError("Cleaned content is empty; nothing was saved.")
+    try:
+        preview = clean_chunk_content(chunk.content, options)
+    except ValueError as exc:
+        raise StudioRequestError(str(exc)) from exc
+    if proposed != preview["proposed"]:
+        raise StudioRequestError(
+            "The accepted content does not match the current cleaning preview; "
+            "regenerate the preview and accept it again."
+        )
+    if proposed == chunk.content:
+        raise StudioRequestError(
+            "The proposed content is identical to the stored chunk; nothing to apply."
+        )
+
+    new_loaded = _loaded_with_replacement(upload.loaded, chunk.content, proposed)
+    previous_loaded = upload.loaded
+    previous_sample = upload.raw_text_sample
+    upload.loaded = new_loaded
+    upload.raw_text_sample = _loaded_text(new_loaded)[:2000]
+    config = dict(upload.chunk_config or {})
+    result: Optional[Dict[str, Any]] = None
+    try:
+        result = reprocess_document(
+            lab,
+            access,
+            document_id=document_id,
+            operation="rechunk_reembed",
+            strategy=str(config.get("active_strategy") or chunk.strategy or ""),
+            chunk_size=config.get("chunk_size"),
+            chunk_overlap=config.get("chunk_overlap"),
+            boundary_policy=config.get("boundary_policy"),
+            provider=provider,
+            model=model,
+            dimensions=dimensions,
+            note=(
+                f"Chunk cleaning applied to {chunk_id}: {str(note or '').strip()}"
+            )[:400],
+        )
+    finally:
+        if result is None or result.get("status") != "success":
+            upload.loaded = previous_loaded
+            upload.raw_text_sample = previous_sample
+
+    if result.get("status") == "success":
+        version = result.get("version")
+        if isinstance(version, dict):
+            version["operation"] = "chunk_cleaning"
+        result["applied"] = {
+            "chunk_id": chunk_id,
+            "document_id": document_id,
+            "options": preview["options"],
+            "changes": preview["changes"],
+            "chars_before": len(chunk.content),
+            "chars_after": len(proposed),
+            "source_version_id": result.get("before_version_id"),
+            "after_version_id": result.get("after_version_id"),
+            "rechunked": True,
+            "embeddings_regenerated": True,
+            "vectors_reindexed": True,
+            "original_preserved": True,
+        }
+        result["original_content"] = chunk.content
+        result["cleaned_content"] = proposed
+    return result
 
 
 def document_file(
@@ -2349,6 +2675,61 @@ def document_file(
     }
 
 
+def _runtime_vector_records(
+    lab: StudioRagLab, access: RetrievalAccess
+) -> tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Read the agent runtime index only; RAG Studio uploads are excluded."""
+
+    payload = lab.runtime_vector_store(access)
+    faiss = payload.get("faiss") or {}
+    embedding = dict(faiss.get("embedding") or {})
+    records: List[Dict[str, Any]] = []
+    for index, chunk in enumerate(faiss.get("chunks") or []):
+        if not isinstance(chunk, Mapping):
+            continue
+        preview = [float(value) for value in (chunk.get("vector_preview") or [])]
+        full = [float(value) for value in (chunk.get("vector_values") or [])]
+        shown = full or preview
+        records.append(
+            {
+                "chunk_id": str(chunk.get("chunk_id") or f"runtime-{index}"),
+                "document_id": str(chunk.get("document_id") or ""),
+                "title": str(chunk.get("title") or ""),
+                "page": chunk.get("page"),
+                "section": str(chunk.get("section") or ""),
+                "content": str(
+                    chunk.get("content")
+                    or chunk.get("content_preview")
+                    or ""
+                ),
+                "content_preview": str(chunk.get("content_preview") or ""),
+                "content_truncated": bool(chunk.get("content_full_truncated")),
+                "dimensions": int(
+                    chunk.get("vector_dimension")
+                    or embedding.get("dimension")
+                    or len(shown)
+                ),
+                "vector_preview": preview or shown[:12],
+                "vector_values": full,
+                "vector_norm": round(
+                    sum(value * value for value in shown) ** 0.5, 6
+                ),
+                "provider": "",
+                "model": str(embedding.get("model") or ""),
+                "model_id": str(embedding.get("model") or ""),
+                "storage_backend": "faiss",
+                "persistent": True,
+                "status": "indexed",
+            }
+        )
+    documents = [
+        dict(item)
+        for item in (faiss.get("documents") or [])
+        if isinstance(item, Mapping)
+    ]
+    return payload, documents, records
+
+
 def document_embeddings(
     lab: StudioRagLab,
     access: RetrievalAccess,
@@ -2357,74 +2738,81 @@ def document_embeddings(
     include_values: bool = True,
 ) -> Dict[str, Any]:
     access = ensure_retrieval_access(access)
-    upload = lab.uploads.get_for_access(access.fingerprint(), document_id)
-    if upload is None:
-        shared = next(
-            (spec for spec in lab.corpus_documents(access) if spec.id == document_id),
-            None,
-        )
-        if shared is None:
-            raise StudioNotFoundError("Document not found.")
+    runtime, documents, records = _runtime_vector_records(lab, access)
+    faiss = runtime.get("faiss") or {}
+    embedding = dict(faiss.get("embedding") or {})
+    summary = next(
+        (item for item in documents if item.get("document_id") == document_id),
+        None,
+    )
+    document_records = [
+        item for item in records if item.get("document_id") == document_id
+    ]
+    if summary is not None or document_records:
+        output: List[Dict[str, Any]] = []
+        for record in document_records[:500]:
+            item = copy.deepcopy(record)
+            if not include_values:
+                item.pop("vector_values", None)
+            output.append(item)
         return {
-            "available": False,
+            "available": bool(output),
             "reason": (
-                "Shared corpus vectors are stored in the configured shared "
-                "vector index, not in the upload embedding store. Use the "
-                "Vector DB Explorer to inspect shared corpus records."
+                ""
+                if output
+                else "No vector values were reconstructed for this runtime document."
             ),
+            "last_error": None,
             "document": {
-                "document_id": shared.id,
-                "title": shared.title,
-                "source_collection": "shared_corpus",
+                "id": document_id,
+                "document_id": document_id,
+                "filename": str((summary or {}).get("title") or document_id),
+                "title": str((summary or {}).get("title") or document_id),
+                "source_type": "runtime_corpus",
+                "chunk_count": int((summary or {}).get("chunk_count") or 0),
+                "vector_count": len(document_records),
+                "source_collection": "agent_runtime",
+                "origin": "agent_runtime_index",
                 "read_only": True,
+                "manageable": False,
+                "status": "indexed",
             },
-            "records": [],
-            "vector_count": 0,
+            "embedding": embedding,
+            "workflow_index": {
+                "backend": "faiss",
+                "vector_store": "faiss",
+                "model": embedding.get("model"),
+                "dimensions": embedding.get("dimension"),
+            },
+            "records": output,
+            "vector_count": len(document_records),
+            "truncated": len(document_records) > 500,
+            "include_values": bool(include_values),
+            "note": (
+                "Read from the agent runtime FAISS index. RAG Studio "
+                "experimental uploads and session vectors are excluded."
+            ),
         }
-    _ensure_versions(upload)
-    records: List[Dict[str, Any]] = []
-    for record in upload.session_vectors:
-        item = copy.deepcopy(dict(record))
-        item["status"] = "stored"
-        item["model_version"] = str(
-            (item.get("provenance") or {}).get("model_id")
-            or item.get("model_id")
-            or "provider-model-id"
-        )
-        item["storage_backend"] = str(
-            (upload.indexing or {}).get("vector_store") or "session"
-        )
-        item["persistent"] = bool(
-            (upload.workflow_embedding or {}).get("persistent")
-        )
-        if not include_values:
-            item.pop("vector_values", None)
-        records.append(item)
-    last_error = _last_pipeline_error(upload)
+    shared = next(
+        (spec for spec in lab.corpus_documents(access) if spec.id == document_id),
+        None,
+    )
+    if shared is None:
+        raise StudioNotFoundError("Document not found.")
     return {
-        "available": bool(records),
+        "available": False,
         "reason": (
-            ""
-            if records
-            else (
-                last_error
-                or "No embeddings have been generated for this document version yet."
-            )
+            "This agent runtime document is listed, but its vector values were "
+            "not reconstructed by the configured index."
         ),
-        "last_error": last_error or None,
-        "document": _document_summary(lab, access, upload),
-        "embedding": dict(upload.embedding or {}),
-        "workflow_embedding": dict(upload.workflow_embedding or {}),
-        "indexing": dict(upload.indexing or {}),
-        "records": records[:500],
-        "vector_count": len(records),
-        "truncated": len(records) > 500,
-        "include_values": bool(include_values),
-        "note": (
-            "Every vector value was returned by the configured embedding "
-            "provider and stored with this version's chunk; no vectors are "
-            "fabricated or reconstructed."
-        ),
+        "document": {
+            "document_id": shared.id,
+            "title": shared.title,
+            "source_collection": "agent_runtime",
+            "read_only": True,
+        },
+        "records": [],
+        "vector_count": 0,
     }
 
 
@@ -2432,53 +2820,82 @@ def embeddings_overview(
     lab: StudioRagLab, access: RetrievalAccess
 ) -> Dict[str, Any]:
     access = ensure_retrieval_access(access)
-    documents: List[Dict[str, Any]] = []
-    total_vectors = 0
-    for upload in lab.uploads.list_for_access(access.fingerprint()):
-        _ensure_versions(upload)
-        embedding = dict(upload.embedding or {})
-        workflow = dict(upload.workflow_embedding or {})
-        count = len(upload.session_vectors)
-        total_vectors += count
-        last_error = _last_pipeline_error(upload)
-        documents.append(
+    runtime, documents, records = _runtime_vector_records(lab, access)
+    faiss = runtime.get("faiss") or {}
+    embedding = dict(faiss.get("embedding") or {})
+    by_document: Dict[str, List[Dict[str, Any]]] = {}
+    for record in records:
+        by_document.setdefault(record["document_id"], []).append(record)
+    rows: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in documents:
+        document_id = str(item.get("document_id") or "")
+        if not document_id:
+            continue
+        seen.add(document_id)
+        document_records = by_document.get(document_id, [])
+        rows.append(
             {
-                "document_id": upload.document_id,
-                "filename": upload.filename,
-                "title": upload.title,
-                "source_collection": "upload",
-                "active_version_id": upload.active_version_id,
-                "status": embedding.get("status") or "not_run",
-                "provider": embedding.get("provider") or workflow.get("provider"),
-                "model": embedding.get("model") or workflow.get("model"),
-                "model_id": embedding.get("model_id") or workflow.get("model_id"),
-                "dimensions": embedding.get("dimensions")
-                or workflow.get("dimensions"),
-                "created_at": embedding.get("created_at")
-                or workflow.get("created_at"),
-                "vector_count": count,
-                "chunk_count": len(upload.chunks),
-                "storage_backend": (upload.indexing or {}).get("vector_store")
-                or "none",
-                "persistent": bool(workflow.get("persistent")),
-                "reason": embedding.get("reason") or "",
-                "last_error": last_error or None,
+                "document_id": document_id,
+                "filename": str(item.get("title") or document_id),
+                "title": str(item.get("title") or document_id),
+                "source_collection": "agent_runtime",
+                "active_version_id": "",
+                "status": "indexed",
+                "provider": "",
+                "model": embedding.get("model"),
+                "model_id": embedding.get("model"),
+                "dimensions": embedding.get("dimension"),
+                "created_at": None,
+                "vector_count": len(document_records),
+                "chunk_count": int(item.get("chunk_count") or 0),
+                "storage_backend": "faiss",
+                "persistent": True,
+                "reason": "",
+                "last_error": None,
+            }
+        )
+    for document_id, document_records in by_document.items():
+        if document_id in seen:
+            continue
+        rows.append(
+            {
+                "document_id": document_id,
+                "filename": str(document_records[0].get("title") or document_id),
+                "title": str(document_records[0].get("title") or document_id),
+                "source_collection": "agent_runtime",
+                "active_version_id": "",
+                "status": "indexed",
+                "provider": "",
+                "model": embedding.get("model"),
+                "model_id": embedding.get("model"),
+                "dimensions": embedding.get("dimension"),
+                "created_at": None,
+                "vector_count": len(document_records),
+                "chunk_count": len(document_records),
+                "storage_backend": "faiss",
+                "persistent": True,
+                "reason": "",
+                "last_error": None,
             }
         )
     return {
         "available": True,
-        "documents": documents,
-        "document_count": len(documents),
-        "vector_count": total_vectors,
+        "documents": rows,
+        "document_count": len(rows),
+        "vector_count": len(records),
         "shared_corpus": {
-            "available": False,
-            "reason": (
-                "Shared corpus embeddings belong to the read-only shared index; "
-                "inspect them through the Vector DB Explorer."
-            ),
+            "available": bool(faiss.get("available")),
+            "reason": str(faiss.get("reason") or ""),
         },
-        "process_local": True,
+        "process_local": False,
+        "storage": {
+            "backend": "faiss",
+            "persistent": True,
+            "reason": "",
+        },
     }
+
 
 # ---------------------------------------------------------------------------
 # Inspector upload vector database (pgvector with honest process-memory fallback)

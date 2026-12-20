@@ -344,8 +344,9 @@ class ExplodingGraph:
 
 
 def test_agent_exception_becomes_failed_turn_without_history(
-    temp_db, support_tools
+    temp_db, support_tools, caplog
 ):
+    caplog.set_level("ERROR", logger="support_agent.web")
     client = make_client(ExplodingGraph())
 
     session = new_session(client)
@@ -354,17 +355,66 @@ def test_agent_exception_becomes_failed_turn_without_history(
     assert [name for name, _ in events] == ["assistant_start", "status", "error"]
     error = events[-1][1]
     assert "internal error" in error["message"].casefold()
+    assert error["trace_id"]
     assistant = error["assistant"]
     assert assistant["pending"] is False
     assert assistant["verification"] == "failed"
     assert assistant["verification_label"] == "Failed"
     assert assistant["execution_status"] == "error"
+    assert assistant["issues"] == ["The agent encountered an internal error."]
     assert assistant["timeline"][-1]["label"] == "Agent error"
     assert assistant["timeline"][-1]["status"] == "failed"
     assert all(entry["status"] != "running" for entry in assistant["timeline"])
 
+    # The detailed exception (with a stack trace) is kept in the backend log,
+    # associated with the request, turn and trace identifiers.
+    failed = [
+        record
+        for record in caplog.records
+        if record.name == "support_agent.web"
+        and "Chat turn failed" in record.getMessage()
+    ]
+    assert failed
+    message = failed[0].getMessage()
+    assert f"request_id={error['request_id']}" in message
+    assert f"turn_id={error['turn_id']}" in message
+    assert f"trace_id={error['trace_id']}" in message
+    assert "category=internal_error" in message
+    assert failed[0].exc_info is not None
+    assert "simulated graph failure" not in json.dumps(error)
+
     restored = new_session(client, session_id=session["session_id"])
     assert restored["history"] == []
+
+
+class ProviderDownGraph:
+    def stream(self, *args, **kwargs):
+        from support_agent.platform.providers import ProviderUnavailable
+
+        raise ProviderUnavailable("upstream gemini secret-detail")
+
+
+def test_provider_failure_is_classified_without_leaking_details(
+    temp_db, support_tools, caplog
+):
+    caplog.set_level("ERROR", logger="support_agent.web")
+    client = make_client(ProviderDownGraph())
+
+    session = new_session(client)
+    events = chat(client, session["session_id"], "Hi")
+
+    assert events[-1][0] == "error"
+    error = events[-1][1]
+    assert "temporarily unavailable" in error["message"].casefold()
+    assert error["assistant"]["issues"] == [
+        "The AI provider is temporarily unavailable."
+    ]
+    assert "secret-detail" not in json.dumps(error)
+    assert any(
+        "category=provider_unavailable" in record.getMessage()
+        for record in caplog.records
+        if record.name == "support_agent.web"
+    )
 
 
 def test_demo_mode_without_demo_graph_returns_error(temp_db, support_tools):

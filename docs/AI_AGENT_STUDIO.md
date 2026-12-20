@@ -389,20 +389,23 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   memory/checkpointing, LLM inference) are mapped to the same player for the
   next increments rather than a separate learning application.
 - **Vector store inspection** returns a `session` section separate from the shared
-  `faiss`/`pgvector` sections: upload vectors are read from the caller's
+  `faiss`/`pgvector` sections: RAG Studio upload vectors are read from the caller's
   `upload_vectors` pgvector records (scoped by access fingerprint, tenant, and
   ACL) with document/chunk text, page, section, model, dimensions, owner,
-  session, and timestamps. When PostgreSQL is unavailable the payload explicitly
-  marks any process-memory records as temporary instead of pretending they are
-  persistent. Shared FAISS metadata/docstore records are still filtered by
-  document authorization; for up to the first five authorized records the
-  stored vector values are reconstructed (12-value previews otherwise), and
-  unauthorized records and vectors are never returned. The learner view shows
-  summary cards and the current document's persisted records first;
-  shared/system FAISS and pgvector corpus records live in a clearly labelled,
-  collapsed read-only reference disclosure. Index internals, schema names,
-  ACL/tenant metadata, IDs, and policy versions stay in closed `<details>`
-  disclosures.
+  session, and timestamps. The chat Inspector is a separate **agent runtime**
+  scope: its Knowledge Base, Embeddings and Vector DB views read only the
+  configured agent index (FAISS or the pgvector corpus tables) and explicitly
+  exclude RAG Studio upload vectors and experiments. When PostgreSQL is
+  unavailable each surface labels process-memory records as temporary instead
+  of pretending they are persistent. Shared FAISS metadata/docstore records are
+  still filtered by document authorization; for up to the first five authorized
+  records the stored vector values are reconstructed (12-value previews
+  otherwise), and unauthorized records and vectors are never returned. The
+  learner view shows summary cards and the current document's persisted records
+  first; shared/system FAISS and pgvector corpus records live in a clearly
+  labelled, collapsed read-only reference disclosure. Index internals, schema
+  names, ACL/tenant metadata, IDs, and policy versions stay in closed
+  `<details>` disclosures.
 - **Vector Database Playground** (Vector Storage stage) is a six-tab experience:
   Overview, Database Explorer, Similarity Search, SQL Playground, Vector
   Comparison, and Experiments. Database Explorer adds a pgAdmin-style table
