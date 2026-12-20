@@ -50,6 +50,9 @@ fallback.
 | `DELETE` | `/api/session/{session_id}` | Drop a session | JSON |
 | `POST` | `/api/chat` | Run one chat turn | SSE stream |
 | `POST` | `/api/chat/resume` | Approve or reject a paused tool call (admin) | SSE stream |
+| `GET` | `/api/knowledge/documents` | List the agent's uploaded knowledge documents | JSON |
+| `POST` | `/api/knowledge/documents` | Upload a document into the agent's knowledge base | JSON |
+| `DELETE` | `/api/knowledge/documents/{document_id}` | Delete an agent knowledge document (`confirm=true`) | JSON |
 | `GET` | `/api/ready` | Readiness checks for agent, sessions, platform | JSON |
 | `GET` | `/api/platform/catalog` | Model/tool/agent/guardrail catalog (authenticated) | JSON |
 | `GET` | `/api/platform/evaluation` | Retrieval/answer evaluation and release gate | JSON |
@@ -75,6 +78,16 @@ enabled explicitly for local runs. There is no anonymous fallback.
 - Health endpoints remain public and expose no identity or retrieval content.
 
 Chat requests never accept tenant, principal, or ACL identity in the JSON body.
+
+### Agent knowledge base (separate from RAG Studio)
+
+`/api/knowledge/*` is the VPN Support Agent's own document scope. It uses a
+separate upload store, durable snapshot, and retrieval index from the RAG
+Studio APIs (`/api/studio/rag/*`). An uploaded document is parsed by the real
+loader, chunked with the configured chunker, authorized per tenant/ACL, and
+searched by `search_vpn_knowledge_base` alongside the corpus. The Agent
+Inspector (`/api/studio/inspector/*`) reads this scope only; RAG Studio uploads
+never appear there, and agent documents never appear in RAG Studio.
 
 ### 2.1 `GET /api/health`
 

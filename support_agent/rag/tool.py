@@ -214,12 +214,16 @@ def build_runtime_kb_tool(
     faiss_vectorstore: Any,
     *,
     settings: RagSettings | None = None,
+    extra_retriever: Any = None,
 ) -> KnowledgeBaseTool:
     """Select FAISS or pgvector at runtime.
 
     Configuration/startup failures are never converted into a silent FAISS
     fallback.  A fallback adapter is only used when the settings explicitly
     enable it and both backends were constructed successfully.
+
+    ``extra_retriever`` adds another authorized source (for example the agent's
+    own uploaded documents) and fuses its hits with the configured corpus.
 
     ``NEXUS_ITERATIVE_RAG=1`` wraps the selected backend in the bounded
     retrieve → assess → refine loop and adds authorized ticket history.
@@ -238,6 +242,10 @@ def build_runtime_kb_tool(
         base_retriever = build_retriever(
             settings, faiss_vectorstore=faiss_vectorstore
         )
+    if extra_retriever is not None:
+        from .agent_kb import CompositeRetriever
+
+        base_retriever = CompositeRetriever(base_retriever, extra_retriever)
 
     okf_bundle = (os.getenv("NEXUS_OKF_BUNDLE") or "").strip()
     if _env_flag("NEXUS_ITERATIVE_RAG") or okf_bundle:

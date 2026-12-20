@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from ..db import PROJECT_ROOT
 from ..rag.access import RetrievalAccess
+from ..rag.settings import RagSettings
 from . import inspector_kb
 from .analytics import inspect_analytics
 from .errors import StudioNotFoundError, StudioRequestError
@@ -29,7 +30,7 @@ from .memory import (
     inspect_session,
     inspect_sessions,
 )
-from .rag_lab import StudioRagLab
+from .rag_lab import StudioRagLab, UploadStore
 from .security import inspect_security, inspect_text
 from .tools import inspect_tools
 from .traces import TraceRecorder, TraceStore
@@ -221,6 +222,7 @@ class StudioService:
         checkpointer: Any = None,
         traces: Optional[TraceStore] = None,
         rag: Optional[StudioRagLab] = None,
+        agent_rag: Optional[StudioRagLab] = None,
         experiments: Optional[ExperimentStore] = None,
         project_root: Path = PROJECT_ROOT,
         settings: Any = None,
@@ -259,6 +261,14 @@ class StudioService:
                 settings=settings,
                 manifest_path=manifest_path,
             )
+        # The Agent Inspector manages the VPN Support Agent's own document
+        # scope. It never reads RAG Studio's upload store or pgvector table.
+        self.agent_rag = agent_rag or StudioRagLab(
+            uploads=UploadStore(),
+            project_root=self.project_root,
+            settings=RagSettings(database_url=""),
+            manifest_path=manifest_path,
+        )
 
     # -- RAG session clearing ---------------------------------------------
     def clear_rag_session(self, access: RetrievalAccess) -> Dict[str, Any]:
@@ -855,7 +865,7 @@ def register_studio_routes(
         search: str = Query(default="", max_length=200),
     ) -> Dict[str, Any]:
         access = context(http_request)
-        return inspector_kb.kb_overview(service.rag, access, search=search)
+        return inspector_kb.kb_overview(service.agent_rag, access, search=search)
 
     @app.get("/api/studio/inspector/kb/embeddings")
     def studio_inspector_kb_embeddings(http_request: Request) -> Dict[str, Any]:
@@ -881,7 +891,7 @@ def register_studio_routes(
         document_id: str, http_request: Request
     ) -> Dict[str, Any]:
         access = context(http_request)
-        return inspector_kb.document_history(service.rag, access, document_id)
+        return inspector_kb.document_history(service.agent_rag, access, document_id)
 
     @app.get("/api/studio/inspector/kb/documents/{document_id}/versions/compare")
     def studio_inspector_kb_compare_versions(
@@ -892,7 +902,7 @@ def register_studio_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return inspector_kb.compare_versions(
-            service.rag,
+            service.agent_rag,
             access,
             document_id=document_id,
             left=left,
@@ -907,7 +917,7 @@ def register_studio_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return inspector_kb.reprocess_document(
-            service.rag,
+            service.agent_rag,
             access,
             document_id=document_id,
             operation=payload.operation,
@@ -929,7 +939,7 @@ def register_studio_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return inspector_kb.replace_document(
-            service.rag,
+            service.agent_rag,
             access,
             document_id=document_id,
             filename=payload.filename,
@@ -947,7 +957,7 @@ def register_studio_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return inspector_kb.rollback_document(
-            service.rag,
+            service.agent_rag,
             access,
             document_id=document_id,
             version_id=payload.version_id,
@@ -962,7 +972,7 @@ def register_studio_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return inspector_kb.delete_document(
-            service.rag,
+            service.agent_rag,
             access,
             document_id=document_id,
             confirm=confirm,
@@ -976,7 +986,7 @@ def register_studio_routes(
     ) -> Response:
         access = context(http_request)
         payload = inspector_kb.document_file(
-            service.rag, access, document_id=document_id
+            service.agent_rag, access, document_id=document_id
         )
         disposition = "attachment" if download else "inline"
         safe_name = str(payload.get("filename") or "document").replace('"', "")
@@ -1007,7 +1017,7 @@ def register_studio_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return inspector_kb.list_chunks(
-            service.rag,
+            service.agent_rag,
             access,
             document_id=document_id,
             search=search,
@@ -1026,7 +1036,7 @@ def register_studio_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return inspector_kb.chunk_detail(
-            service.rag, access, document_id=document_id, chunk_id=chunk_id
+            service.agent_rag, access, document_id=document_id, chunk_id=chunk_id
         )
 
     @app.post(
@@ -1041,7 +1051,7 @@ def register_studio_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return inspector_kb.clean_chunk_preview(
-            service.rag,
+            service.agent_rag,
             access,
             document_id=document_id,
             chunk_id=chunk_id,
@@ -1060,7 +1070,7 @@ def register_studio_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return inspector_kb.apply_chunk_cleaning(
-            service.rag,
+            service.agent_rag,
             access,
             document_id=document_id,
             chunk_id=chunk_id,

@@ -43,3 +43,6 @@ Thumbs.db
 node_modules/
 frontend/dist/
 frontend/build/
+
+# Agent knowledge-base durable snapshot and source files
+/agent_kb/

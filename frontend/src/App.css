@@ -2004,6 +2004,35 @@ details[open] > .plan__summary .plan__chevron {
   background: rgba(var(--danger-rgb), 0.18);
 }
 
+.composer__button--attach {
+  padding: 0 10px;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  background: rgba(var(--neutral-rgb), 0.06);
+  border: 1px solid var(--border);
+}
+
+.composer__button--attach:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: rgba(var(--neutral-rgb), 0.1);
+}
+
+.composer__button--attach:disabled {
+  color: var(--text-muted);
+  cursor: progress;
+}
+
+.composer__knowledge-note {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: 9.5px;
+  text-align: center;
+}
+
+.composer__knowledge-note--error {
+  color: var(--danger);
+}
+
 .composer__disclaimer {
   margin: 8px 0 0;
   color: var(--text-muted);

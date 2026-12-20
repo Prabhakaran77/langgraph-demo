@@ -271,6 +271,7 @@ def build_web_agent(
     hitl_tools: Sequence[str] | None = None,
     demo_mode: bool = False,
     extra_tools: Sequence[Any] = (),
+    kb_retriever: Any = None,
 ):
     """Build the durable graph used by the web runtime.
 
@@ -280,13 +281,21 @@ def build_web_agent(
     restarted process can resume interrupted workflows and cannot repeat a
     sensitive side effect. ``extra_tools`` adds platform tools such as the
     supervisor consultation without changing the CLI tool set.
+    ``kb_retriever`` adds the agent's own uploaded-document source to the
+    knowledge-base tool without touching the configured corpus index.
     """
+
+    selected_kb_tool = kb_tool
+    if kb_retriever is not None:
+        selected_kb_tool = build_runtime_kb_tool(
+            vectorstore, extra_retriever=kb_retriever
+        )
 
     return build_agent(
         executor_llm=llm,
         planner_llm=llm,
         judge_llm=llm,
-        tools=[*tools, *extra_tools],
+        tools=[selected_kb_tool, *DEFAULT_SUPPORT_TOOLS, *extra_tools],
         checkpointer=checkpointer,
         approval_manager=approval_manager,
         operation_ledger=operation_ledger,

@@ -347,13 +347,57 @@ class UploadedDocument:
 class UploadStore:
     """Bounded process-local store of uploaded documents by access fingerprint."""
 
-    def __init__(self, max_documents_per_access: int = 20, max_total: int = 200):
+    def __init__(
+        self,
+        max_documents_per_access: int = 20,
+        max_total: int = 200,
+        *,
+        temp_dir_path: Optional[Path] = None,
+    ):
         self.max_documents_per_access = max(1, int(max_documents_per_access))
         self.max_total = max(1, int(max_total))
         self._documents: Dict[str, List[UploadedDocument]] = {}
         self._temp_paths: Dict[str, set[Path]] = {}
         self._lock = threading.RLock()
-        self._temp_dir: Optional[Path] = None
+        self._temp_dir: Optional[Path] = (
+            Path(temp_dir_path) if temp_dir_path is not None else None
+        )
+
+    def export_state(self) -> Dict[str, Any]:
+        """Return a pickle-safe snapshot of every caller-scoped document."""
+
+        with self._lock:
+            return {
+                "documents": {
+                    fingerprint: list(documents)
+                    for fingerprint, documents in self._documents.items()
+                }
+            }
+
+    def import_state(self, state: Mapping[str, Any]) -> int:
+        """Restore a snapshot produced by :meth:`export_state`."""
+
+        documents = dict(state.get("documents") or {}) if state else {}
+        with self._lock:
+            self._documents = {
+                str(fingerprint): list(items)
+                for fingerprint, items in documents.items()
+            }
+            self._temp_paths = {}
+            for fingerprint, items in self._documents.items():
+                for document in items:
+                    self._register_temp_path_locked(fingerprint, document)
+        return sum(len(items) for items in self._documents.values())
+
+    def all_documents(self) -> List[UploadedDocument]:
+        """Return every stored document across access contexts (read-only copies)."""
+
+        with self._lock:
+            return [
+                document
+                for documents in self._documents.values()
+                for document in documents
+            ]
 
     def temp_dir(self) -> Path:
         with self._lock:
@@ -361,6 +405,8 @@ class UploadStore:
                 self._temp_dir = Path(
                     tempfile.mkdtemp(prefix="nexus-studio-uploads-")
                 )
+            else:
+                self._temp_dir.mkdir(parents=True, exist_ok=True)
             return self._temp_dir
 
     def _owned_temp_path(self, document: UploadedDocument) -> Optional[Path]:
@@ -3676,7 +3722,13 @@ class StudioRagLab:
             return None
         return [round(value, 6) for value in values]
 
-    def vector_store(self, access: RetrievalAccess) -> Dict[str, Any]:
+    def vector_store(
+        self,
+        access: RetrievalAccess,
+        *,
+        include_pgvector: bool = True,
+        include_uploads: bool = True,
+    ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         faiss_payload: Dict[str, Any]
         vectorstores = _iter_faiss_vectorstores(self.retriever)
@@ -3815,8 +3867,22 @@ class StudioRagLab:
                 }
 
         settings = self._settings_or_default()
-        pg_store, pg_reason = self._pgvector_store()
-        if not settings.database_url:
+        pg_store, pg_reason = (
+            self._pgvector_store()
+            if include_pgvector
+            else (None, "excluded from the Agent Inspector")
+        )
+        if not include_pgvector:
+            pgvector_payload: Dict[str, Any] = {
+                "available": False,
+                "excluded": True,
+                "backend": "pgvector",
+                "reason": (
+                    "RAG Studio vector storage is excluded from the Agent "
+                    "Inspector."
+                ),
+            }
+        elif not settings.database_url:
             pgvector_payload: Dict[str, Any] = {
                 "available": False,
                 "backend": "pgvector",
@@ -3857,9 +3923,14 @@ class StudioRagLab:
                     "reason": f"pgvector status check failed ({type(exc).__name__}).",
                 }
 
-        uploads = self.uploads.list_for_access(access.fingerprint())
+        uploads = (
+            self.uploads.list_for_access(access.fingerprint())
+            if include_uploads
+            else []
+        )
         upload_payload = {
             "available": True,
+            "excluded": not include_uploads,
             "count": len(uploads),
             "chunk_count": sum(len(item.chunks) for item in uploads),
             "token_estimate": sum(
@@ -3977,7 +4048,9 @@ class StudioRagLab:
         """
 
         access = ensure_retrieval_access(access)
-        payload = self.vector_store(access)
+        payload = self.vector_store(
+            access, include_pgvector=False, include_uploads=False
+        )
         return {
             "available": bool(payload.get("available")),
             "read_only": True,

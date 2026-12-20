@@ -17,8 +17,8 @@ import {
   reprocessInspectorDocument,
   rollbackInspectorDocument,
   searchInspectorRuntime,
-  uploadStudioDocument,
 } from '../../api/studio'
+import { uploadKnowledgeDocument } from '../../api/client'
 import type {
   StudioChunkCleaningApplyResponse,
   StudioChunkDetailResponse,
@@ -98,7 +98,7 @@ function FileUpload({
           reader.readAsDataURL(file)
         })
         const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl
-        const uploaded = await uploadStudioDocument({
+        const uploaded = await uploadKnowledgeDocument({
           filename: name,
           content_base64: base64,
         })
@@ -107,7 +107,7 @@ function FileUpload({
         onUploaded(id)
       } else {
         const content = await file.text()
-        const uploaded = await uploadStudioDocument({ filename: name, content })
+        const uploaded = await uploadKnowledgeDocument({ filename: name, content })
         const id = String((uploaded as unknown as Record<string, unknown>).document_id || uploaded.id || '')
         setFile(null)
         onUploaded(id)
@@ -1957,7 +1957,7 @@ export default function InspectorKb() {
           <aside className="inspector__kb-side">
             <InspectorSection
               title="Knowledge Base"
-              subtitle="Uploads are caller-scoped; shared corpus is read-only."
+              subtitle="Agent knowledge-base uploads are caller-scoped; shared corpus is read-only."
               actions={
                 <button
                   type="button"
@@ -1986,7 +1986,7 @@ export default function InspectorKb() {
               {kb ? (
                 <>
                   <div className="inspector__group-label">
-                    Uploaded documents ({kb.uploads.count})
+                    Agent knowledge-base documents ({kb.uploads.count})
                   </div>
                   {kb.uploads.documents.length ? (
                     kb.uploads.documents.map((doc) => (

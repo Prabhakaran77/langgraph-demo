@@ -59,6 +59,61 @@ export async function getHealth(): Promise<HealthResponse> {
   return (await response.json()) as HealthResponse
 }
 
+export interface KnowledgeDocumentSummary {
+  id?: string
+  document_id: string
+  title: string
+  filename: string
+  source_type: string
+  chunk_count: number
+  vector_count: number
+  uploaded_at: string
+}
+
+export interface KnowledgeDocumentsResponse {
+  available: boolean
+  scope: string
+  isolated_from_rag_studio: boolean
+  documents: KnowledgeDocumentSummary[]
+  summary: {
+    document_count: number
+    chunk_count: number
+    vector_count: number
+  }
+}
+
+export async function listKnowledgeDocuments(): Promise<KnowledgeDocumentsResponse> {
+  const response = await fetch('/api/knowledge/documents')
+  if (!response.ok) throw new Error(await readError(response))
+  return (await response.json()) as KnowledgeDocumentsResponse
+}
+
+export async function uploadKnowledgeDocument(input: {
+  filename: string
+  content?: string
+  content_base64?: string
+}): Promise<KnowledgeDocumentSummary> {
+  const response = await fetch('/api/knowledge/documents', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  })
+  if (!response.ok) throw new Error(await readError(response))
+  return (await response.json()) as KnowledgeDocumentSummary
+}
+
+export async function deleteKnowledgeDocument(
+  documentId: string,
+): Promise<void> {
+  const response = await fetch(
+    `/api/knowledge/documents/${encodeURIComponent(documentId)}?confirm=true`,
+    { method: 'DELETE' },
+  )
+  if (!response.ok && response.status !== 404) {
+    throw new Error(await readError(response))
+  }
+}
+
 function parseEventBlock(block: string): ChatEvent | null {
   let eventName = 'message'
   const dataLines: string[] = []

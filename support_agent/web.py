@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -202,6 +202,7 @@ class AgentRuntime:
     checkpointer: Any = None
     checkpointed: bool = False
     environment: str = "development"
+    agent_kb: Any = None
     _demo_agent: Any = field(default=None, init=False, repr=False)
     _demo_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
@@ -388,6 +389,12 @@ class ChatRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
     message: str = Field(min_length=1, max_length=8000)
     demo_mode: Optional[bool] = None
+
+
+class KnowledgeUploadRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content: Optional[str] = Field(default=None, max_length=2_000_000)
+    content_base64: Optional[str] = Field(default=None, max_length=4_000_000)
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -1544,6 +1551,7 @@ def create_app(
         runtime=runtime,
         store=store,
         checkpointer=checkpointer,
+        agent_rag=getattr(getattr(runtime, "agent_kb", None), "lab", None),
     )
     app.state.studio = studio
     app.state.traces = studio.traces
@@ -1564,6 +1572,20 @@ def create_app(
             ):
                 response = await call_next(request)
             status = int(getattr(response, "status_code", 200))
+            if (
+                method != "GET"
+                and getattr(runtime, "agent_kb", None) is not None
+                and (
+                    request.url.path.startswith("/api/knowledge")
+                    or request.url.path.startswith("/api/studio/inspector")
+                )
+            ):
+                # The agent document scope is the only durable state for
+                # inspector mutations; RAG Studio keeps its own storage.
+                try:
+                    runtime.agent_kb.persist()
+                except Exception:  # pragma: no cover - never mask the response
+                    LOGGER.warning("Could not persist the agent knowledge base")
             return response
         except Exception as exc:  # noqa: BLE001 - record then re-raise
             status = 500
@@ -1968,6 +1990,64 @@ def create_app(
                 detail="This session belongs to a different access context.",
             )
         return {"deleted": store.delete(session_id)}
+
+    # ------------------------------------------------------------------
+    # Agent knowledge base (owned by the VPN Support Agent, not RAG Studio)
+    # ------------------------------------------------------------------
+    def agent_kb_or_503() -> Any:
+        knowledge_base = getattr(runtime, "agent_kb", None)
+        if knowledge_base is None:
+            raise HTTPException(
+                status_code=503,
+                detail="The agent knowledge base is not configured.",
+            )
+        return knowledge_base
+
+    @app.get("/api/knowledge/documents")
+    def knowledge_documents(http_request: Request) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        knowledge_base = agent_kb_or_503()
+        return {
+            "available": True,
+            "scope": "agent_knowledge_base",
+            "isolated_from_rag_studio": True,
+            "documents": _json_safe(knowledge_base.list_documents(access)),
+            "summary": _json_safe(knowledge_base.summary()),
+        }
+
+    @app.post("/api/knowledge/documents")
+    def knowledge_upload(
+        payload: KnowledgeUploadRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        enforce_rate_limit(access)
+        knowledge_base = agent_kb_or_503()
+        if payload.content is None and payload.content_base64 is None:
+            raise HTTPException(
+                status_code=422, detail="content or content_base64 is required."
+            )
+        return _json_safe(
+            knowledge_base.upload(
+                access,
+                filename=payload.filename,
+                content=payload.content,
+                content_base64=payload.content_base64,
+            )
+        )
+
+    @app.delete("/api/knowledge/documents/{document_id}")
+    def knowledge_delete(
+        document_id: str,
+        http_request: Request,
+        confirm: bool = Query(default=False),
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        knowledge_base = agent_kb_or_503()
+        return _json_safe(
+            knowledge_base.delete_document(
+                access, document_id, confirm=confirm
+            )
+        )
 
     @app.post("/api/chat")
     def chat(

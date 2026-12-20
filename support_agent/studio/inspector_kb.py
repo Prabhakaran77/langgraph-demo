@@ -1990,8 +1990,17 @@ def kb_overview(
             continue
         shared.append(item)
     uploads: List[Dict[str, Any]] = []
+    for upload in lab.uploads.list_for_access(access.fingerprint()):
+        item = _document_summary(lab, access, upload)
+        if needle and not any(
+            needle in str(item.get(key) or "").lower()
+            for key in ("document_id", "title", "filename", "source_type")
+        ) and not any(needle in str(tag).lower() for tag in item.get("tags") or []):
+            continue
+        uploads.append(item)
     return {
         "available": True,
+        "scope": "agent_knowledge_base",
         "shared_corpus": {
             "available": manifest is not None,
             "reason": manifest_error,
@@ -2002,15 +2011,17 @@ def kb_overview(
             "note": "Shared/sample corpus documents are authorized by tenant/ACL and read-only.",
         },
         "uploads": {
-            "available": False,
-            "documents": [],
-            "count": 0,
-            "process_local": False,
-            "persistent": False,
-            "excluded": True,
+            "available": True,
+            "documents": uploads,
+            "count": len(uploads),
+            "process_local": True,
+            "persistent": True,
+            "excluded": False,
+            "scope": "agent_knowledge_base",
             "note": (
-                "RAG Studio experimental uploads are excluded from the Agent "
-                "Inspector. Use the Agent runtime knowledge base above."
+                "Documents uploaded through the AI Agent Chat into the VPN "
+                "Support Agent's knowledge base. RAG Studio experimental "
+                "uploads are excluded from the Agent Inspector."
             ),
         },
         "totals": {

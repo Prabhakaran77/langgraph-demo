@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from support_agent.agent_kb import AgentKbScope
 from support_agent.rag.access import RetrievalAccess
 from support_agent.studio.traces import TraceRecorder, TraceStore
 from support_agent.web import AgentRuntime, create_app
@@ -97,7 +100,13 @@ def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _client(access: Any = EMPLOYEE) -> TestClient:
-    runtime = AgentRuntime(production_agent=_Graph(), model_name="Offline")
+    runtime = AgentRuntime(
+        production_agent=_Graph(),
+        model_name="Offline",
+        agent_kb=AgentKbScope(
+            directory=Path(tempfile.mkdtemp(prefix="nexus-agent-kb-test-"))
+        ),
+    )
     return TestClient(
         create_app(runtime, access_resolver=lambda request: access)
     )
@@ -105,14 +114,9 @@ def _client(access: Any = EMPLOYEE) -> TestClient:
 
 def _upload(client: TestClient, filename: str = "vpn-notes.md", content: str = NOTES) -> dict:
     response = client.post(
-        "/api/studio/inspector/kb/documents",
+        "/api/knowledge/documents",
         json={"filename": filename, "content": content},
     )
-    if response.status_code == 404 or response.status_code == 405:
-        response = client.post(
-            "/api/studio/rag/documents",
-            json={"filename": filename, "content": content},
-        )
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -129,15 +133,27 @@ def test_inspector_kb_requires_authentication(temp_db) -> None:
     )
 
 
-def test_kb_overview_excludes_rag_studio_uploads_from_agent_scope(temp_db) -> None:
+def test_kb_overview_lists_agent_documents_and_excludes_rag_studio(temp_db) -> None:
     client = _client()
     uploaded = _upload(client)
+    studio_upload = client.post(
+        "/api/studio/rag/documents",
+        json={"filename": "studio-only.md", "content": NOTES},
+    )
+    assert studio_upload.status_code == 200, studio_upload.text
+    studio_document_id = studio_upload.json()["document_id"]
     body = client.get("/api/studio/inspector/kb").json()
     assert body["available"] is True
-    assert body["uploads"]["count"] == 0
-    assert body["uploads"]["documents"] == []
-    assert body["uploads"]["excluded"] is True
+    assert body["scope"] == "agent_knowledge_base"
+    assert body["uploads"]["count"] == 1
+    assert body["uploads"]["documents"][0]["document_id"] == uploaded["document_id"]
+    assert body["uploads"]["excluded"] is False
+    assert "AI Agent Chat" in body["uploads"]["note"]
     assert "RAG Studio" in body["uploads"]["note"]
+    assert all(
+        item["document_id"] != studio_document_id
+        for item in body["uploads"]["documents"]
+    )
     assert body["shared_corpus"]["read_only"] is True
     assert all(
         item["source_collection"] == "shared_corpus"
@@ -283,7 +299,8 @@ def test_reprocess_creates_versions_and_rollback_restores_content(
     assert compare["delta"]["chunk_count"] > 0
     assert compare["delta"]["vector_count"] == v2_chunks
 
-    # Rollback to v1 (original unchunked upload) creates a new active version.
+    # Rollback to v1 (the initial chunked knowledge version) creates a new
+    # active version and restores the original chunks without vectors.
     rolled = client.post(
         f"/api/studio/inspector/kb/documents/{doc_id}/rollback",
         json={"version_id": "v1"},
@@ -293,12 +310,12 @@ def test_reprocess_creates_versions_and_rollback_restores_content(
     assert rolled_body["status"] == "success"
     assert rolled_body["restored_from"] == "v1"
     assert rolled_body["after_version_id"] == "v4"
-    assert rolled_body["counts"]["chunk_count"] == 0
+    assert rolled_body["counts"]["chunk_count"] >= 1
     assert rolled_body["counts"]["vector_count"] == 0
     after = client.get(
         f"/api/studio/inspector/kb/documents/{doc_id}/chunks"
     ).json()
-    assert after["total_chunks"] == 0
+    assert after["total_chunks"] == rolled_body["counts"]["chunk_count"]
 
 
 def test_failed_reprocess_preserves_previous_active_version(
@@ -588,8 +605,8 @@ def test_embeddings_explorer_uses_agent_runtime_vectors_only(
     )
 
     kb = client.get("/api/studio/inspector/kb").json()
-    assert kb["uploads"]["count"] == 0
-    assert kb["uploads"]["excluded"] is True
+    assert kb["uploads"]["count"] == 1
+    assert kb["uploads"]["documents"][0]["document_id"] == uploaded["document_id"]
 
     runtime = client.get("/api/studio/inspector/kb/runtime-vectors").json()
     assert runtime["scope"] == "agent_runtime"
