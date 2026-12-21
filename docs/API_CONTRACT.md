@@ -53,6 +53,12 @@ fallback.
 | `GET` | `/api/knowledge/documents` | List the agent's uploaded knowledge documents | JSON |
 | `POST` | `/api/knowledge/documents` | Upload a document into the agent's knowledge base | JSON |
 | `DELETE` | `/api/knowledge/documents/{document_id}` | Delete an agent knowledge document (`confirm=true`) | JSON |
+| `GET` | `/api/agent/config` | Active agent profile, catalog, presets, edit permission | JSON |
+| `GET` | `/api/agent/config/history` | Configuration version history | JSON |
+| `GET` | `/api/agent/config/preview` | Assembled prompt templates for a version | JSON |
+| `GET` | `/api/agent/config/{version}` | One configuration version | JSON |
+| `POST` | `/api/agent/config` | Save a new configuration version (admin) | JSON |
+| `POST` | `/api/agent/config/rollback` | Restore a version as a new active version (admin) | JSON |
 | `GET` | `/api/ready` | Readiness checks for agent, sessions, platform | JSON |
 | `GET` | `/api/platform/catalog` | Model/tool/agent/guardrail catalog (authenticated) | JSON |
 | `GET` | `/api/platform/evaluation` | Retrieval/answer evaluation and release gate | JSON |

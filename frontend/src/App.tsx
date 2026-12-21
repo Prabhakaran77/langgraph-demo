@@ -161,6 +161,10 @@ export default function App() {
           }}
           onMenu={() => setSidebarOpen(true)}
           onNew={handleNewConversation}
+          onOpenAgentConfig={() => {
+            setExecutionOpen(true)
+            setInspectorTab('agent')
+          }}
           theme={theme}
           onChangeTheme={setTheme}
         />

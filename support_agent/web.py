@@ -36,6 +36,16 @@ from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
 
 from .activity import activity_from_timeline
+from .agent_config import (
+    KNOWLEDGE_FALLBACKS,
+    KNOWLEDGE_SOURCES,
+    RESPONSE_FORMATS,
+    RESPONSE_LENGTHS,
+    SUPPORTED_PROVIDERS,
+    TOOL_CATALOG,
+    AgentConfigError,
+    profile_presets,
+)
 from .graph import DEFAULT_EVALUATION_THRESHOLD, DEFAULT_MAX_CORRECTION_ATTEMPTS
 from .observability import (
     TurnTimer,
@@ -71,6 +81,7 @@ from .platform.providers import (
 )
 from .platform.services import PlatformServices
 from .platform.sessions import SessionAccessError, create_session_store
+from .prompts import prompt_set_for_profile
 from .public_payloads import (
     CONTENT_CHARS,
     CONTRACT_VERSION,
@@ -203,8 +214,14 @@ class AgentRuntime:
     checkpointed: bool = False
     environment: str = "development"
     agent_kb: Any = None
+    agent_config: Any = None
+    agent_factory: Optional[Callable[[Any, bool], Any]] = None
     _demo_agent: Any = field(default=None, init=False, repr=False)
     _demo_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False
+    )
+    _agent_cache: Dict[tuple, Any] = field(default_factory=dict, init=False, repr=False)
+    _agent_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
     )
 
@@ -217,6 +234,32 @@ class AgentRuntime:
             if self._demo_agent is None:
                 self._demo_agent = self.demo_agent_factory()
             return self._demo_agent
+
+    def get_agent_context(self, demo_mode: bool) -> tuple[Any, Dict[str, Any]]:
+        """Return the agent for the active configuration plus trace metadata.
+
+        A configuration change only affects later requests: an in-flight turn
+        keeps the compiled graph it already received.
+        """
+
+        if self.agent_config is None or self.agent_factory is None:
+            return self.get_agent(demo_mode), {}
+        active = self.agent_config.active()
+        key = (int(active.version), bool(demo_mode))
+        with self._agent_lock:
+            agent = self._agent_cache.get(key)
+            if agent is None:
+                agent = self.agent_factory(active, bool(demo_mode))
+                self._agent_cache[key] = agent
+                for stale in sorted(self._agent_cache, key=lambda item: item[0])[:-4]:
+                    self._agent_cache.pop(stale, None)
+        return agent, {
+            "agent_config_version": int(active.version),
+            "agent_profile_id": active.profile.profile_id,
+            "agent_name": active.profile.name,
+            "agent_model": str(getattr(active.profile, "model", "") or ""),
+            "prompt_version": f"agent-config.v{active.version}",
+        }
 
 
 class RateLimiter:
@@ -395,6 +438,16 @@ class KnowledgeUploadRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     content: Optional[str] = Field(default=None, max_length=2_000_000)
     content_base64: Optional[str] = Field(default=None, max_length=4_000_000)
+
+
+class AgentConfigUpdateRequest(BaseModel):
+    profile: Dict[str, Any] = Field(default_factory=dict)
+    note: str = Field(default="", max_length=400)
+
+
+class AgentConfigRollbackRequest(BaseModel):
+    version: int = Field(ge=1)
+    note: str = Field(default="", max_length=400)
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -1063,7 +1116,7 @@ def _stream_turn(
                 "resuming": resume is not None,
             },
         )
-        agent = runtime.get_agent(demo_mode)
+        agent, agent_metadata = runtime.get_agent_context(demo_mode)
         checkpointed = getattr(agent, "checkpointer", None) is not None
         config = with_access(
             run_config(
@@ -1073,6 +1126,7 @@ def _stream_turn(
                 turn_id=turn_id,
                 demo_mode=demo_mode,
                 callbacks=trace_callbacks,
+                **agent_metadata,
             ),
             access,
         )
@@ -1141,6 +1195,7 @@ def _stream_turn(
                 "demo_mode": bool(demo_mode),
                 "checkpointed": bool(checkpointed),
                 "resumed": resume is not None,
+                **agent_metadata,
             },
         )
         for mode, chunk in agent.stream(
@@ -2048,6 +2103,158 @@ def create_app(
                 access, document_id, confirm=confirm
             )
         )
+
+    # ------------------------------------------------------------------
+    # Agent configuration (profiles, instructions, versions)
+    # ------------------------------------------------------------------
+    def agent_config_or_503() -> Any:
+        configuration = getattr(runtime, "agent_config", None)
+        if configuration is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Agent configuration is not available on this runtime.",
+            )
+        return configuration
+
+    def require_config_admin(access: RetrievalAccess) -> None:
+        if "admin" not in set(access.acl_tags):
+            raise HTTPException(
+                status_code=403,
+                detail="Administrator role required to change the agent configuration.",
+            )
+
+    @app.get("/api/agent/config")
+    def agent_config(http_request: Request) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        configuration = agent_config_or_503()
+        active = configuration.active()
+        return {
+            "available": True,
+            "active": active.to_dict(),
+            "can_edit": "admin" in set(access.acl_tags),
+            "catalog": {
+                "tools": [dict(item) for item in TOOL_CATALOG],
+                "knowledge_sources": [dict(item) for item in KNOWLEDGE_SOURCES],
+                "supported_providers": list(SUPPORTED_PROVIDERS),
+                "response_lengths": list(RESPONSE_LENGTHS),
+                "response_formats": list(RESPONSE_FORMATS),
+                "knowledge_fallbacks": list(KNOWLEDGE_FALLBACKS),
+                "model_configured": bool(os.getenv("GEMINI_API_KEY")),
+            },
+            "presets": profile_presets(),
+            "note": (
+                "Instructions and behaviour are editable. Platform security, "
+                "authorization, and tool guard rules are not."
+            ),
+        }
+
+    @app.get("/api/agent/config/history")
+    def agent_config_history(
+        http_request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        configuration = agent_config_or_503()
+        return {
+            "available": True,
+            "can_edit": "admin" in set(access.acl_tags),
+            "versions": configuration.history(limit=limit),
+        }
+
+    @app.get("/api/agent/config/preview")
+    def agent_config_preview(
+        http_request: Request,
+        version: Optional[int] = Query(default=None, ge=1),
+    ) -> Dict[str, Any]:
+        resolve_access(http_request)
+        configuration = agent_config_or_503()
+        try:
+            record = (
+                configuration.get(version)
+                if version is not None
+                else configuration.active()
+            )
+        except AgentConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        prompts = prompt_set_for_profile(
+            record.profile, config_version=record.version
+        )
+        return {
+            "available": True,
+            "version": record.version,
+            "profile_id": record.profile.profile_id,
+            "agent_name": record.profile.name,
+            "prompt_version": prompts.prompt_version,
+            "configured_instructions": record.profile.system_instructions,
+            "business_rules": prompts.business_rules,
+            "planner": prompts.planner,
+            "executor_template": prompts.executor,
+            "judge": prompts.judge,
+            "note": (
+                "Templates are assembled with runtime context (goal, plan, "
+                "tool results) at execution time. Execution traces show the "
+                "final request actually sent to the model."
+            ),
+        }
+
+    @app.get("/api/agent/config/{version}")
+    def agent_config_version(version: int, http_request: Request) -> Dict[str, Any]:
+        resolve_access(http_request)
+        configuration = agent_config_or_503()
+        try:
+            record = configuration.get(version)
+        except AgentConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"available": True, "version": record.to_dict()}
+
+    @app.post("/api/agent/config")
+    def agent_config_save(
+        payload: AgentConfigUpdateRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        require_config_admin(access)
+        configuration = agent_config_or_503()
+        try:
+            saved = configuration.save(
+                payload.profile,
+                actor=access.principal_id,
+                note=payload.note,
+                base=configuration.active().profile,
+            )
+        except AgentConfigError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        LOGGER.info(
+            "Agent configuration saved as version %s by %s",
+            saved.version,
+            access.principal_id,
+        )
+        return {
+            "available": True,
+            "saved": saved.to_dict(),
+            "active": configuration.active().to_dict(),
+            "note": "The new configuration applies to subsequent requests.",
+        }
+
+    @app.post("/api/agent/config/rollback")
+    def agent_config_rollback(
+        payload: AgentConfigRollbackRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        require_config_admin(access)
+        configuration = agent_config_or_503()
+        try:
+            saved = configuration.rollback(
+                payload.version,
+                actor=access.principal_id,
+                note=payload.note,
+            )
+        except AgentConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "available": True,
+            "saved": saved.to_dict(),
+            "active": configuration.active().to_dict(),
+        }
 
     @app.post("/api/chat")
     def chat(

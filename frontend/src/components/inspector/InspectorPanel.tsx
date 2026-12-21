@@ -4,6 +4,7 @@ import type { ExecutionEvent } from '../../lib/execution'
 import type { StudioTraceDetail } from '../../api/studio'
 import type { UiMessage } from '../../api/types'
 import Icon from '../Icon'
+import InspectorAgentConfig from './InspectorAgentConfig'
 import InspectorKb from './InspectorKb'
 import {
   InspectorChatTab,
@@ -17,6 +18,7 @@ import {
 
 export type InspectorTabId =
   | 'chat'
+  | 'agent'
   | 'kb'
   | 'trace'
   | 'prompt'
@@ -27,6 +29,7 @@ export type InspectorTabId =
 
 const TABS: Array<{ id: InspectorTabId; label: string }> = [
   { id: 'chat', label: 'Chat' },
+  { id: 'agent', label: 'Agent' },
   { id: 'kb', label: 'Knowledge Base' },
   { id: 'trace', label: 'Execution Trace' },
   { id: 'prompt', label: 'Prompt' },
@@ -133,6 +136,7 @@ export default function InspectorPanel({
             traceError={traceError}
           />
         ) : null}
+        {activeTab === 'agent' ? <InspectorAgentConfig /> : null}
         {activeTab === 'kb' ? <InspectorKb /> : null}
         {activeTab === 'trace' ? (
           <InspectorTraceTab

@@ -10,6 +10,7 @@ interface ChatHeaderProps {
   demoMode: boolean
   executionOpen: boolean
   onToggleExecution: () => void
+  onOpenAgentConfig: () => void
   onMenu: () => void
   onNew: () => void
   theme: Theme
@@ -22,6 +23,7 @@ export default function ChatHeader({
   demoMode,
   executionOpen,
   onToggleExecution,
+  onOpenAgentConfig,
   onMenu,
   onNew,
   theme,
@@ -57,6 +59,16 @@ export default function ChatHeader({
           </StatusBadge>
         ) : null}
         <ThemeToggle theme={theme} onChange={onChangeTheme} />
+        <button
+          type="button"
+          className="chat-header__trace"
+          onClick={onOpenAgentConfig}
+          aria-label="Open agent configuration"
+          title="Configure the agent profile, instructions, tools, and model"
+        >
+          <Icon name="wrench" size={15} />
+          <span>Agent</span>
+        </button>
         <button
           type="button"
           className={classNames(

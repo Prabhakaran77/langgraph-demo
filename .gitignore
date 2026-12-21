@@ -46,3 +46,7 @@ frontend/build/
 
 # Agent knowledge-base durable snapshot and source files
 /agent_kb/
+
+# Agent configuration database
+/agent_config.db
+/agent_config.db-*
