@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
 import { queryStudioRetrieval } from '../../api/studio'
@@ -9,6 +9,7 @@ import type {
 } from '../../api/studio'
 import { classNames, truncate } from '../../lib/format'
 import { formatNumber, humanizeKey } from '../../lib/studio'
+import { readStageState, writeStageState } from '../../lib/stageState'
 import {
   EmptyState,
   InlineError,
@@ -23,6 +24,15 @@ interface RetrievalLabProps {
   document?: StudioUploadDocument
   configuredAvailable: boolean
   onResultChange?: (hasResult: boolean) => void
+}
+
+interface RetrievalSnapshot {
+  query: string
+  k: string
+  scope: 'document' | 'corpus'
+  technique: string
+  result: StudioRetrievalResponse | null
+  selectedHit: number
 }
 
 const TECHNIQUES = [
@@ -543,20 +553,50 @@ export default function RetrievalLab({
       embedding.provider &&
       embedding.provider !== 'fake',
   )
-  const [query, setQuery] = useState('How do I install the VPN client?')
-  const [k, setK] = useState('4')
-  const [scope, setScope] = useState<'document' | 'corpus'>('document')
-  const [technique, setTechnique] = useState('basic')
+  const snapshotKey = documentId ? `retrieval:${documentId}` : ''
+  const saved = useMemo(
+    () => (snapshotKey ? readStageState<RetrievalSnapshot>(snapshotKey) : null),
+    [snapshotKey],
+  )
+  const [query, setQuery] = useState(
+    saved?.query ?? 'How do I install the VPN client?',
+  )
+  const [k, setK] = useState(saved?.k ?? '4')
+  const [scope, setScope] = useState<'document' | 'corpus'>(
+    saved?.scope ?? 'document',
+  )
+  const [technique, setTechnique] = useState(saved?.technique ?? 'basic')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [result, setResult] = useState<StudioRetrievalResponse | null>(null)
-  const [selectedHit, setSelectedHit] = useState(0)
+  const [result, setResult] = useState<StudioRetrievalResponse | null>(
+    saved?.result ?? null,
+  )
+  const [selectedHit, setSelectedHit] = useState(saved?.selectedHit ?? 0)
   const requestRef = useRef(0)
   const onResultChangeRef = useRef(onResultChange)
+  const restoredRef = useRef(false)
 
   useEffect(() => {
     onResultChangeRef.current = onResultChange
   }, [onResultChange])
+
+  useEffect(() => {
+    if (!snapshotKey) return
+    writeStageState<RetrievalSnapshot>(snapshotKey, {
+      query,
+      k,
+      scope,
+      technique,
+      result,
+      selectedHit,
+    })
+  }, [snapshotKey, query, k, scope, technique, result, selectedHit])
+
+  useEffect(() => {
+    if (restoredRef.current || !snapshotKey) return
+    restoredRef.current = true
+    if (result) onResultChangeRef.current?.(Boolean(result.available))
+  }, [snapshotKey, result])
 
   function invalidate(): void {
     requestRef.current += 1

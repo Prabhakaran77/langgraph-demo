@@ -2717,3 +2717,59 @@ def test_retrieval_rejects_partial_real_embedding_coverage(
     )
     assert unscoped.status_code == 502
     assert "others do not" in unscoped.json()["detail"]
+
+
+def test_stage_reads_restore_persisted_results_without_reprocessing(
+    temp_db, monkeypatch
+) -> None:
+    """Navigating back and forth must only read persisted stage results."""
+
+    monkeypatch.delenv("ALLOW_LIVE_PROVIDER_CALLS", raising=False)
+    client = _client()
+    document = _upload(client)
+    doc_id = document["document_id"]
+
+    chunked = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": doc_id,
+            "strategies": ["recursive"],
+            "chunk_size": 80,
+            "chunk_overlap": 10,
+        },
+    )
+    assert chunked.status_code == 200, chunked.text
+    embedded = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"document_id": doc_id, "dimensions": [16]},
+    )
+    assert embedded.status_code == 200, embedded.text
+    vector_count = embedded.json()["vector_count"]
+    assert vector_count >= 1
+
+    first_detail = client.get(f"/api/studio/rag/documents/{doc_id}").json()
+    first_store = client.get("/api/studio/rag/vector-store").json()
+    chunk_ids = [item["chunk_id"] for item in first_detail["chunks"]]
+    stored_ids = [
+        item["chunk_id"]
+        for item in first_store["session"]["documents"][0]["vectors"]
+    ]
+    assert chunk_ids
+    assert stored_ids
+    assert first_detail["document"]["chunking"]["active_strategy"] == "recursive"
+    assert first_detail["document"]["chunking"]["chunk_size"] == 80
+    assert first_detail["document"]["chunking"]["chunk_overlap"] == 10
+    vectors_updated_at = first_detail["document"]["chunking"]["updated_at"]
+
+    # Navigating away and back (including a refresh) only re-reads state.
+    for _ in range(3):
+        detail = client.get(f"/api/studio/rag/documents/{doc_id}").json()
+        store = client.get("/api/studio/rag/vector-store").json()
+        assert [item["chunk_id"] for item in detail["chunks"]] == chunk_ids
+        assert detail["document"]["chunking"]["chunk_size"] == 80
+        assert detail["document"]["chunking"]["updated_at"] == vectors_updated_at
+        assert store["session"]["vector_count"] == vector_count
+        assert [
+            item["chunk_id"]
+            for item in store["session"]["documents"][0]["vectors"]
+        ] == stored_ids
