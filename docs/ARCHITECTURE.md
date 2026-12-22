@@ -203,8 +203,8 @@ builder.add_node("finalize", finalize_node)
 stateDiagram-v2
     [*] --> Planner
     Planner --> Executor
-    Executor --> Tools: last AI message has tool calls\nand iterations <= max
-    Executor --> Evaluator: no tool calls,\nor iteration limit reached
+    Executor --> Tools: tool calls and iterations remain
+    Executor --> Evaluator: no tool calls, or limit reached
     Tools --> Executor
     Evaluator --> Finalize: passed
     Evaluator --> Finalize: verification unavailable
