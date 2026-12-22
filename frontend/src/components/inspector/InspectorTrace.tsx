@@ -20,7 +20,7 @@ import type {
   StudioWorkflowResponse,
 } from '../../api/studio'
 import type { UiMessage } from '../../api/types'
-import { classNames } from '../../lib/format'
+import { classNames, errorText } from '../../lib/format'
 import {
   formatCostUsd,
   formatDateTime,
@@ -42,10 +42,6 @@ import {
   StatusPill,
   UnavailableLine,
 } from './InspectorShared'
-
-function errorText(caught: unknown, fallback: string): string {
-  return caught instanceof Error ? caught.message : fallback
-}
 
 // ---------------------------------------------------------------------------
 // Chat tab: pick any message and load its actual trace

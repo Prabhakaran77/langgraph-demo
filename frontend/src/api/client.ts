@@ -6,27 +6,10 @@ import type {
   SessionResponse,
 } from './types'
 
+import { readError } from './errors'
+
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 
-async function readError(response: Response): Promise<string> {
-  try {
-    const payload = (await response.json()) as { detail?: unknown }
-    if (typeof payload.detail === 'string') return payload.detail
-    if (Array.isArray(payload.detail)) {
-      return payload.detail
-        .map((item) =>
-          typeof item === 'object' && item && 'msg' in item
-            ? String((item as { msg?: unknown }).msg ?? '')
-            : String(item),
-        )
-        .filter(Boolean)
-        .join('; ')
-    }
-  } catch {
-    // Fall through to the status text.
-  }
-  return response.statusText || `Request failed with status ${response.status}`
-}
 
 export async function openSession(
   sessionId?: string,

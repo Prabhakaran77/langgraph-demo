@@ -1,49 +1,12 @@
-import { useState } from 'react'
 import type { ReactNode } from 'react'
 
 import { classNames } from '../../lib/format'
+import CopyButton from '../studio/CopyButton'
 import Icon from '../Icon'
 import { StudioPill } from '../studio/StudioUi'
 import type { Tone } from '../../lib/studio'
 
-export function CopyButton({
-  text,
-  label = 'Copy',
-}: {
-  text: string
-  label?: string
-}) {
-  const [copied, setCopied] = useState(false)
-  async function copy(): Promise<void> {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text)
-      } else {
-        const area = document.createElement('textarea')
-        area.value = text
-        area.style.position = 'fixed'
-        area.style.opacity = '0'
-        document.body.appendChild(area)
-        area.select()
-        document.execCommand('copy')
-        document.body.removeChild(area)
-      }
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1400)
-    } catch {
-      setCopied(false)
-    }
-  }
-  return (
-    <button
-      type="button"
-      className="studio__button studio__button--ghost studio__button--small"
-      onClick={() => void copy()}
-    >
-      {copied ? 'Copied' : label}
-    </button>
-  )
-}
+export { default as CopyButton } from '../studio/CopyButton'
 
 export function InspectorSection({
   title,

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 
+import CopyButton from './CopyButton'
 import {
   compareStudioVectors,
   createStudioVectorExperiment,
@@ -81,31 +82,6 @@ const SQL_EXAMPLES: Array<{ label: string; sql: string }> = [
   },
 ]
 
-function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
-  const [copied, setCopied] = useState(false)
-  function copy(): void {
-    if (!value || typeof navigator === 'undefined' || !navigator.clipboard) {
-      return
-    }
-    navigator.clipboard
-      .writeText(value)
-      .then(() => {
-        setCopied(true)
-        window.setTimeout(() => setCopied(false), 1500)
-      })
-      .catch(() => undefined)
-  }
-  return (
-    <button
-      type="button"
-      className="studio__button studio__button--ghost studio__button--small"
-      onClick={copy}
-      disabled={!value}
-    >
-      {copied ? 'Copied' : label}
-    </button>
-  )
-}
 
 function VectorGrid({ values, label }: { values: number[]; label: string }) {
   const [query, setQuery] = useState('')
@@ -171,7 +147,7 @@ function RecordDetail({
       </header>
       <div className="studio__row-between">
         <strong>Original chunk text</strong>
-        <CopyButton value={record.content || ''} label="Copy text" />
+        <CopyButton text={record.content || ''} label="Copy text" />
       </div>
       <pre className="studio__chunk-text">{record.content || 'Not captured'}</pre>
       <dl className="learn-facts">
@@ -203,7 +179,7 @@ function RecordDetail({
       <div className="studio__row-between">
         <strong>Embedding preview</strong>
         <CopyButton
-          value={JSON.stringify(record.vector_values ?? [])}
+          text={JSON.stringify(record.vector_values ?? [])}
           label="Copy full vector"
         />
       </div>

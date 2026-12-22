@@ -150,7 +150,7 @@ export function UnavailableNotice({
   )
 }
 
-export function AdminLockNotice({
+function AdminLockNotice({
   reason = 'Administrator role required.',
   title = 'Administrator only',
 }: {

@@ -20,16 +20,12 @@ import {
   cloneProfile,
   tokenEstimate,
 } from '../../lib/agentConfig'
-import { classNames } from '../../lib/format'
+import { classNames, errorText } from '../../lib/format'
 import { formatDateTime, formatNumber } from '../../lib/studio'
 import { InlineError, StudioPill } from '../studio/StudioUi'
 import { InspectorSection, UnavailableLine } from './InspectorShared'
 
 const AVATARS = ['spark', 'shield', 'user', 'wrench', 'chat', 'book', 'ticket']
-
-function errorText(caught: unknown, fallback: string): string {
-  return caught instanceof Error ? caught.message : fallback
-}
 
 function Toggle({
   label,

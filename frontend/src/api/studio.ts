@@ -6,29 +6,18 @@
  * only renders the response payloads returned by the backend.
  */
 
+import { readError as readSharedError } from './errors'
+
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 
-async function readError(response: Response): Promise<string> {
-  try {
-    const payload = (await response.json()) as { detail?: unknown }
-    if (typeof payload.detail === 'string') return payload.detail
-    if (Array.isArray(payload.detail)) {
-      return payload.detail
-        .map((item) =>
-          typeof item === 'object' && item && 'msg' in item
-            ? String((item as { msg?: unknown }).msg ?? '')
-            : String(item),
-        )
-        .filter(Boolean)
-        .join('; ')
-    }
-  } catch {
-    // Fall through to the status-based message.
-  }
-  if (response.status === 401) return 'Sign in to use AI Agent Studio.'
-  if (response.status === 403) return 'You do not have access to this Studio resource.'
-  if (response.status === 404) return 'Studio resource not found.'
-  return response.statusText || `Request failed with status ${response.status}`
+const STUDIO_ERROR_OVERRIDES: Record<number, string> = {
+  401: 'Sign in to use AI Agent Studio.',
+  403: 'You do not have access to this Studio resource.',
+  404: 'Studio resource not found.',
+}
+
+function readError(response: Response): Promise<string> {
+  return readSharedError(response, STUDIO_ERROR_OVERRIDES)
 }
 
 async function readJson<T>(response: Response): Promise<T> {

@@ -102,3 +102,8 @@ export function safeExternalUrl(value: string): string | null {
   }
   return null
 }
+
+/** Return a caught error's message, or a caller-provided fallback. */
+export function errorText(caught: unknown, fallback: string): string {
+  return caught instanceof Error ? caught.message : fallback
+}
