@@ -122,22 +122,22 @@ curl http://127.0.0.1:8000/api/health
 
 ```mermaid
 flowchart TD
-    B["Browser<br/>vanilla UI or React client"] -->|"HTTP + SSE"| A["FastAPI adapter<br/>auth · sessions · guardrails · rate limit · projection"]
-    A --> C["Agent configuration<br/>agent_config.db · profiles · versions"]
-    A --> G["LangGraph agent<br/>planner → executor → tools → evaluator → correction → finalize"]
-    A --> P["Platform services<br/>providers · approvals · audit · jobs · memory · MCP"]
-    G --> T["Tools<br/>tickets · VPN users · KB search · updates"]
-    G --> R["Retrieval<br/>FAISS default · pgvector optional"]
-    R --> AK[("Agent knowledge base<br/>agent_kb/")]
-    R --> F[("Shared corpus FAISS index<br/>faiss_index/ or pgvector")]
-    T --> D[("SQLite demo tables<br/>tickets · vpn_user_access")]
+    B["Browser: vanilla UI or React client"] -->|"HTTP/SSE"| A["FastAPI adapter: auth, sessions, guardrails, rate limit, projection"]
+    A --> C["Agent configuration: profiles and versions"]
+    A --> G["LangGraph agent: planner, executor, tools, evaluator, correction, finalize"]
+    A --> P["Platform services: providers, approvals, audit, jobs, memory, MCP"]
+    G --> T["Tools: tickets, VPN users, KB search, updates"]
+    G --> R["Retrieval: FAISS default, pgvector optional"]
+    R --> AK["Agent knowledge base"]
+    R --> F["Shared corpus FAISS index or pgvector"]
+    T --> D["SQLite demo tables: tickets, vpn_user_access"]
     P --> D
-    A --> S[("Durable sessions<br/>web_sessions")]
-    G --> CP[("Checkpoints<br/>SQLite default / PostgreSQL optional")]
-    P --> L[("Operation ledger<br/>SQLite or PostgreSQL")]
-    A --> ST["Agent Inspector<br/>traces · prompts · KB · performance"]
-    ST --> RS["RAG Studio<br/>separate learning environment"]
-    A --> O["Prometheus · OpenTelemetry · LangSmith"]
+    A --> S["Durable sessions: web_sessions"]
+    G --> CP["Checkpoints: SQLite default, PostgreSQL optional"]
+    P --> L["Operation ledger: SQLite or PostgreSQL"]
+    A --> ST["Agent Inspector: traces, prompts, KB, performance"]
+    ST --> RS["RAG Studio: separate learning environment"]
+    A --> O["Prometheus, OpenTelemetry, LangSmith"]
 ```
 
 The compiled graph is built by `support_agent.graph.build_agent()`. All LLM dependencies
@@ -147,7 +147,7 @@ are injectable, so tests use scripted models and never call a provider.
 
 ```mermaid
 flowchart TD
-    S([START]) --> P["Planner"]
+    S["START"] --> P["Planner"]
     P --> E["Executor"]
     E -->|"tool calls"| A["Approval check"]
     A -->|"decision recorded"| T["Tools"]
@@ -158,8 +158,8 @@ flowchart TD
     C -->|"replan"| P
     C -->|"retry"| E
     J -->|"judge unavailable"| F
-    F --> X([END])
-    A -.->|"sensitive: interrupt"| H["Admin decision"]
+    F --> X["END"]
+    A -.->|"sensitive action"| H["Admin decision"]
     H -.->|"resume"| A
 ```
 
@@ -198,15 +198,15 @@ checkpointer.
 
 ```mermaid
 flowchart LR
-    A["Corpus manifest"] --> B["Load PDF / Markdown / HTML"]
-    B --> C["Clean + chunk"]
+    A["Corpus manifest"] --> B["Load PDF, Markdown, HTML"]
+    B --> C["Clean and chunk"]
     C --> D["Embed"]
-    D --> E[("FAISS default<br/>or PostgreSQL + pgvector")]
+    D --> E["FAISS default or PostgreSQL with pgvector"]
     Q["User query"] --> F["Authorized retrieval"]
     E --> F
     F --> G["Retrieve top-k"]
-    G --> H["Tenant + ACL filter"]
-    H --> I["Citations + bounded context"]
+    G --> H["Tenant and ACL filter"]
+    H --> I["Citations and bounded context"]
     I --> J["Executor prompt"]
     J --> K["Answer with evidence"]
 ```
