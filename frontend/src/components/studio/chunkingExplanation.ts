@@ -57,7 +57,7 @@ export function strategyTagline(name: string): string {
   return STRATEGY_META[name]?.tagline ?? 'Chunking strategy'
 }
 
-export function effectiveNumber(value: number | null, fallback: number | null): number {
+function effectiveNumber(value: number | null, fallback: number | null): number {
   return value ?? fallback ?? 0
 }
 

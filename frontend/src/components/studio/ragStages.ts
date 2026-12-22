@@ -34,7 +34,7 @@ export interface RagStageInputs {
   embeddingDirty: boolean
 }
 
-export const RAG_STAGES: RagStageDefinition[] = [
+const RAG_STAGES: RagStageDefinition[] = [
   {
     id: 'upload',
     label: 'Upload',

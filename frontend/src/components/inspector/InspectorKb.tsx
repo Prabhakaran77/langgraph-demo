@@ -44,7 +44,7 @@ import {
   toggleExpandedChunk,
 } from '../../lib/chunkViewer'
 import type { ChunkViewMode } from '../../lib/chunkViewer'
-import { classNames } from '../../lib/format'
+import { classNames, errorText } from '../../lib/format'
 import { formatBytes, formatDateTime, formatNumber } from '../../lib/studio'
 import Icon from '../Icon'
 import { EmptyState, InlineError, KeyValueList, StudioPill } from '../studio/StudioUi'
@@ -68,10 +68,6 @@ const STRATEGIES = [
 ]
 
 type KbSubView = 'documents' | 'chunks' | 'embeddings' | 'vectors'
-
-function errorText(caught: unknown, fallback: string): string {
-  return caught instanceof Error ? caught.message : fallback
-}
 
 function FileUpload({
   onUploaded,

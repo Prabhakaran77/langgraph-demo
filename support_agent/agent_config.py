@@ -622,13 +622,14 @@ class AgentConfigStore:
             validated = coerce_profile(profile.to_dict())
         else:
             validated = coerce_profile(profile, base=base)
+        created_at = _now_iso()
         with self._lock, self._connect() as conn:
             cursor = conn.execute(
                 "INSERT INTO agent_config_versions "
                 "(profile_json, created_at, created_by, note) VALUES (?, ?, ?, ?)",
                 (
                     json.dumps(validated.to_dict(), sort_keys=True),
-                    _now_iso(),
+                    created_at,
                     str(actor or "unknown")[:128],
                     str(note or "")[:400],
                 ),
@@ -642,7 +643,7 @@ class AgentConfigStore:
         return AgentConfigVersion(
             version=version,
             profile=validated,
-            created_at=_now_iso(),
+            created_at=created_at,
             created_by=str(actor or "unknown"),
             note=str(note or ""),
             active=True,

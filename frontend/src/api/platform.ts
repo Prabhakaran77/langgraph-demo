@@ -1,3 +1,5 @@
+import { readError as readSharedError } from './errors'
+
 import type {
   ApprovalItem,
   AuditItem,
@@ -7,17 +9,14 @@ import type {
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 
-async function readError(response: Response): Promise<string> {
-  try {
-    const payload = (await response.json()) as { detail?: unknown }
-    if (typeof payload.detail === 'string') return payload.detail
-  } catch {
-    // Fall through to a generic message.
-  }
-  if (response.status === 401) return 'Sign in to view the platform console.'
-  if (response.status === 403) return 'Administrator access is required.'
-  if (response.status === 503) return 'Platform services are not configured.'
-  return response.statusText || `Request failed with status ${response.status}`
+const PLATFORM_ERROR_OVERRIDES: Record<number, string> = {
+  401: 'Sign in to view the platform console.',
+  403: 'Administrator access is required.',
+  503: 'Platform services are not configured.',
+}
+
+function readError(response: Response): Promise<string> {
+  return readSharedError(response, PLATFORM_ERROR_OVERRIDES)
 }
 
 async function readJson<T>(response: Response): Promise<T> {

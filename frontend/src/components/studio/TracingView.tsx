@@ -1,3 +1,4 @@
+import { errorText } from '../../lib/format'
 import { useState } from 'react'
 
 import { getStudioTrace, listStudioTraces } from '../../api/studio'
@@ -18,10 +19,6 @@ import {
   UnavailableNotice,
 } from './StudioUi'
 import { useStudioResource } from './useStudioResource'
-
-function errorText(caught: unknown, fallback: string): string {
-  return caught instanceof Error ? caught.message : fallback
-}
 
 function traceStatusLabel(status: string): string {
   switch (status.toLowerCase()) {
