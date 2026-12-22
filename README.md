@@ -30,47 +30,29 @@ Get the demo running in about five minutes.
 git clone https://github.com/Prabhakaran77/langgraph-demo.git
 cd langgraph-demo
 
-# 2. Python environment (3.10+; 3.12 used by the container image)
+# 2. Python environment (3.10+)
 python3 -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 
 # 3. Dependencies
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.txt
 
-# 4. Configuration
+# 4. Configuration: add your Gemini API key
 cp .env.example .env                # Windows: copy .env.example .env
 #    Edit .env and set GEMINI_API_KEY to your Google Gemini key.
-#    Keep the RETRIEVAL_* values for the CLI; the loopback web server can also
-#    use the local development identity.
 
-# 5. Demo database (tickets + VPN users)
+# 5. Demo database
 python init_db.py
 
-# 6. Run
-python web_app.py                  # http://127.0.0.1:8000
+# 6. Start
+python web_app.py
 ```
 
-Open <http://127.0.0.1:8000> and send `Hi`, then try
+Open <http://127.0.0.1:8000> and send `Hi`, then ask
 `How do I install the VPN on Windows?`.
 
-Optional React UI (recommended for Agent Configuration and RAG Studio):
-
-```bash
-# in a second terminal
-cd frontend
-npm install
-npm run dev                        # http://127.0.0.1:5173
-```
-
-Verify the backend at any time:
-
-```bash
-curl http://127.0.0.1:8000/api/health
-```
-
-> The committed `faiss_index/` means no embedding rebuild is needed to start.
-> If you change the corpus or embedding model, see
-> [Knowledge base index](#knowledge-base-index).
+That is all you need. The React frontend, PostgreSQL, Docker, and test tooling are
+optional: see [Optional setup](#optional-setup).
 
 ---
 
@@ -270,125 +252,88 @@ before executing.
 
 ## Prerequisites
 
-| Requirement | Mandatory? | Notes |
-| --- | --- | --- |
-| Python **3.10+** | Yes | 3.12 is what the Docker image uses. |
-| Git | Yes | To clone the repository. |
-| A Google **Gemini API key** | Yes for live chat and default embeddings | Set `GEMINI_API_KEY`. Without it, the UI starts but model calls fail. |
-| Node.js 22 + npm | Only for the React frontend | The frontend Dockerfile uses `node:22-alpine`. |
-| Docker + Docker Compose | Optional | PostgreSQL/pgvector and container runs. |
-| PostgreSQL 17 + pgvector | Optional | Only for the pgvector path, persistent Studio vectors, or PostgreSQL checkpoints. |
-| Ollama | Optional | Local embeddings (`nomic-embed-text`) when configured. |
+**Required**
 
-**Operating systems:** the project is developed on macOS and Linux (Docker/CI). The
-Python code is cross-platform; Windows users should use the `.venv\Scripts\activate`
-command and may need a C++/OpenMP runtime for `faiss-cpu` if the wheel cannot load.
+- Python **3.10+** (3.12 is used by the Docker image)
+- Git
+- A Google **Gemini API key** for live chat and the default embeddings
+
+**Optional**
+
+- Node.js 22 + npm - React frontend
+- Docker + Docker Compose - PostgreSQL/pgvector or container runs
+- PostgreSQL 17 + pgvector - pgvector storage and retrieval
+- Ollama - local embeddings
+
+The project is developed on macOS and Linux. On Windows, activate the virtual
+environment with `.venv\Scripts\activate`.
 
 ---
 
 ## Installation and setup
 
-### Step 1: Clone the repository
+The [Quick Start](#quick-start) is the complete required setup. This is what each
+command does:
+
+| Step | What it does |
+| --- | --- |
+| Clone the repository | Downloads the project. |
+| Create and activate a virtual environment | Creates an isolated Python environment. |
+| Install the backend dependencies | Installs everything needed to run the app. |
+| Create `.env` and set `GEMINI_API_KEY` | Configures your local API key. |
+| Initialize the demo database | Creates the SQLite database and sample VPN users. |
+| Start the server | Serves the API and the built-in web UI on port 8000. |
+
+The committed `faiss_index/` is ready to use, so you do not need to generate embeddings
+to start. The demo database is additive, so existing tickets and VPN users are preserved
+when you run `init_db.py` again.
+
+### Optional setup
+
+Everything in this section is optional. The application runs without it.
+
+#### OPTIONAL: React frontend
+
+The built-in UI is served at <http://127.0.0.1:8000>. The React client adds Agent
+Configuration, the Agent Inspector, and RAG Studio.
 
 ```bash
-git clone https://github.com/Prabhakaran77/langgraph-demo.git
-cd langgraph-demo
+cd frontend
+npm install
+npm run dev                        # http://127.0.0.1:5173
 ```
 
-### Step 2: Project directory
+The Vite dev server proxies `/api`, `/health`, and `/static` to port 8000, so keep the
+backend running.
 
-The project root contains the backend (`support_agent/`, `web_app.py`,
-`tech_support_agent.py`), the React client (`frontend/`), the corpus (`corpus/`), the
-committed FAISS index (`faiss_index/`), and documentation (`docs/`).
+#### OPTIONAL: PostgreSQL + pgvector
 
-### Step 3: Create a virtual environment
-
-**macOS / Linux**
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-**Windows (PowerShell)**
-
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-```
-
-### Step 4: Install dependencies
-
-The repository uses pinned `requirements.txt` files (also mirrored in
-`pyproject.toml`).
-
-```bash
-pip install -r requirements.txt
-pip install -r requirements-dev.txt   # pytest, ruff, httpx (test client)
-```
-
-### Step 5: Configure environment variables
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env`. Minimum for a local demo:
-
-```dotenv
-GEMINI_API_KEY=your-gemini-api-key
-```
-
-Keep the `RETRIEVAL_*` identity values if you plan to use the CLI. The loopback web
-server can synthesize a local development identity when they are absent. See
-[Configuration reference](#configuration-reference) for every variable.
-
-### Step 6: Configure the database and vector store
-
-```bash
-python init_db.py        # creates/upgrades support_demo.db and seeds demo VPN users
-```
-
-This is additive (`CREATE TABLE IF NOT EXISTS`, `INSERT OR IGNORE`), so existing data is
-preserved. The committed `faiss_index/` works out of the box.
-
-Optional PostgreSQL + pgvector:
+Only needed for the pgvector retrieval path or persistent RAG Studio vectors.
 
 ```bash
 docker compose up -d postgres
-# DATABASE_URL and POSTGRES_PASSWORD in .env (see .env.example)
+# Set POSTGRES_PASSWORD and DATABASE_URL in .env (see .env.example).
 ```
 
-Migrations for the vector tables run automatically the first time a vector feature
-accesses the database.
+The vector-table migrations run automatically the first time a vector feature uses the
+database.
 
-### Step 7: Start the application
+#### OPTIONAL: Docker
+
+To run the whole stack in containers, see [Deployment](#deployment).
+
+#### OPTIONAL: Tests and development tools
 
 ```bash
-# Backend + vanilla UI
-python web_app.py                 # http://127.0.0.1:8000
-
-# React client (second terminal, optional)
-cd frontend
-npm install
-npm run dev                       # http://127.0.0.1:5173
+pip install -r requirements-dev.txt   # pytest, ruff, httpx
 ```
 
-Development reload for the backend:
+See [Running tests](#running-tests) for the test commands.
 
-```bash
-uvicorn web_app:app --reload
-```
+#### OPTIONAL: Advanced configuration
 
-### Step 8: Verify it works
-
-```bash
-curl http://127.0.0.1:8000/api/health
-```
-
-Expected: JSON with `"status": "ok"`, the configured model, `"checkpointed": true`, and
-session information. Then open the UI and send `Hi` (a plain greeting) followed by
-`How do I install the VPN on Windows?` (a knowledge-base question).
+Every environment variable, with comments, is documented in `.env.example`. The most
+common settings are summarized in [Configuration reference](#configuration-reference).
 
 ---
 
@@ -507,95 +452,31 @@ POST /api/agent/config/rollback  restore a version as a new active version (admi
 
 ## Configuration reference
 
-Copy `.env.example` to `.env`. Never commit `.env`.
+Configuration lives in `.env` (copy `.env.example`). Never commit `.env`.
+
+For the basic demo, only one value is required:
 
 ```dotenv
-# --- Required for live chat / default embeddings ---
 GEMINI_API_KEY=your-gemini-api-key
-
-# --- Chat model (optional overrides) ---
-GEMINI_MODEL=gemini-3.1-flash-lite
-# Leave empty if the model rejects thinking_level="minimal".
-GEMINI_THINKING_LEVEL=
-
-# --- OpenAI-compatible embedding endpoint (only for that adapter) ---
-OPENAI_API_KEY=
-
-# --- Application ---
-LOG_LEVEL=INFO
-SUPPORT_DB_PATH=support_demo.db
-SUPPORT_DEMO_SELF_CORRECTION=false
-WEB_HOST=127.0.0.1
-WEB_PORT=8000
-
-# --- Durable execution (web runtime defaults to on) ---
-NEXUS_DURABLE_EXECUTION=1
-NEXUS_SESSION_DB=support_sessions.db
-NEXUS_CHECKPOINT_DSN=            # falls back to DATABASE_URL when set
-PLATFORM_DATABASE_URL=
-
-# --- Agent-owned storage (separate from RAG Studio) ---
-NEXUS_AGENT_KB_DIR=agent_kb      # default: ./agent_kb
-NEXUS_AGENT_CONFIG_DB=agent_config.db
-
-# --- Explicit identity for the CLI and local web app ---
-RETRIEVAL_TENANT_ID=demo
-RETRIEVAL_PRINCIPAL_ID=local-employee
-RETRIEVAL_ACL_TAGS=employee,admin
-
-# --- Loopback-only local web identity fallback (never production) ---
-NEXUS_LOCAL_DEV=
-NEXUS_LOCAL_TENANT_ID=demo
-NEXUS_LOCAL_PRINCIPAL_ID=local-developer
-NEXUS_LOCAL_ACL_TAGS=employee,admin
-
-# --- HITL (defaults to provision_vpn_user,update_ticket) ---
-NEXUS_HITL_ENABLED=1
-NEXUS_HITL_TOOLS=
-
-# --- Retrieval / embeddings ---
-RETRIEVAL_BACKEND=faiss
-RETRIEVAL_FALLBACK_ENABLED=false
-RETRIEVAL_K=4
-# EMBEDDING_PROVIDER=gemini
-# EMBEDDING_ADAPTER=google
-# EMBEDDING_MODEL=gemini-embedding-2
-# EMBEDDING_DIM=1536
-# EMBEDDING_PROVIDER=ollama
-# EMBEDDING_MODEL=nomic-embed-text
-# EMBEDDING_DIM=768
-# OLLAMA_BASE_URL=http://127.0.0.1:11434
-ALLOW_LIVE_PROVIDER_CALLS=0
-NEXUS_RAG_CACHE=0
-NEXUS_ITERATIVE_RAG=0
-NEXUS_OKF_BUNDLE=
-
-# --- PostgreSQL + pgvector (optional) ---
-POSTGRES_DB=nexus
-POSTGRES_USER=nexus
-POSTGRES_PASSWORD=replace-with-a-local-password
-DATABASE_URL=postgresql://nexus:replace-with-a-local-password@127.0.0.1:5432/nexus
-TEST_DATABASE_URL=postgresql://nexus:replace-with-a-local-password@127.0.0.1:5432/nexus_test
-RAG_SCHEMA=nexus
-
-# --- Auth (staging/production) ---
-NEXUS_ENV=development
-NEXUS_OIDC_ISSUER=
-NEXUS_OIDC_CLIENT_ID=
-NEXUS_OIDC_CLIENT_SECRET=
-NEXUS_OIDC_REDIRECT_URI=
-NEXUS_SESSION_SECRET=            # at least 32 random characters
-NEXUS_OIDC_COOKIE_SECURE=1
-NEXUS_OIDC_ALLOW_HTTP=0
-
-# --- Optional observability ---
-LANGCHAIN_TRACING_V2=false
-LANGCHAIN_API_KEY=
-LANGCHAIN_PROJECT=nexus-vpn-support
 ```
 
-`GEMINI_API_KEY` is the only variable required for the default live chat and embedding
-path. Everything else has a working default for local development.
+Common optional settings:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Chat model |
+| `GEMINI_THINKING_LEVEL` | `minimal` | Set empty if the model rejects it |
+| `SUPPORT_DB_PATH` | `support_demo.db` | Demo SQLite database |
+| `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `8000` | Web server bind address and port |
+| `RETRIEVAL_TENANT_ID` / `RETRIEVAL_PRINCIPAL_ID` / `RETRIEVAL_ACL_TAGS` | unset | Explicit identity for the CLI and local web app |
+| `NEXUS_LOCAL_DEV` | automatic on loopback | Local development identity fallback (never production) |
+| `NEXUS_HITL_ENABLED` | `1` | Human approval for sensitive tools |
+| `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` / `EMBEDDING_DIM` | Gemini / `gemini-embedding-2` / `1536` | Embedding configuration |
+| `DATABASE_URL` | unset | Enables PostgreSQL + pgvector storage |
+| `LANGCHAIN_TRACING_V2` / `LANGCHAIN_API_KEY` | off | Optional LangSmith tracing |
+
+Every variable, including OIDC, retrieval, budget, and observability settings, is
+documented with comments in [`.env.example`](.env.example).
 
 ---
 
@@ -800,15 +681,6 @@ npm run lint      # oxlint
 npm run build     # tsc -b && vite build
 ```
 
-### Everything
-
-```bash
-# backend
-.venv/bin/python -m pytest -o addopts="" -q
-# frontend
-cd frontend && npm test && npm run lint && npm run build
-```
-
 CI (`.github/workflows/ci.yml`) runs ruff, a secret scan, the backend suite, the
 evaluation gate, the performance smoke test, framework parity, the M13 gate, and the
 frontend lint/test/build plus container build smoke.
@@ -817,21 +689,21 @@ frontend lint/test/build plus container build smoke.
 
 ## Troubleshooting
 
-| Symptom | Cause | Fix |
-| --- | --- | --- |
-| `401 Authentication required` | No access context (non-loopback client, or missing `RETRIEVAL_*`) | Set `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, `RETRIEVAL_ACL_TAGS`, or use loopback with the local dev identity. Never use the fallback in production. |
-| `403` on a Studio/admin action | Access lacks the `admin` ACL tag | Use an identity with `admin`, or the local fallback that includes it. |
-| `GEMINI_API_KEY` missing / provider auth error | No API key in `.env` | Set a valid `GEMINI_API_KEY` and restart. |
-| Model rejects `thinking_level` | Some Gemini models do not accept `minimal` | Set `GEMINI_THINKING_LEVEL=` (empty) or a compatible model. |
-| `Knowledge base index is stale` warning | Corpus/manifest or embedding model changed | Run `python build_knowledge_base.py`, or set `NEXUS_AUTO_REFRESH_KB=1` (makes real embedding calls). |
-| `PostgreSQL/pgvector is unavailable` | `DATABASE_URL` set but database down/misconfigured | `docker compose up -d postgres`; verify `POSTGRES_PASSWORD` and `DATABASE_URL`. |
-| Embedding dimension mismatch | `EMBEDDING_DIM` differs from the vector column | Use a matching model/dimension or a fresh schema. |
-| FAISS `libomp.dylib` error on macOS | OpenMP runtime missing | `brew install libomp` (common macOS fix). |
-| `Address already in use` on port 8000 | Another server is running | `WEB_PORT=8001 python web_app.py`; update the Vite proxy if you use the React UI. |
-| Frontend gets CORS/404 on `/api` | Backend not running on port 8000 | Start `python web_app.py`; Vite proxies to 8000. |
-| `semantic` chunking error | The strategy is listed but not implemented | Use `recursive`, `fixed`, `heading`, `sentence`, `structure`, `sliding_window`, `parent_child`, or `semantic_embedding`. |
-| Ticket creation blocked / placeholder name | Business rule | Provide the employee's real full name. |
-| Tests skip PostgreSQL/live tests | `TEST_DATABASE_URL` / `RUN_LIVE_TESTS` not set | Configure them (see [Running tests](#running-tests)). |
+Common setup and startup problems:
+
+| Symptom | Fix |
+| --- | --- |
+| `GEMINI_API_KEY` missing or provider auth error | Set a valid `GEMINI_API_KEY` in `.env` and restart the server. |
+| Model rejects `thinking_level` | Set `GEMINI_THINKING_LEVEL=` (empty) or use a compatible model. |
+| `401 Authentication required` | Set `RETRIEVAL_TENANT_ID`, `RETRIEVAL_PRINCIPAL_ID`, and `RETRIEVAL_ACL_TAGS`, or use loopback with the local development identity. Never use the fallback in production. |
+| `403` on a Studio or admin action | The identity needs the `admin` ACL tag. |
+| `Address already in use` on port 8000 | Stop the other server or run `WEB_PORT=8001 python web_app.py` (then update the Vite proxy if you use the React UI). |
+| Frontend gets 404 on `/api` | Start the backend on port 8000; Vite proxies to it. |
+| FAISS `libomp.dylib` error on macOS | Install the OpenMP runtime: `brew install libomp`. |
+| `Knowledge base index is stale` warning | Run `python build_knowledge_base.py`, or set `NEXUS_AUTO_REFRESH_KB=1` (makes real embedding calls). |
+
+For database, deployment, and other operational issues, see
+[`docs/SETUP_AND_OPERATIONS.md`](docs/SETUP_AND_OPERATIONS.md).
 
 ---
 
@@ -907,8 +779,8 @@ health/readiness endpoints. Logs avoid prompts, raw tool output, and secrets.
 ### Local
 
 ```bash
-python web_app.py                 # http://127.0.0.1:8000
-uvicorn web_app:app --reload       # development reload
+# Development reload (the normal start command is in Quick Start)
+uvicorn web_app:app --reload
 ```
 
 ### Containers
