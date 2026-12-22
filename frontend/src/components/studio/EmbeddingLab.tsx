@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
 import {
@@ -8,6 +8,7 @@ import {
   getStudioEmbeddingModels,
   getStudioOllamaPull,
   getStudioTokenRepresentations,
+  getStudioVectorStore,
   runStudioEmbeddingInfluence,
   runStudioEmbeddingSimilarity,
   startStudioOllamaPull,
@@ -48,6 +49,9 @@ import {
 } from './StudioUi'
 import SaveExperimentForm from './SaveExperimentForm'
 import EmbeddingConcept from './learning/EmbeddingConcept'
+import { preferredModelId } from './embeddingModelSelection'
+import { restoredEmbeddings } from './ragStageRestore'
+import type { RestoredEmbeddingSummary } from './ragStageRestore'
 
 const MAX_INFLUENCE_WORDS = 24
 const EMBEDDING_TEXT_LIMIT = 8000
@@ -666,28 +670,6 @@ function fullChunkContent(
   return chunk.content_full || chunk.content
 }
 
-function preferredModelId(models: StudioEmbeddingModel[]): string {
-  const semantic = models.filter(
-    (item) => item.available && item.provider !== 'fake',
-  )
-  // Gemini is the primary real provider; local Ollama models come next.
-  const gemini = semantic.find(
-    (item) => item.provider === 'gemini' && item.model === 'gemini-embedding-2',
-  ) ?? semantic.find((item) => item.provider === 'gemini')
-  const nomic = semantic.find(
-    (item) =>
-      item.provider === 'ollama' &&
-      item.model.split(':')[0] === 'nomic-embed-text',
-  )
-  const ollama = semantic.find((item) => item.provider === 'ollama')
-  return (
-    (gemini ?? nomic ?? ollama ?? semantic[0])?.id ??
-    models.find((item) => item.available)?.id ??
-    models[0]?.id ??
-    ''
-  )
-}
-
 function defaultDimensionInput(
   model?: StudioEmbeddingModel,
   storageDimensions?: number,
@@ -821,6 +803,10 @@ export default function EmbeddingLab({
   const [genError, setGenError] = useState('')
   const [lastRun, setLastRun] = useState<StudioEmbeddingGenerateResponse | null>(null)
   const [copiedChunkId, setCopiedChunkId] = useState('')
+  const [restoredSummary, setRestoredSummary] =
+    useState<RestoredEmbeddingSummary | null>(null)
+  const restoredModelRef = useRef<{ provider: string; model: string } | null>(null)
+  const restoredModelApplied = useRef(false)
 
   const [influence, setInfluence] = useState<StudioEmbeddingInfluence | null>(null)
   const [influenceBusy, setInfluenceBusy] = useState(false)
@@ -902,6 +888,38 @@ export default function EmbeddingLab({
     }
   }, [documentId, hasChunks])
 
+  // Restore embeddings that were already generated and stored for this
+  // document. This reads backend state only; it never regenerates anything.
+  useEffect(() => {
+    if (!documentId) return
+    let active = true
+    getStudioVectorStore()
+      .then((store) => {
+        if (!active) return
+        const entry = (store.session?.documents ?? []).find(
+          (item) =>
+            item.document_id === documentId || item.upload_id === documentId,
+        )
+        const restored = restoredEmbeddings(entry)
+        if (!restored) return
+        setVectorsByChunk((current) =>
+          Object.keys(current).length ? current : restored.vectors,
+        )
+        restoredModelRef.current = {
+          provider: restored.summary.provider,
+          model: restored.summary.model,
+        }
+        setRestoredSummary(restored.summary)
+      })
+      .catch(() => {
+        // Stored embeddings could not be read; nothing is cleared and no
+        // generation is triggered.
+      })
+    return () => {
+      active = false
+    }
+  }, [documentId])
+
   const models = modelsData?.models ?? EMPTY_MODELS
   const selectedModel = models.find((item) => item.id === selectedModelId)
   const selectedModelProvider = selectedModel?.provider
@@ -927,6 +945,20 @@ export default function EmbeddingLab({
     if (!current) return
     setDimensionInput(defaultDimensionInput(current, storageDimensions))
   }, [selectedModelId, models, storageDimensions])
+
+  // Select the model that produced the restored embeddings, once the model
+  // catalog is available. This is a selection only; it never regenerates.
+  useEffect(() => {
+    const target = restoredModelRef.current
+    if (!target || restoredModelApplied.current || !models.length) return
+    const match = models.find(
+      (item) =>
+        item.provider === target.provider && item.model === target.model,
+    )
+    if (!match) return
+    restoredModelApplied.current = true
+    setSelectedModelId(match.id)
+  }, [models])
 
   useEffect(() => {
     if (
@@ -1168,8 +1200,9 @@ export default function EmbeddingLab({
       for (const item of result.results) {
         next[item.chunk_id] = item
       }
-      setVectorsByChunk(next)
+      setVectorsByChunk((current) => ({ ...current, ...next }))
       setLastRun(result)
+      setRestoredSummary(null)
       if (result.persisted) {
         onEmbeddingDirtyChange?.(false)
         onEmbeddingsPersisted?.(result)
@@ -1401,6 +1434,26 @@ export default function EmbeddingLab({
         </div>
       ) : null}
 
+      {restoredSummary ? (
+        <div className="learn-note learn-note--info" role="status">
+          <strong>Saved embeddings restored</strong>
+          <p>
+            {formatNumber(restoredSummary.count)} embedding record(s) for{' '}
+            {documentLabel}
+            {restoredSummary.model
+              ? ` · ${restoredSummary.provider}/${restoredSummary.model}`
+              : ''}
+            {restoredSummary.dimensions
+              ? ` · ${formatNumber(restoredSummary.dimensions)} dimensions`
+              : ''}
+            {restoredSummary.persistent
+              ? ' · stored in pgvector'
+              : ' · stored in this session'}
+            . Nothing was regenerated.
+          </p>
+        </div>
+      ) : null}
+
       {VISUAL_LEARNING_ENABLED ? <EmbeddingConcept /> : null}
 
       <section className="learn-panel">        <header className="learn-panel__head">
@@ -1536,9 +1589,9 @@ export default function EmbeddingLab({
 
             {!realModels.length && !OFFLINE_HASHING_ENABLED ? (
               <EmptyState title="No real embedding model is available.">
-                Connect a semantic embedding provider (Gemini or an optional
-                local model) to embed text. Offline hashing is disabled by
-                configuration.
+                Start local Ollama with an embedding model such as
+                nomic-embed-text, or connect Gemini, to embed text. Offline
+                hashing is disabled by configuration.
               </EmptyState>
             ) : null}
 
@@ -1585,7 +1638,8 @@ export default function EmbeddingLab({
                 <strong>Offline test embedding selected</strong>
                 <p>
                   The vectors below come from a deterministic hash, not a
-                  semantic model. Choose a Gemini model for real embeddings.
+                  semantic model. Choose a local Ollama or Gemini model for
+                  real embeddings.
                 </p>
               </div>
             ) : null}
@@ -1652,7 +1706,7 @@ export default function EmbeddingLab({
 
             {ollamaProvider ? (
               <details className="studio__details embed-provider-details">
-                <summary>Optional local provider: Ollama models &amp; downloads</summary>
+                <summary>Local provider: Ollama models &amp; downloads</summary>
                 {!ollamaProvider.reachable ? (
                   <p className="learn-note learn-note--warn">
                     {ollamaProvider.reason} {ollamaProvider.setup}

@@ -11,6 +11,7 @@ import type {
 } from '../../api/studio'
 import { classNames } from '../../lib/format'
 import { formatNumber, humanizeKey } from '../../lib/studio'
+import { readStageState, writeStageState } from '../../lib/stageState'
 import { useStudioResource } from './useStudioResource'
 import {
   EmptyState,
@@ -124,11 +125,28 @@ export default function RagExperimentsStage({
       ? listStudioExperiments(undefined, documentId)
       : Promise.resolve(EMPTY_EXPERIMENTS),
   )
-  const [selected, setSelected] = useState<string[]>([])
-  const [comparison, setComparison] = useState<StudioExperimentCompare | null>(null)
+  const [selected, setSelected] = useState<string[]>(() => {
+    const saved = readStageState<{ selected?: string[] }>(
+      `experiments:${documentId}`,
+    )
+    return saved?.selected ?? []
+  })
+  const [comparison, setComparison] = useState<StudioExperimentCompare | null>(
+    () => {
+      const saved = readStageState<{ comparison?: StudioExperimentCompare }>(
+        `experiments:${documentId}`,
+      )
+      return saved?.comparison ?? null
+    },
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const onCountRef = useRef(onExperimentCountChange)
+
+  useEffect(() => {
+    if (!documentId) return
+    writeStageState(`experiments:${documentId}`, { selected, comparison })
+  }, [documentId, selected, comparison])
 
   useEffect(() => {
     onCountRef.current = onExperimentCountChange

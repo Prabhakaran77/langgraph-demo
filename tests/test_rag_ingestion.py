@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import json
+import urllib.request
 from pathlib import Path
 
 import pytest
 
+from ingest_corpus import _parser, _settings
 from ingest_corpus import main as ingest_main
 from support_agent.rag.chunking import ChunkingError, chunk_document
 from support_agent.rag.embeddings import (
     BudgetedEmbeddingProvider,
     EmbeddingBudgetExceeded,
+    EmbeddingError,
     FakeEmbeddingProvider,
     LiveProviderBlocked,
     OllamaEmbeddingProvider,
     build_embedding_provider,
+    resolve_embedding_dimensions,
 )
 from support_agent.rag.ingest import ingest_manifest
 from support_agent.rag.loaders import load_document
@@ -371,3 +376,233 @@ def test_document_spec_requires_a_resolved_source_path(tmp_path: Path) -> None:
 
     with pytest.raises(LoaderError, match="no resolved path"):
         load_document(spec)
+
+
+class _FakeResponse:
+    def __init__(self, payload: object) -> None:
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        return False
+
+
+def _ollama_probe_urlopen(dimensions: int, calls: list[str] | None = None):
+    def fake_urlopen(request: object, timeout: float | None = None):
+        del timeout
+        url = str(getattr(request, "full_url", ""))
+        if calls is not None:
+            calls.append(url)
+        if url.endswith("/api/embed"):
+            body = json.loads(getattr(request, "data", b"{}").decode("utf-8"))
+            inputs = body.get("input") or []
+            if isinstance(inputs, str):
+                inputs = [inputs]
+            return _FakeResponse(
+                {
+                    "model": body.get("model"),
+                    "embeddings": [
+                        [1.0 / max(1, dimensions)] * dimensions
+                        for _ in inputs
+                    ],
+                }
+            )
+        if url.endswith("/api/show"):
+            return _FakeResponse(
+                {
+                    "capabilities": ["embedding"],
+                    "model_info": {
+                        "nomic-bert.embedding_length": dimensions
+                    },
+                }
+            )
+        raise OSError(f"unexpected url: {url}")
+
+    return fake_urlopen
+
+
+class _RecordingStore:
+    def __init__(self, dimension: int) -> None:
+        self.dimension = dimension
+        self.started: list[dict] = []
+        self.upserted: list[dict] = []
+        self.finished: list[dict] = []
+
+    def start_ingestion_run(self, **kwargs: object) -> None:
+        self.started.append(dict(kwargs))
+
+    def cached_embeddings(self, texts, provider) -> list[list[float]]:
+        assert provider.dimensions == self.dimension
+        return [[0.1] * self.dimension for _ in texts]
+
+    def upsert_document(
+        self,
+        document,
+        chunks,
+        embeddings,
+        *,
+        strategy: str,
+        model: str,
+        dimension: int,
+        corpus_version: str = "",
+    ) -> dict:
+        self.upserted.append(
+            {
+                "chunks": len(chunks),
+                "embeddings": len(embeddings),
+                "strategy": strategy,
+                "model": model,
+                "dimension": dimension,
+                "corpus_version": corpus_version,
+            }
+        )
+        return {"status": "inserted", "chunks": len(chunks)}
+
+    def finish_ingestion_run(self, run_id: str, **kwargs: object) -> None:
+        self.finished.append({"run_id": run_id, **kwargs})
+
+
+def test_settings_default_ollama_model_and_dimension() -> None:
+    settings = RagSettings.from_env({"EMBEDDING_PROVIDER": "ollama"})
+    assert settings.embedding_provider == "ollama"
+    assert settings.embedding_model == "nomic-embed-text"
+    assert settings.embedding_dim == 768
+    assert settings.ollama_base_url == "http://127.0.0.1:11434"
+
+
+def test_cli_provider_override_selects_ollama_defaults(
+    monkeypatch,
+) -> None:
+    for name in (
+        "EMBEDDING_PROVIDER",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_DIM",
+        "OLLAMA_EMBEDDING_MODEL",
+        "OLLAMA_BASE_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "gemini")
+
+    args = _parser().parse_args(["--embedding-provider", "ollama"])
+    settings = _settings(args)
+
+    assert settings.embedding_provider == "ollama"
+    assert settings.embedding_model == "nomic-embed-text"
+    assert settings.embedding_dim == 768
+
+    monkeypatch.setenv("OLLAMA_EMBEDDING_MODEL", "mxbai-embed-large")
+    args = _parser().parse_args(["--embedding-provider", "ollama"])
+    settings = _settings(args)
+    assert settings.embedding_model == "mxbai-embed-large"
+
+
+def test_resolve_embedding_dimensions_probes_real_ollama_response(
+    monkeypatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        urllib.request, "urlopen", _ollama_probe_urlopen(8, calls)
+    )
+    provider = OllamaEmbeddingProvider("nomic-embed-text")
+    assert provider.dimensions == 0
+
+    dimensions = resolve_embedding_dimensions(
+        provider, expected_dimensions=8
+    )
+
+    assert dimensions == 8
+    assert provider.dimensions == 8
+    assert any(url.endswith("/api/embed") for url in calls)
+
+
+def test_resolve_embedding_dimensions_rejects_store_mismatch(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        urllib.request, "urlopen", _ollama_probe_urlopen(8)
+    )
+    provider = OllamaEmbeddingProvider("nomic-embed-text")
+
+    with pytest.raises(EmbeddingError, match="configured for 16 dimensions"):
+        resolve_embedding_dimensions(provider, expected_dimensions=16)
+
+
+def test_ingest_preflight_uses_discovered_dimensions_for_storage(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        urllib.request, "urlopen", _ollama_probe_urlopen(8, calls)
+    )
+    provider = OllamaEmbeddingProvider("nomic-embed-text")
+    store = _RecordingStore(dimension=8)
+
+    report = ingest_manifest(
+        MANIFEST_PATH,
+        store=store,
+        embedder=provider,
+        strategy="recursive",
+        dry_run=False,
+        report_dir=tmp_path,
+    )
+
+    assert report["status"] == "completed"
+    assert report["embedding_dim"] == 8
+    assert provider.dimensions == 8
+    assert store.started[0]["dimension"] == 8
+    assert store.started[0]["model"] == "nomic-embed-text"
+    assert store.upserted[0]["dimension"] == 8
+    assert any(url.endswith("/api/embed") for url in calls)
+
+
+def test_ingest_preflight_rejects_dimension_mismatch_before_writing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        urllib.request, "urlopen", _ollama_probe_urlopen(8)
+    )
+    provider = OllamaEmbeddingProvider("nomic-embed-text")
+    store = _RecordingStore(dimension=16)
+
+    with pytest.raises(EmbeddingError, match="configured for 16 dimensions"):
+        ingest_manifest(
+            MANIFEST_PATH,
+            store=store,
+            embedder=provider,
+            strategy="recursive",
+            dry_run=False,
+            report_dir=tmp_path,
+        )
+
+    assert store.started == []
+    assert store.upserted == []
+    assert not list(tmp_path.glob("*.json"))
+
+
+def test_ingest_preflight_fails_closed_when_ollama_unavailable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    def unreachable(*_args: object, **_kwargs: object):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    provider = OllamaEmbeddingProvider("nomic-embed-text")
+    store = _RecordingStore(dimension=8)
+
+    with pytest.raises(EmbeddingError, match="Ollama request failed"):
+        ingest_manifest(
+            MANIFEST_PATH,
+            store=store,
+            embedder=provider,
+            strategy="recursive",
+            dry_run=False,
+            report_dir=tmp_path,
+        )
+
+    assert store.started == []
+    assert store.upserted == []

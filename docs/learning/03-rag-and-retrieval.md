@@ -410,10 +410,18 @@ Embeddings capture semantic similarity and enable dense retrieval.
 - `FakeEmbeddingProvider` produces deterministic hashed bag-of-words vectors. It
   is explicitly **not a quality model**; it exists so ingestion, storage,
   retrieval, citations, and API paths can run offline.
-- `build_embedding_provider` supports `EMBEDDING_PROVIDER=fake` or `gemini`.
-  The Gemini adapter can use the native Google SDK
+- `OllamaEmbeddingProvider` calls a local Ollama server (`/api/embed`, with a
+  legacy `/api/embeddings` fallback) using standard-library HTTP even when the
+  optional Ollama CLI is not on `PATH`. It discovers the real vector dimension
+  from the model response and rejects malformed, non-finite, or inconsistent
+  vectors.
+- `build_embedding_provider` supports `EMBEDDING_PROVIDER=ollama`, `gemini`, or
+  `fake`. The Gemini adapter can use the native Google SDK
   (`GoogleGenerativeAIEmbeddings`) or the OpenAI-compatible endpoint
   (`OpenAIEmbeddings` with the Gemini base URL).
+- M4 ingestion probes an undiscovered provider dimension before starting a run
+  and fails explicitly when the model dimension does not match the configured
+  vector store dimension, rather than writing incompatible vectors.
 - Live calls are blocked unless `ALLOW_LIVE_PROVIDER_CALLS=1`; a missing key or
   a disabled live path raises instead of silently falling back to fake vectors.
 - `BudgetedEmbeddingProvider` estimates tokens (`len(text)//4`) and raises
@@ -446,9 +454,15 @@ or compare. A live provider block happens before any network call.
 
 An offline test sets `EMBEDDING_PROVIDER=fake` and `EMBEDDING_DIM=1536`. Two
 texts sharing tokens produce similar hashed vectors, enough to exercise the
-pipeline but not enough to claim retrieval quality. A live run sets
+pipeline but not enough to claim retrieval quality. A local real run starts
+Ollama, pulls `nomic-embed-text`, and sets `EMBEDDING_PROVIDER=ollama`,
+`EMBEDDING_MODEL=nomic-embed-text`, and `EMBEDDING_DIM=768` (the actual
+dimension is probed and verified). A Gemini run sets
 `ALLOW_LIVE_PROVIDER_CALLS=1` after key rotation and uses
-`gemini-embedding-2`.
+`gemini-embedding-2`. In RAG Studio, upload retrieval embeds the query with the
+same provider/model/dimension recorded with the stored chunk vectors; if that
+call fails it reports an explicit error instead of falling back to BM25 or
+fake-hash.
 
 ### 8. Trade-offs
 

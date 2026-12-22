@@ -53,6 +53,56 @@ def validate_embedding_vector(
     return values
 
 
+def resolve_embedding_dimensions(
+    embedder: Any,
+    *,
+    expected_dimensions: Optional[int] = None,
+    probe_text: str = "dimension probe",
+) -> int:
+    """Return verified vector dimensions, probing once if undiscovered.
+
+    Providers such as Ollama only learn their output dimension from a real
+    response. Ingestion asks for the dimension before it records an ingestion
+    run or writes vectors, so an undiscovered provider is probed once with the
+    real model. A mismatch with the configured vector store fails explicitly.
+    """
+
+    provider = str(
+        getattr(embedder, "provider", "")
+        or getattr(embedder, "model", "")
+        or "embedding provider"
+    )
+    model = str(getattr(embedder, "model", "") or provider)
+    dimensions = int(getattr(embedder, "dimensions", 0) or 0)
+    if dimensions <= 0:
+        try:
+            embed_query = getattr(embedder, "embed_query", None)
+            if callable(embed_query):
+                raw = embed_query(probe_text)
+            else:
+                raw = embedder.embed_documents([probe_text])[0]
+        except EmbeddingError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - sanitized provider failure
+            raise EmbeddingError(
+                f"{provider} embedding probe failed ({type(exc).__name__})."
+            ) from exc
+        vector = validate_embedding_vector(raw, provider=provider)
+        dimensions = len(vector)
+        if int(getattr(embedder, "dimensions", 0) or 0) <= 0:
+            try:
+                embedder.dimensions = dimensions
+            except Exception:  # noqa: BLE001 - read-only provider object
+                pass
+    if expected_dimensions is not None and dimensions != expected_dimensions:
+        raise EmbeddingError(
+            f"{model} produces {dimensions}-dimensional embeddings, but the "
+            f"vector store is configured for {expected_dimensions} dimensions. "
+            "Set EMBEDDING_DIM to match the model or choose a matching model."
+        )
+    return dimensions
+
+
 class LiveProviderBlocked(EmbeddingError):
     """Raised when a live provider is selected without explicit permission."""
 

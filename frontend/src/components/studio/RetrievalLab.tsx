@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
 import { queryStudioRetrieval } from '../../api/studio'
@@ -9,6 +9,7 @@ import type {
 } from '../../api/studio'
 import { classNames, truncate } from '../../lib/format'
 import { formatNumber, humanizeKey } from '../../lib/studio'
+import { readStageState, writeStageState } from '../../lib/stageState'
 import {
   EmptyState,
   InlineError,
@@ -23,6 +24,15 @@ interface RetrievalLabProps {
   document?: StudioUploadDocument
   configuredAvailable: boolean
   onResultChange?: (hasResult: boolean) => void
+}
+
+interface RetrievalSnapshot {
+  query: string
+  k: string
+  scope: 'document' | 'corpus'
+  technique: string
+  result: StudioRetrievalResponse | null
+  selectedHit: number
 }
 
 const TECHNIQUES = [
@@ -47,7 +57,7 @@ const TECHNIQUES = [
     value: 'hybrid',
     label: 'Hybrid rank fusion',
     description:
-      'Search two ranked lists and fuse them with reciprocal-rank fusion. Over uploads both lists are keyword-based, so there are no vectors involved.',
+      'Search two ranked lists and fuse them with reciprocal-rank fusion. Over uploads without stored real embeddings both lists are keyword-based.',
   },
   {
     value: 'rerank',
@@ -70,11 +80,29 @@ function techniqueDescription(value: string): string {
   )
 }
 
+function isSemanticUploadBackend(backend?: string): boolean {
+  const value = (backend || '').toLowerCase()
+  return value.includes('semantic') || value === 'pgvector-upload'
+}
+
+function usedSemanticUploads(result: StudioRetrievalResponse): boolean {
+  if (isSemanticUploadBackend(result.backend)) return true
+  if (result.hits.some((hit) => isSemanticUploadBackend(hit.backend))) {
+    return true
+  }
+  return (result.notes ?? []).some((note) =>
+    note.toLowerCase().includes('stored session model'),
+  )
+}
+
 function friendlyBackend(backend?: string): string {
   const value = (backend || '').toLowerCase()
   if (!value) return 'Retriever'
   if (value === 'uploads-bm25' || value.includes('bm25')) {
     return 'Keyword search (BM25)'
+  }
+  if (isSemanticUploadBackend(value)) {
+    return 'Semantic search (embeddings)'
   }
   if (value === 'faiss') return 'FAISS vector search'
   if (value === 'pgvector') return 'pgvector vector search'
@@ -96,6 +124,9 @@ function techniqueRanLabel(result: StudioRetrievalResponse): string {
   const technique = result.query_processing?.technique || result.technique
   const backend = (result.backend || result.query_processing?.backend || '').toLowerCase()
   if (technique === 'basic') {
+    if (isSemanticUploadBackend(backend)) {
+      return 'Semantic search (embeddings)'
+    }
     return backend.includes('bm25') || result.source === 'uploads'
       ? 'BM25 keyword search'
       : 'Direct search'
@@ -108,9 +139,10 @@ function techniqueRanLabel(result: StudioRetrievalResponse): string {
     const uploadsOnly =
       (result.sources_used ?? [result.source]).length === 1 &&
       (result.sources_used ?? [result.source])[0] === 'uploads'
-    return uploadsOnly
-      ? 'Hybrid rank fusion (keyword lists only)'
-      : 'Hybrid rank fusion'
+    if (!uploadsOnly) return 'Hybrid rank fusion'
+    return usedSemanticUploads(result)
+      ? 'Hybrid rank fusion (semantic + keyword)'
+      : 'Hybrid rank fusion (keyword lists only)'
   }
   if (technique === 'rerank' || backend === 'reranked') return 'Lexical rerank'
   if (technique === 'advanced' || backend === 'advanced') {
@@ -314,7 +346,9 @@ export function RetrievalResults({
           ).map((item) => (
             <span className="learn-chip learn-chip--info" key={item}>
               {item === 'uploads'
-                ? 'Keyword search over my uploads (BM25)'
+                ? usedSemanticUploads(result)
+                  ? 'Semantic search over my uploads (embeddings)'
+                  : 'Keyword search over my uploads (BM25)'
                 : item === 'configured'
                   ? 'Shared knowledge base'
                   : friendlySource(item)}
@@ -512,20 +546,57 @@ export default function RetrievalLab({
   const documentId = document?.document_id || ''
   const documentTitle = document?.filename || document?.title || ''
   const hasChunks = Boolean(document && (document.chunk_count ?? 0) > 0)
-  const [query, setQuery] = useState('How do I install the VPN client?')
-  const [k, setK] = useState('4')
-  const [scope, setScope] = useState<'document' | 'corpus'>('document')
-  const [technique, setTechnique] = useState('basic')
+  const embedding = document?.embedding
+  const hasSemanticEmbeddings = Boolean(
+    embedding &&
+      embedding.status === 'completed' &&
+      embedding.provider &&
+      embedding.provider !== 'fake',
+  )
+  const snapshotKey = documentId ? `retrieval:${documentId}` : ''
+  const saved = useMemo(
+    () => (snapshotKey ? readStageState<RetrievalSnapshot>(snapshotKey) : null),
+    [snapshotKey],
+  )
+  const [query, setQuery] = useState(
+    saved?.query ?? 'How do I install the VPN client?',
+  )
+  const [k, setK] = useState(saved?.k ?? '4')
+  const [scope, setScope] = useState<'document' | 'corpus'>(
+    saved?.scope ?? 'document',
+  )
+  const [technique, setTechnique] = useState(saved?.technique ?? 'basic')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [result, setResult] = useState<StudioRetrievalResponse | null>(null)
-  const [selectedHit, setSelectedHit] = useState(0)
+  const [result, setResult] = useState<StudioRetrievalResponse | null>(
+    saved?.result ?? null,
+  )
+  const [selectedHit, setSelectedHit] = useState(saved?.selectedHit ?? 0)
   const requestRef = useRef(0)
   const onResultChangeRef = useRef(onResultChange)
+  const restoredRef = useRef(false)
 
   useEffect(() => {
     onResultChangeRef.current = onResultChange
   }, [onResultChange])
+
+  useEffect(() => {
+    if (!snapshotKey) return
+    writeStageState<RetrievalSnapshot>(snapshotKey, {
+      query,
+      k,
+      scope,
+      technique,
+      result,
+      selectedHit,
+    })
+  }, [snapshotKey, query, k, scope, technique, result, selectedHit])
+
+  useEffect(() => {
+    if (restoredRef.current || !snapshotKey) return
+    restoredRef.current = true
+    if (result) onResultChangeRef.current?.(Boolean(result.available))
+  }, [snapshotKey, result])
 
   function invalidate(): void {
     requestRef.current += 1
@@ -691,7 +762,9 @@ export default function RetrievalLab({
           </div>
           <p className="studio__muted">
             {scope === 'document'
-              ? 'Searches only the active chunks of this document with keyword matching (BM25). It is not embedded or vector-indexed here.'
+              ? hasSemanticEmbeddings
+                ? `Searches only the active chunks of this document with semantic vector similarity using its stored ${embedding?.provider_label || embedding?.provider || ''} embedding model${embedding?.model ? ` (${embedding.model})` : ''}.`
+                : 'Searches only the active chunks of this document with keyword matching (BM25). It is not embedded or vector-indexed here.'
               : configuredAvailable
                 ? 'Searches the shared knowledge base with the configured retriever. Shared corpus documents are read-only reference material.'
                 : 'No configured retriever is attached on this runtime, so the result will explain that it is unavailable.'}
@@ -715,8 +788,9 @@ export default function RetrievalLab({
             {scope === 'document' &&
             (technique === 'hybrid' || technique === 'advanced') ? (
               <p className="learn-note learn-note--warn">
-                Over this document there are no vectors involved, so hybrid
-                fusion combines two keyword-ranked lists only.
+                {hasSemanticEmbeddings
+                  ? 'Over this document hybrid fusion combines one semantic (vector) ranked list with one keyword-ranked list.'
+                  : 'Over this document there are no vectors involved, so hybrid fusion combines two keyword-ranked lists only.'}
               </p>
             ) : null}
           </details>

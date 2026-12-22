@@ -2610,3 +2610,166 @@ def test_retrieval_rejects_query_vectors_from_a_different_model(
     )
     assert dimension_response.status_code == 502
     assert "dimension did not match" in dimension_response.json()["detail"]
+
+
+def test_retrieval_fails_explicitly_when_query_embedding_fails(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama_urlopen())
+    client = _client()
+    document_id = _upload_and_chunk_for_semantic(client)
+    generated = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": document_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert generated.status_code == 200, generated.text
+
+    def unreachable(*_args: Any, **_kwargs: Any):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    response = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install the vpn client",
+            "source": "uploads",
+            "document_id": document_id,
+        },
+    )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "Query embedding failed" in detail
+    assert "No fake-hash or lexical fallback was used" in detail
+
+
+def test_retrieval_rejects_mixed_embedding_models_between_uploads(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama_urlopen())
+    client = _client()
+    first_id = _upload_and_chunk_for_semantic(client)
+    second_id = _upload_and_chunk_for_semantic(client)
+    for document_id, model in (
+        (first_id, "nomic-embed-text:latest"),
+        (second_id, "mxbai-embed-large:latest"),
+    ):
+        generated = client.post(
+            "/api/studio/rag/embedding/generate",
+            json={
+                "document_id": document_id,
+                "provider": "ollama",
+                "model": model,
+            },
+        )
+        assert generated.status_code == 200, generated.text
+
+    unscoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={"query": "install the vpn client", "source": "uploads"},
+    )
+    assert unscoped.status_code == 502
+    assert "different embedding models" in unscoped.json()["detail"]
+
+    scoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "install the vpn client",
+            "source": "uploads",
+            "document_id": first_id,
+        },
+    )
+    assert scoped.status_code == 200, scoped.text
+    scoped_body = scoped.json()
+    assert scoped_body["backend"] == "uploads-semantic"
+    assert scoped_body["embedding"]["model_id"] == (
+        "ollama:nomic-embed-text:latest"
+    )
+    assert scoped_body["embedding"]["dimensions"] == 8
+
+
+def test_retrieval_rejects_partial_real_embedding_coverage(
+    temp_db, monkeypatch
+) -> None:
+    _clear_embedding_env(monkeypatch)
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_ollama_urlopen())
+    client = _client()
+    embedded_id = _upload_and_chunk_for_semantic(client)
+    _upload_and_chunk_for_semantic(client)
+    generated = client.post(
+        "/api/studio/rag/embedding/generate",
+        json={
+            "document_id": embedded_id,
+            "provider": "ollama",
+            "model": "nomic-embed-text:latest",
+        },
+    )
+    assert generated.status_code == 200, generated.text
+
+    unscoped = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={"query": "install the vpn client", "source": "uploads"},
+    )
+    assert unscoped.status_code == 502
+    assert "others do not" in unscoped.json()["detail"]
+
+
+def test_stage_reads_restore_persisted_results_without_reprocessing(
+    temp_db, monkeypatch
+) -> None:
+    """Navigating back and forth must only read persisted stage results."""
+
+    monkeypatch.delenv("ALLOW_LIVE_PROVIDER_CALLS", raising=False)
+    client = _client()
+    document = _upload(client)
+    doc_id = document["document_id"]
+
+    chunked = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": doc_id,
+            "strategies": ["recursive"],
+            "chunk_size": 80,
+            "chunk_overlap": 10,
+        },
+    )
+    assert chunked.status_code == 200, chunked.text
+    embedded = client.post(
+        "/api/studio/rag/embedding/compare",
+        json={"document_id": doc_id, "dimensions": [16]},
+    )
+    assert embedded.status_code == 200, embedded.text
+    vector_count = embedded.json()["vector_count"]
+    assert vector_count >= 1
+
+    first_detail = client.get(f"/api/studio/rag/documents/{doc_id}").json()
+    first_store = client.get("/api/studio/rag/vector-store").json()
+    chunk_ids = [item["chunk_id"] for item in first_detail["chunks"]]
+    stored_ids = [
+        item["chunk_id"]
+        for item in first_store["session"]["documents"][0]["vectors"]
+    ]
+    assert chunk_ids
+    assert stored_ids
+    assert first_detail["document"]["chunking"]["active_strategy"] == "recursive"
+    assert first_detail["document"]["chunking"]["chunk_size"] == 80
+    assert first_detail["document"]["chunking"]["chunk_overlap"] == 10
+    vectors_updated_at = first_detail["document"]["chunking"]["updated_at"]
+
+    # Navigating away and back (including a refresh) only re-reads state.
+    for _ in range(3):
+        detail = client.get(f"/api/studio/rag/documents/{doc_id}").json()
+        store = client.get("/api/studio/rag/vector-store").json()
+        assert [item["chunk_id"] for item in detail["chunks"]] == chunk_ids
+        assert detail["document"]["chunking"]["chunk_size"] == 80
+        assert detail["document"]["chunking"]["updated_at"] == vectors_updated_at
+        assert store["session"]["vector_count"] == vector_count
+        assert [
+            item["chunk_id"]
+            for item in store["session"]["documents"][0]["vectors"]
+        ] == stored_ids

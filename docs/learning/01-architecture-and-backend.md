@@ -432,8 +432,10 @@ flags → settings objects validate → concrete objects built → app created.
 
 `RETRIEVAL_BACKEND=pgvector` selects PostgreSQL, but `EMBEDDING_PROVIDER` defaults
 to `gemini`, and live embedding calls are blocked unless
-`ALLOW_LIVE_PROVIDER_CALLS=1`. A misconfigured live path fails at startup or on
-first use; it does not silently fall back.
+`ALLOW_LIVE_PROVIDER_CALLS=1`. Selecting `EMBEDDING_PROVIDER=ollama` uses local
+Ollama embeddings (no live-call gate) and probes the real model dimension
+before ingestion. A misconfigured live path fails at startup or on first use;
+it does not silently fall back.
 
 ### 8. Trade-offs
 

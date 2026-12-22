@@ -23,6 +23,7 @@ import type {
 import { classNames } from '../../lib/format'
 import { VISUAL_LEARNING_ENABLED } from '../../lib/features'
 import { asRecord, formatBytes, formatNumber, humanizeKey } from '../../lib/studio'
+import { readStageState, writeStageState } from '../../lib/stageState'
 import {
   EmptyState,
   InlineError,
@@ -132,10 +133,14 @@ function RagWorkspace({
   onRefreshVector,
   initialStage,
 }: RagWorkspaceProps) {
-  const [activeStage, setActiveStage] = useState<RagStageId>(
-    initialStage ?? 'upload',
-  )
-  const [selectedDocumentId, setSelectedDocumentId] = useState('')
+  const [activeStage, setActiveStage] = useState<RagStageId>(() => {
+    const saved = readStageState<{ stage?: RagStageId }>('rag-studio:nav')
+    return saved?.stage ?? initialStage ?? 'upload'
+  })
+  const [selectedDocumentId, setSelectedDocumentId] = useState(() => {
+    const saved = readStageState<{ documentId?: string }>('rag-studio:nav')
+    return saved?.documentId ?? ''
+  })
   const [uploadFilename, setUploadFilename] = useState('')
   const [uploadContent, setUploadContent] = useState('')
   const [uploadQueue, setUploadQueue] = useState<File[]>([])
@@ -156,26 +161,30 @@ function RagWorkspace({
   const [chunkRevision, setChunkRevision] = useState(0)
   const [retrievalHasResult, setRetrievalHasResult] = useState(false)
   const [experimentCount, setExperimentCount] = useState(0)
-  const previousOverviewRef = useRef(overview)
 
   useEffect(() => {
-    if (previousOverviewRef.current === overview) return
-    previousOverviewRef.current = overview
-    setUploadPatches({})
-    setSessionUploads([])
-  }, [overview])
+    writeStageState('rag-studio:nav', {
+      stage: activeStage,
+      documentId: selectedDocumentId,
+    })
+  }, [activeStage, selectedDocumentId])
 
   const uploads = useMemo(() => {
-    const seen = new Set<string>()
-    const merged: StudioUploadDocument[] = []
-    for (const item of [...sessionUploads, ...overview.uploads.documents]) {
-      const id = documentKey(item)
-      if (seen.has(id)) continue
-      seen.add(id)
-      const patch = uploadPatches[id]
-      merged.push(patch ? { ...item, ...patch } : item)
+    // The backend overview is authoritative; immediate upload responses are
+    // only a fallback until the overview catches up. Patches from completed
+    // stage runs are overlaid last and are never dropped by a refresh.
+    const byId = new Map<string, StudioUploadDocument>()
+    for (const item of overview.uploads.documents) {
+      byId.set(documentKey(item), item)
     }
-    return merged
+    for (const item of sessionUploads) {
+      const id = documentKey(item)
+      if (!byId.has(id)) byId.set(id, item)
+    }
+    return [...byId.entries()].map(([id, item]) => {
+      const patch = uploadPatches[id]
+      return patch ? { ...item, ...patch } : item
+    })
   }, [sessionUploads, overview.uploads.documents, uploadPatches])
 
   const documentOptions = uploads.map((item) => ({
@@ -372,6 +381,7 @@ function RagWorkspace({
     setChunkingDirty(false)
     setEmbeddingDirty(false)
     setRetrievalHasResult(false)
+    writeStageState(`retrieval:${activeDocumentId}`, null)
     setChunkRevision((value) => value + 1)
     onRefreshVector()
   }
@@ -414,6 +424,7 @@ function RagWorkspace({
     })
     setEmbeddingDirty(false)
     setRetrievalHasResult(false)
+    writeStageState(`retrieval:${activeDocumentId}`, null)
     onRefreshVector()
   }
 
@@ -529,8 +540,10 @@ function RagWorkspace({
         <div className="learn-note learn-note--warn" role="status">
           <strong>Chunk settings changed</strong>
           <p>
-            Re-run Stage 2 chunking before using later stages. The previously
-            saved chunks are unchanged until the new run succeeds.
+            Re-run Stage 2 chunking before using later stages. Embeddings and
+            vector storage for this document will be regenerated from the new
+            chunks; the previously saved chunks stay unchanged until the new
+            run succeeds.
           </p>
         </div>
       ) : null}
@@ -812,7 +825,9 @@ export default function RagStudioView({
 }: {
   initialStage?: RagStageId
 }) {
-  const rag = useStudioResource(() => getStudioRag(), { clearOnReload: true })
+  const rag = useStudioResource(() => getStudioRag(), {
+    clearOnReload: false,
+  })
   const vector = useStudioResource(() => getStudioVectorStore(), {
     clearOnReload: true,
   })
@@ -838,6 +853,7 @@ export default function RagStudioView({
         `Cleared this session: ${formatNumber(report.removed.uploaded_documents)} document(s), ${formatNumber(report.removed.chunks)} chunk(s), ${formatNumber(report.removed.vectors)} vector(s), ${formatNumber(report.removed.experiments ?? 0)} experiment(s). Shared corpus documents and other callers' data were preserved.`,
       )
       setEpoch((value) => value + 1)
+      writeStageState('rag-studio:nav', null)
       rag.reload()
       vector.reload()
     } catch (caught) {

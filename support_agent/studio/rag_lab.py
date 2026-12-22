@@ -282,6 +282,13 @@ class UploadedDocument:
     chunks_updated_at: str = ""
     workflow_embedding: Dict[str, Any] = field(default_factory=dict)
     session_vectors: List[Dict[str, Any]] = field(default_factory=list)
+    revision: int = 1
+    active_version_id: str = "v1"
+    versions: List[Dict[str, Any]] = field(default_factory=list)
+    processing_history: List[Dict[str, Any]] = field(default_factory=list)
+    _version_states: Dict[str, Dict[str, Any]] = field(
+        default_factory=dict, repr=False
+    )
 
     def public(self) -> Dict[str, Any]:
         sections = list(self.sections)
@@ -327,6 +334,12 @@ class UploadedDocument:
             "embedding": dict(self.embedding),
             "indexing": dict(self.indexing),
             "durations": dict(self.durations),
+            "revision": int(self.revision or 1),
+            "active_version_id": self.active_version_id or "v1",
+            "version_count": len(self.versions) or 1,
+            "versions": [dict(item) for item in self.versions],
+            "processing_history": [dict(item) for item in self.processing_history],
+            "origin": "upload",
             "process_local": True,
         }
 
@@ -334,13 +347,57 @@ class UploadedDocument:
 class UploadStore:
     """Bounded process-local store of uploaded documents by access fingerprint."""
 
-    def __init__(self, max_documents_per_access: int = 20, max_total: int = 200):
+    def __init__(
+        self,
+        max_documents_per_access: int = 20,
+        max_total: int = 200,
+        *,
+        temp_dir_path: Optional[Path] = None,
+    ):
         self.max_documents_per_access = max(1, int(max_documents_per_access))
         self.max_total = max(1, int(max_total))
         self._documents: Dict[str, List[UploadedDocument]] = {}
         self._temp_paths: Dict[str, set[Path]] = {}
         self._lock = threading.RLock()
-        self._temp_dir: Optional[Path] = None
+        self._temp_dir: Optional[Path] = (
+            Path(temp_dir_path) if temp_dir_path is not None else None
+        )
+
+    def export_state(self) -> Dict[str, Any]:
+        """Return a pickle-safe snapshot of every caller-scoped document."""
+
+        with self._lock:
+            return {
+                "documents": {
+                    fingerprint: list(documents)
+                    for fingerprint, documents in self._documents.items()
+                }
+            }
+
+    def import_state(self, state: Mapping[str, Any]) -> int:
+        """Restore a snapshot produced by :meth:`export_state`."""
+
+        documents = dict(state.get("documents") or {}) if state else {}
+        with self._lock:
+            self._documents = {
+                str(fingerprint): list(items)
+                for fingerprint, items in documents.items()
+            }
+            self._temp_paths = {}
+            for fingerprint, items in self._documents.items():
+                for document in items:
+                    self._register_temp_path_locked(fingerprint, document)
+        return sum(len(items) for items in self._documents.values())
+
+    def all_documents(self) -> List[UploadedDocument]:
+        """Return every stored document across access contexts (read-only copies)."""
+
+        with self._lock:
+            return [
+                document
+                for documents in self._documents.values()
+                for document in documents
+            ]
 
     def temp_dir(self) -> Path:
         with self._lock:
@@ -348,6 +405,8 @@ class UploadStore:
                 self._temp_dir = Path(
                     tempfile.mkdtemp(prefix="nexus-studio-uploads-")
                 )
+            else:
+                self._temp_dir.mkdir(parents=True, exist_ok=True)
             return self._temp_dir
 
     def _owned_temp_path(self, document: UploadedDocument) -> Optional[Path]:
@@ -483,6 +542,97 @@ class UploadStore:
             errors = [errors[0]]
         return {"cleared": not errors, "removed": removed, "errors": errors}
 
+    def delete_document_for_access(
+        self,
+        access_fingerprint: str,
+        document_id: str,
+        *,
+        confirm: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Remove one caller-owned upload and every derived artifact."""
+
+        fingerprint = str(access_fingerprint or "").strip()
+        if not fingerprint or not str(document_id or "").strip():
+            return None
+        if not confirm:
+            raise StudioRequestError(
+                "Deleting a document requires explicit confirmation."
+            )
+        target_id = str(document_id).strip()
+        removed: Dict[str, Any] = {}
+        paths: set[Path] = set()
+        with self._lock:
+            items = list(self._documents.get(fingerprint, []) or [])
+            target = next(
+                (item for item in items if item.document_id == target_id), None
+            )
+            if target is None:
+                return None
+            items = [item for item in items if item.document_id != target_id]
+            if items:
+                self._documents[fingerprint] = items
+            else:
+                self._documents.pop(fingerprint, None)
+            for version_state in (getattr(target, "_version_states", {}) or {}).values():
+                loaded_state = version_state.get("loaded")
+                spec = getattr(loaded_state, "spec", None)
+                raw_path = getattr(spec, "path", None)
+                if raw_path is not None:
+                    try:
+                        path = Path(raw_path)
+                        path.resolve().relative_to(self.temp_dir().resolve())
+                        paths.add(path)
+                    except (OSError, ValueError):
+                        pass
+            current_path = self._owned_temp_path(target)
+            if current_path is not None:
+                paths.add(current_path)
+            owned_set = self._temp_paths.get(fingerprint)
+            if owned_set is not None:
+                for path in list(paths):
+                    owned_set.discard(path)
+                if not owned_set:
+                    self._temp_paths.pop(fingerprint, None)
+            batch_count = len(list(getattr(target, "_version_states", {}) or {}))
+            removed = {
+                "documents": 1,
+                "extracted_documents": 1,
+                "chunks": sum(
+                    len(state.get("chunks") or [])
+                    for state in (getattr(target, "_version_states", {}) or {}).values()
+                )
+                or len(target.chunks),
+                "embeddings": sum(
+                    1
+                    for state in (getattr(target, "_version_states", {}) or {}).values()
+                    if state.get("workflow_embedding")
+                )
+                or (1 if target.workflow_embedding else 0),
+                "vectors": sum(
+                    len(state.get("session_vectors") or [])
+                    for state in (getattr(target, "_version_states", {}) or {}).values()
+                )
+                or len(target.session_vectors),
+                "versions": max(1, len(target.versions), batch_count),
+            }
+        temp_removed = 0
+        errors: List[str] = []
+        for path in sorted(paths, key=str):
+            try:
+                existed = path.exists()
+                path.unlink(missing_ok=True)
+                if existed:
+                    temp_removed += 1
+            except OSError:
+                errors.append("A temporary uploaded file could not be removed.")
+        removed["temp_files_removed"] = temp_removed
+        return {
+            "document_id": target_id,
+            "removed": removed,
+            "errors": errors,
+            "cleared": not errors,
+        }
+
     def clear(self) -> None:
         with self._lock:
             paths = {
@@ -612,10 +762,6 @@ class _UploadVectorRetriever:
         dimensions: int,
     ):
         self.hits = list(hits)
-        self.records = {
-            key: [float(value) for value in vector]
-            for key, vector in records.items()
-        }
         self.provider = provider
         self.model = model
         self.model_id = model_id
@@ -624,12 +770,19 @@ class _UploadVectorRetriever:
             raise StudioBackendError(
                 "Stored session embeddings report no vector dimensions."
             )
-        for key, vector in self.records.items():
-            if len(vector) != self.dimensions:
-                raise StudioBackendError(
-                    "Stored session vector dimensions do not match the "
-                    f"workflow embedding model ({key})."
+        self.records: Dict[str, List[float]] = {}
+        for key, vector in records.items():
+            try:
+                validated = validate_embedding_vector(
+                    list(vector),
+                    provider="Stored session embedding",
+                    expected_dimensions=self.dimensions,
                 )
+            except EmbeddingError as exc:
+                raise StudioBackendError(
+                    f"Stored session vector is invalid ({key}): {exc}"
+                ) from exc
+            self.records[str(key)] = validated
         self.last_backend = self.backend
         self.last_embedding: Dict[str, Any] = {}
 
@@ -3569,7 +3722,13 @@ class StudioRagLab:
             return None
         return [round(value, 6) for value in values]
 
-    def vector_store(self, access: RetrievalAccess) -> Dict[str, Any]:
+    def vector_store(
+        self,
+        access: RetrievalAccess,
+        *,
+        include_pgvector: bool = True,
+        include_uploads: bool = True,
+    ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         faiss_payload: Dict[str, Any]
         vectorstores = _iter_faiss_vectorstores(self.retriever)
@@ -3636,6 +3795,8 @@ class StudioRagLab:
                         "acl_tags": list(document_access.acl_tags),
                         "strategy": str(metadata.get("strategy") or "")[:40],
                         "content_preview": content[:240],
+                        "content": content[:4000],
+                        "content_full_truncated": len(content) > 4000,
                         "content_truncated": len(content) > 240,
                     }
                     if vector is not None:
@@ -3706,8 +3867,22 @@ class StudioRagLab:
                 }
 
         settings = self._settings_or_default()
-        pg_store, pg_reason = self._pgvector_store()
-        if not settings.database_url:
+        pg_store, pg_reason = (
+            self._pgvector_store()
+            if include_pgvector
+            else (None, "excluded from the Agent Inspector")
+        )
+        if not include_pgvector:
+            pgvector_payload: Dict[str, Any] = {
+                "available": False,
+                "excluded": True,
+                "backend": "pgvector",
+                "reason": (
+                    "RAG Studio vector storage is excluded from the Agent "
+                    "Inspector."
+                ),
+            }
+        elif not settings.database_url:
             pgvector_payload: Dict[str, Any] = {
                 "available": False,
                 "backend": "pgvector",
@@ -3748,9 +3923,14 @@ class StudioRagLab:
                     "reason": f"pgvector status check failed ({type(exc).__name__}).",
                 }
 
-        uploads = self.uploads.list_for_access(access.fingerprint())
+        uploads = (
+            self.uploads.list_for_access(access.fingerprint())
+            if include_uploads
+            else []
+        )
         upload_payload = {
             "available": True,
+            "excluded": not include_uploads,
             "count": len(uploads),
             "chunk_count": sum(len(item.chunks) for item in uploads),
             "token_estimate": sum(
@@ -3860,6 +4040,31 @@ class StudioRagLab:
         }
 
     # -- retrieval playground ---------------------------------------------
+    def runtime_vector_store(self, access: RetrievalAccess) -> Dict[str, Any]:
+        """Return only the agent runtime knowledge-base vector state.
+
+        RAG Studio's experimental uploads and experiments are deliberately
+        excluded so the Inspector cannot display another feature's records.
+        """
+
+        access = ensure_retrieval_access(access)
+        payload = self.vector_store(
+            access, include_pgvector=False, include_uploads=False
+        )
+        return {
+            "available": bool(payload.get("available")),
+            "read_only": True,
+            "scope": "agent_runtime",
+            "faiss": payload.get("faiss"),
+            "pgvector": payload.get("pgvector"),
+            "policy_version": payload.get("policy_version"),
+            "note": (
+                "Agent runtime knowledge-base index only. RAG Studio "
+                "experimental uploads, session vectors, and experiments are "
+                "excluded."
+            ),
+        }
+
     @staticmethod
     def _query_embedding_info(retriever: Any, query: str) -> Dict[str, Any]:
         """Describe the query embedding without triggering live provider calls."""
@@ -4153,44 +4358,152 @@ class StudioRagLab:
                     f"the stored model {model_id} ({stored_dimensions} "
                     "dimensions) for both document and query vectors."
                 )
-        semantic_upload = upload_scope
-        if semantic_upload is None:
-            caller_uploads = [
-                item
-                for item in self.uploads.list_for_access(access.fingerprint())
-                if item.chunks
-            ]
-            if len(caller_uploads) == 1:
-                semantic_upload = caller_uploads[0]
-        if semantic_upload is not None and semantic_upload.session_vectors:
-            workflow = dict(semantic_upload.workflow_embedding or {})
-            provider_name = str(workflow.get("provider") or "").strip()
-            model_name = str(workflow.get("model") or "").strip()
-            model_id = str(workflow.get("model_id") or "").strip()
-            try:
-                stored_dimensions = int(workflow.get("dimensions") or 0)
-            except (TypeError, ValueError):
-                stored_dimensions = 0
-            records = {
-                str(record.get("chunk_id")): list(
-                    record.get("vector_values") or []
+        if (
+            source in {"uploads", "both"}
+            and persisted_upload is None
+            and (not scope_id or upload_scope is not None)
+        ):
+            if scope_id:
+                candidate_uploads: List[UploadedDocument] = (
+                    [upload_scope] if upload_scope is not None else []
                 )
-                for record in semantic_upload.session_vectors
-                if record.get("chunk_id") and record.get("vector_values")
-            }
-            # The offline hash probe stays lexical: its "vectors" are a
-            # plumbing check, not semantic document vectors.
-            if (
-                provider_name
-                and provider_name != "fake"
-                and model_name
-                and model_id
-                and stored_dimensions > 0
-                and records
-            ):
+            else:
+                candidate_uploads = [
+                    item
+                    for item in self.uploads.list_for_access(
+                        access.fingerprint()
+                    )
+                    if item.chunks
+                ]
+            semantic_groups: List[
+                Tuple[str, str, str, int, Dict[str, List[float]]]
+            ] = []
+            for candidate in candidate_uploads:
+                if not candidate.session_vectors:
+                    continue
+                workflow = dict(candidate.workflow_embedding or {})
+                provider_name = str(workflow.get("provider") or "").strip()
+                model_name = str(workflow.get("model") or "").strip()
+                model_id = str(workflow.get("model_id") or "").strip()
+                try:
+                    stored_dimensions = int(workflow.get("dimensions") or 0)
+                except (TypeError, ValueError):
+                    stored_dimensions = 0
+                # The offline hash probe stays lexical: its "vectors" are a
+                # plumbing check, not semantic document vectors.
+                if provider_name == "fake":
+                    continue
+                if (
+                    not provider_name
+                    or not model_name
+                    or not model_id
+                    or stored_dimensions <= 0
+                ):
+                    raise StudioBackendError(
+                        "Stored session vectors are missing embedding model "
+                        "identity or dimensions. Regenerate embeddings for "
+                        "this document."
+                    )
+                records: Dict[str, List[float]] = {}
+                for record in candidate.session_vectors:
+                    if not isinstance(record, Mapping):
+                        raise StudioBackendError(
+                            "Stored session vector records are malformed."
+                        )
+                    record_identity = (
+                        str(record.get("provider") or "").strip(),
+                        str(record.get("model") or "").strip(),
+                        str(record.get("model_id") or "").strip(),
+                    )
+                    if record_identity != (
+                        provider_name,
+                        model_name,
+                        model_id,
+                    ):
+                        raise StudioBackendError(
+                            "Stored session vectors mix embedding models in "
+                            "one document collection. Regenerate embeddings "
+                            "with a single model."
+                        )
+                    chunk_id = str(record.get("chunk_id") or "").strip()
+                    if not chunk_id or chunk_id in records:
+                        raise StudioBackendError(
+                            "Stored session vectors contain missing or "
+                            "duplicate chunk identifiers."
+                        )
+                    try:
+                        vector = validate_embedding_vector(
+                            record.get("vector_values"),
+                            provider="Stored session embedding",
+                            expected_dimensions=stored_dimensions,
+                        )
+                    except EmbeddingError as exc:
+                        raise StudioBackendError(
+                            f"Stored session vector is invalid ({chunk_id}): "
+                            f"{exc}"
+                        ) from exc
+                    records[chunk_id] = vector
+                if not records:
+                    raise StudioBackendError(
+                        "Stored session vectors contain no usable vectors. "
+                        "Regenerate embeddings for this document."
+                    )
+                semantic_groups.append(
+                    (
+                        provider_name,
+                        model_name,
+                        model_id,
+                        stored_dimensions,
+                        records,
+                    )
+                )
+            if semantic_groups:
+                signatures = {
+                    (
+                        provider_name,
+                        model_name,
+                        model_id,
+                        stored_dimensions,
+                    )
+                    for (
+                        provider_name,
+                        model_name,
+                        model_id,
+                        stored_dimensions,
+                        _records,
+                    ) in semantic_groups
+                }
+                if len(signatures) > 1:
+                    raise StudioBackendError(
+                        "Uploaded documents in scope have vectors from "
+                        "different embedding models or dimensions. Clear the "
+                        "session or regenerate embeddings with one model "
+                        "before semantic retrieval."
+                    )
+                if len(semantic_groups) != len(candidate_uploads):
+                    raise StudioBackendError(
+                        "Some uploaded documents in scope have real "
+                        "embeddings and others do not. Regenerate embeddings "
+                        "for all documents or scope retrieval to one document."
+                    )
+                (
+                    provider_name,
+                    model_name,
+                    model_id,
+                    stored_dimensions,
+                ) = next(iter(signatures))
+                merged_records: Dict[str, List[float]] = {}
+                for (
+                    _provider,
+                    _model,
+                    _model_id,
+                    _dimensions,
+                    records,
+                ) in semantic_groups:
+                    merged_records.update(records)
                 upload_retriever = _UploadVectorRetriever(
                     upload_hits,
-                    records,
+                    merged_records,
                     provider=provider_name,
                     model=model_name,
                     model_id=model_id,

@@ -10,6 +10,7 @@ interface ChatHeaderProps {
   demoMode: boolean
   executionOpen: boolean
   onToggleExecution: () => void
+  onOpenAgentConfig: () => void
   onMenu: () => void
   onNew: () => void
   theme: Theme
@@ -22,6 +23,7 @@ export default function ChatHeader({
   demoMode,
   executionOpen,
   onToggleExecution,
+  onOpenAgentConfig,
   onMenu,
   onNew,
   theme,
@@ -59,17 +61,27 @@ export default function ChatHeader({
         <ThemeToggle theme={theme} onChange={onChangeTheme} />
         <button
           type="button"
+          className="chat-header__trace"
+          onClick={onOpenAgentConfig}
+          aria-label="Open agent configuration"
+          title="Configure the agent profile, instructions, tools, and model"
+        >
+          <Icon name="wrench" size={15} />
+          <span>Agent</span>
+        </button>
+        <button
+          type="button"
           className={classNames(
             'chat-header__trace',
             executionOpen && 'is-active',
           )}
           onClick={onToggleExecution}
           aria-pressed={executionOpen}
-          aria-label="Toggle execution trace"
-          title="See how the agent answered"
+          aria-label="Toggle Agent Inspector"
+          title="Inspect runtime data, knowledge base, prompts, and traces"
         >
-          <Icon name="spark" size={16} />
-          <span>{streaming ? 'Working…' : 'Trace'}</span>
+          <Icon name="search" size={16} />
+          <span>{streaming ? 'Working…' : 'Inspector'}</span>
         </button>
         <button
           type="button"

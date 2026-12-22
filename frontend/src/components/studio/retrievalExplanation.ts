@@ -3,6 +3,9 @@ import type { StudioRetrievalResponse } from '../../api/studio'
 export function scoreExplanation(result: StudioRetrievalResponse): string {
   const backend = (result.backend || result.query_processing?.backend || '').toLowerCase()
   const technique = result.query_processing?.technique || result.technique
+  if (backend.includes('semantic') || backend === 'pgvector-upload') {
+    return 'Scores are cosine similarities between the query embedding and stored chunk embeddings from the same model. Higher values mean closer meaning, not shared keywords. Compare scores only within this run.'
+  }
   if (technique === 'basic' && result.source === 'uploads') {
     return 'Scores are BM25 keyword scores normalized to 0–1 with raw ÷ (raw + 1). They measure term matching, not meaning. Compare scores only within this run.'
   }

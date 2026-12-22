@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -36,6 +36,16 @@ from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
 
 from .activity import activity_from_timeline
+from .agent_config import (
+    KNOWLEDGE_FALLBACKS,
+    KNOWLEDGE_SOURCES,
+    RESPONSE_FORMATS,
+    RESPONSE_LENGTHS,
+    SUPPORTED_PROVIDERS,
+    TOOL_CATALOG,
+    AgentConfigError,
+    profile_presets,
+)
 from .graph import DEFAULT_EVALUATION_THRESHOLD, DEFAULT_MAX_CORRECTION_ATTEMPTS
 from .observability import (
     TurnTimer,
@@ -71,6 +81,7 @@ from .platform.providers import (
 )
 from .platform.services import PlatformServices
 from .platform.sessions import SessionAccessError, create_session_store
+from .prompts import prompt_set_for_profile
 from .public_payloads import (
     CONTENT_CHARS,
     CONTRACT_VERSION,
@@ -90,6 +101,7 @@ from .public_payloads import (
 from .rag.access import (
     AccessContextError,
     RetrievalAccess,
+    RetrievalError,
     ensure_retrieval_access,
     with_access,
 )
@@ -110,6 +122,75 @@ DEFAULT_EXAMPLES = [
     "Is my VPN account active?",
     "I was told my VPN account does not exist. Can you help?",
 ]
+
+INTERNAL_ERROR_MESSAGE = (
+    "I could not complete this request because the agent hit an internal "
+    "error. Please try again."
+)
+
+
+def _classify_turn_error(exc: BaseException) -> tuple[str, str, str]:
+    """Return ``(category, user_message, issue)`` for a failed chat turn.
+
+    The category is stable and safe to log; the user-facing message never
+    contains the provider response, credentials, or the raw exception text.
+    """
+
+    if isinstance(exc, ProviderConfigurationError):
+        return (
+            "provider_configuration",
+            "The AI provider is not configured correctly for this request. "
+            "An administrator needs to check the provider settings.",
+            "The AI provider is not configured correctly.",
+        )
+    if isinstance(exc, ProviderBudgetExceeded):
+        return (
+            "provider_budget",
+            "The AI provider usage budget for this deployment is exhausted. "
+            "An administrator needs to raise the limit before retrying.",
+            "The AI provider budget is exhausted.",
+        )
+    if isinstance(exc, ProviderUnavailable):
+        return (
+            "provider_unavailable",
+            "The AI provider is temporarily unavailable. Please try again "
+            "in a moment.",
+            "The AI provider is temporarily unavailable.",
+        )
+    if isinstance(exc, ProviderError):
+        return (
+            "provider_error",
+            "The AI provider could not complete this request. Please try "
+            "again in a moment.",
+            "The AI provider failed to process the request.",
+        )
+    if isinstance(exc, AccessContextError):
+        return (
+            "access_context",
+            "Your session could not be authorized for this request. Please "
+            "sign in again and retry.",
+            "The retrieval access context is missing or invalid.",
+        )
+    if isinstance(exc, RetrievalError):
+        return (
+            "retrieval_error",
+            "The knowledge base could not be searched for this request. "
+            "Please try again.",
+            "The knowledge-base retrieval failed.",
+        )
+    module = type(exc).__module__ or ""
+    if module.startswith(("psycopg", "sqlite3", "asyncpg")):
+        return (
+            "storage_error",
+            "The agent's saved conversation state could not be read. Please "
+            "start a new chat.",
+            "The durable execution storage failed.",
+        )
+    return (
+        "internal_error",
+        INTERNAL_ERROR_MESSAGE,
+        "The agent encountered an internal error.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -132,8 +213,15 @@ class AgentRuntime:
     checkpointer: Any = None
     checkpointed: bool = False
     environment: str = "development"
+    agent_kb: Any = None
+    agent_config: Any = None
+    agent_factory: Optional[Callable[[Any, bool], Any]] = None
     _demo_agent: Any = field(default=None, init=False, repr=False)
     _demo_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False
+    )
+    _agent_cache: Dict[tuple, Any] = field(default_factory=dict, init=False, repr=False)
+    _agent_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
     )
 
@@ -146,6 +234,32 @@ class AgentRuntime:
             if self._demo_agent is None:
                 self._demo_agent = self.demo_agent_factory()
             return self._demo_agent
+
+    def get_agent_context(self, demo_mode: bool) -> tuple[Any, Dict[str, Any]]:
+        """Return the agent for the active configuration plus trace metadata.
+
+        A configuration change only affects later requests: an in-flight turn
+        keeps the compiled graph it already received.
+        """
+
+        if self.agent_config is None or self.agent_factory is None:
+            return self.get_agent(demo_mode), {}
+        active = self.agent_config.active()
+        key = (int(active.version), bool(demo_mode))
+        with self._agent_lock:
+            agent = self._agent_cache.get(key)
+            if agent is None:
+                agent = self.agent_factory(active, bool(demo_mode))
+                self._agent_cache[key] = agent
+                for stale in sorted(self._agent_cache, key=lambda item: item[0])[:-4]:
+                    self._agent_cache.pop(stale, None)
+        return agent, {
+            "agent_config_version": int(active.version),
+            "agent_profile_id": active.profile.profile_id,
+            "agent_name": active.profile.name,
+            "agent_model": str(getattr(active.profile, "model", "") or ""),
+            "prompt_version": f"agent-config.v{active.version}",
+        }
 
 
 class RateLimiter:
@@ -318,6 +432,22 @@ class ChatRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
     message: str = Field(min_length=1, max_length=8000)
     demo_mode: Optional[bool] = None
+
+
+class KnowledgeUploadRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content: Optional[str] = Field(default=None, max_length=2_000_000)
+    content_base64: Optional[str] = Field(default=None, max_length=4_000_000)
+
+
+class AgentConfigUpdateRequest(BaseModel):
+    profile: Dict[str, Any] = Field(default_factory=dict)
+    note: str = Field(default="", max_length=400)
+
+
+class AgentConfigRollbackRequest(BaseModel):
+    version: int = Field(ge=1)
+    note: str = Field(default="", max_length=400)
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -908,8 +1038,45 @@ def _stream_turn(
         request_id=request_id,
         turn_id=turn_id,
     )
+    if trace is not None:
+        try:
+            recorder.assistant["trace_id"] = str(
+                getattr(trace, "trace_id", "") or ""
+            )
+        except Exception:
+            pass
     turn_records: List[Dict[str, Any]] = []
     graph_done = False
+    graph_stage_id = ""
+    graph_update_count = 0
+
+    def stage_call(method: str, *args: Any, **kwargs: Any) -> Any:
+        if trace is None:
+            return ""
+        try:
+            fn = getattr(trace, method, None)
+            if not callable(fn):
+                return ""
+            return fn(*args, **kwargs)
+        except Exception:
+            return ""
+
+    stage_call(
+        "record_stage",
+        "message_received",
+        output_summary=(
+            f"Chat message accepted in {'demo' if demo_mode else 'live'} mode "
+            f"for session {session.id} ({len(message or '')} chars)."
+        ),
+        metadata={
+            "session_id": session.id,
+            "request_id": request_id,
+            "turn_id": turn_id,
+            "demo_mode": bool(demo_mode),
+            "resumed": resume is not None,
+            "message_chars": len(message or ""),
+        },
+    )
 
     try:
         yield _sse(
@@ -937,7 +1104,19 @@ def _stream_turn(
             },
         )
 
-        agent = runtime.get_agent(demo_mode)
+        history_stage_id = stage_call(
+            "begin_stage",
+            "history_load",
+            input_summary=(
+                f"Session {session.id} history and graph state for this turn."
+            ),
+            metadata={
+                "session_id": session.id,
+                "history_turns": len(session.history),
+                "resuming": resume is not None,
+            },
+        )
+        agent, agent_metadata = runtime.get_agent_context(demo_mode)
         checkpointed = getattr(agent, "checkpointer", None) is not None
         config = with_access(
             run_config(
@@ -947,6 +1126,7 @@ def _stream_turn(
                 turn_id=turn_id,
                 demo_mode=demo_mode,
                 callbacks=trace_callbacks,
+                **agent_metadata,
             ),
             access,
         )
@@ -957,6 +1137,7 @@ def _stream_turn(
         config["configurable"] = configurable  # type: ignore[index]
 
         state = dict(session.state or {"messages": []})
+        prior_messages = len(state.get("messages") or [])
         if resume is not None:
             if not checkpointed:
                 raise RuntimeError(
@@ -976,6 +1157,23 @@ def _stream_turn(
                 graph_input = state
             user_text = message
 
+        stage_call(
+            "end_stage",
+            history_stage_id,
+            status="success",
+            output_summary=(
+                f"Loaded {prior_messages} prior state message(s), "
+                f"{len(session.history)} persisted turn(s); "
+                f"checkpointed={checkpointed}, resumed={resume is not None}."
+            ),
+            metadata={
+                "prior_state_messages": prior_messages,
+                "history_turns": len(session.history),
+                "checkpointed": bool(checkpointed),
+                "state_keys": sorted(str(key) for key in state.keys()),
+            },
+        )
+
         if trace is not None:
             try:
                 trace.record_user_query(user_text)
@@ -984,6 +1182,22 @@ def _stream_turn(
 
         last_values: Dict[str, Any] = state
         interrupt_payload: Optional[Dict[str, Any]] = None
+        graph_stage_id = stage_call(
+            "begin_stage",
+            "graph_execution",
+            input_summary=(
+                f"LangGraph run for turn {turn_id} using model "
+                f"{runtime.model_name or 'unknown'}"
+                + (" (demo mode)." if demo_mode else ".")
+            ),
+            metadata={
+                "model": str(getattr(runtime, "model_name", "") or ""),
+                "demo_mode": bool(demo_mode),
+                "checkpointed": bool(checkpointed),
+                "resumed": resume is not None,
+                **agent_metadata,
+            },
+        )
         for mode, chunk in agent.stream(
             graph_input,
             config=config,
@@ -1004,6 +1218,7 @@ def _stream_turn(
                     continue
                 if not isinstance(update, dict):
                     continue
+                graph_update_count += 1
                 if trace is not None:
                     try:
                         trace.record_node_update(node, update)
@@ -1013,6 +1228,24 @@ def _stream_turn(
                     turn_records.extend(update.get("tool_results") or [])
                 for event_type, payload in recorder.handle(node, update):
                     yield _sse(event_type, payload)
+
+        stage_call(
+            "end_stage",
+            graph_stage_id,
+            status="success",
+            output_summary=(
+                f"Graph completed {graph_update_count} node update(s)"
+                + (
+                    "; interrupted for human approval."
+                    if interrupt_payload is not None
+                    else "."
+                )
+            ),
+            metadata={
+                "node_updates": graph_update_count,
+                "interrupted": interrupt_payload is not None,
+            },
+        )
 
         if interrupt_payload is not None:
             approvals = list(interrupt_payload.get("approvals") or [])
@@ -1066,6 +1299,20 @@ def _stream_turn(
                 tokens=usage_totals(usage.usage_metadata),
                 error=None,
             )
+            stage_call(
+                "record_stage",
+                "response_delivery",
+                status="pending",
+                label="Response awaiting approval",
+                output_summary=(
+                    f"Approval required before {len(approvals)} sensitive "
+                    "action(s); approval request delivered to the client."
+                ),
+                metadata={
+                    "approval_count": len(approvals),
+                    "trace_id": str(getattr(trace, "trace_id", "") or ""),
+                },
+            )
             finish_trace(
                 "awaiting_approval",
                 assistant=public_assistant,
@@ -1078,6 +1325,7 @@ def _stream_turn(
                     "session_id": session.id,
                     "request_id": request_id,
                     "turn_id": turn_id,
+                    "trace_id": str(getattr(trace, "trace_id", "") or ""),
                     "approval": project_approval_request(pending_payload),
                     "assistant": public_assistant,
                     "current_status": "Approval required",
@@ -1127,6 +1375,22 @@ def _stream_turn(
             ),
             metadata={"tool_stats": tool_stats},
         )
+        stage_call(
+            "record_stage",
+            "response_delivery",
+            output_summary=(
+                f"Delivered final response ({len(str(assistant.get('content') or ''))} "
+                f"chars, verification={assistant.get('verification') or 'unknown'}, "
+                f"execution_status={assistant.get('execution_status') or 'unknown'})."
+            ),
+            metadata={
+                "verification": assistant.get("verification"),
+                "score": assistant.get("score"),
+                "execution_status": assistant.get("execution_status"),
+                "citations": len(assistant.get("citations") or []),
+                "trace_id": str(getattr(trace, "trace_id", "") or ""),
+            },
+        )
         finish_trace(
             (
                 "success"
@@ -1143,6 +1407,7 @@ def _stream_turn(
                 "session_id": session.id,
                 "request_id": request_id,
                 "turn_id": turn_id,
+                "trace_id": str(getattr(trace, "trace_id", "") or ""),
                 "activity": activity_from_timeline(
                     assistant["timeline"],
                     request_id=request_id,
@@ -1151,24 +1416,30 @@ def _stream_turn(
             },
         )
 
-    except Exception as exc:  # pragma: no cover - integration failure path
-        LOGGER.warning(
-            "Chat turn failed for session %s: %s",
+    except Exception as exc:  # integration failure path
+        category, user_message, issue = _classify_turn_error(exc)
+        trace_id = str(getattr(trace, "trace_id", "") or "")
+        # Detailed stack traces stay in the secure backend log. The client
+        # receives only the category-specific, secret-free message below.
+        LOGGER.exception(
+            "Chat turn failed: session=%s request_id=%s turn_id=%s trace_id=%s "
+            "category=%s error=%s",
             session.id,
+            request_id,
+            turn_id,
+            trace_id or "-",
+            category,
             type(exc).__name__,
         )
         assistant = recorder.assistant
         assistant.update(
             {
-                "content": (
-                    "I could not complete this request because the agent hit "
-                    "an internal error. Please try again."
-                ),
+                "content": user_message,
                 "pending": False,
                 "verification": "failed",
                 "verification_label": "Failed",
                 "execution_status": "error",
-                "issues": ["The agent encountered an internal error."],
+                "issues": [issue],
                 "feedback": "",
                 "completed_at": _now_iso(),
             }
@@ -1190,10 +1461,48 @@ def _stream_turn(
             model=runtime.model_name,
             tool_calls=len(turn_records),
             tokens=usage_totals(usage.usage_metadata),
-            error=f"{type(exc).__name__}: {exc}",
+            error=f"{category}: {type(exc).__name__}",
         )
         public_assistant = project_assistant(
             recorder.assistant, recorder.public_context
+        )
+        # Keep the failed turn inspectable in Agent Inspector: the trace is
+        # finished with an explicit error status and a category-tagged stage.
+        stage_call(
+            "record_stage",
+            "error",
+            status="failed",
+            label="Agent execution error",
+            output_summary=f"{category}: {type(exc).__name__}",
+            errors=[f"{category}: {type(exc).__name__}"],
+            metadata={
+                "trace_id": trace_id,
+                "request_id": request_id,
+                "turn_id": turn_id,
+                "error_category": category,
+                "exception_type": type(exc).__name__,
+            },
+        )
+        stage_call(
+            "end_stage",
+            graph_stage_id,
+            status="failed",
+            output_summary=(
+                f"Graph stopped after {graph_update_count} node update(s) "
+                f"with {type(exc).__name__} ({category})."
+            ),
+            errors=[f"{category}: {type(exc).__name__}"],
+            metadata={"node_updates": graph_update_count, "error_category": category},
+        )
+        stage_call(
+            "record_stage",
+            "response_delivery",
+            status="failed",
+            output_summary=(
+                "Delivered a category-specific error response to the client."
+            ),
+            errors=[category],
+            metadata={"trace_id": trace_id},
         )
         finish_trace(
             "error",
@@ -1208,6 +1517,7 @@ def _stream_turn(
                 "assistant": public_assistant,
                 "request_id": request_id,
                 "turn_id": turn_id,
+                "trace_id": trace_id,
                 "timeline": public_assistant["timeline"],
                 "activity": activity_from_timeline(
                     public_assistant["timeline"],
@@ -1296,6 +1606,7 @@ def create_app(
         runtime=runtime,
         store=store,
         checkpointer=checkpointer,
+        agent_rag=getattr(getattr(runtime, "agent_kb", None), "lab", None),
     )
     app.state.studio = studio
     app.state.traces = studio.traces
@@ -1316,6 +1627,20 @@ def create_app(
             ):
                 response = await call_next(request)
             status = int(getattr(response, "status_code", 200))
+            if (
+                method != "GET"
+                and getattr(runtime, "agent_kb", None) is not None
+                and (
+                    request.url.path.startswith("/api/knowledge")
+                    or request.url.path.startswith("/api/studio/inspector")
+                )
+            ):
+                # The agent document scope is the only durable state for
+                # inspector mutations; RAG Studio keeps its own storage.
+                try:
+                    runtime.agent_kb.persist()
+                except Exception:  # pragma: no cover - never mask the response
+                    LOGGER.warning("Could not persist the agent knowledge base")
             return response
         except Exception as exc:  # noqa: BLE001 - record then re-raise
             status = 500
@@ -1721,6 +2046,216 @@ def create_app(
             )
         return {"deleted": store.delete(session_id)}
 
+    # ------------------------------------------------------------------
+    # Agent knowledge base (owned by the VPN Support Agent, not RAG Studio)
+    # ------------------------------------------------------------------
+    def agent_kb_or_503() -> Any:
+        knowledge_base = getattr(runtime, "agent_kb", None)
+        if knowledge_base is None:
+            raise HTTPException(
+                status_code=503,
+                detail="The agent knowledge base is not configured.",
+            )
+        return knowledge_base
+
+    @app.get("/api/knowledge/documents")
+    def knowledge_documents(http_request: Request) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        knowledge_base = agent_kb_or_503()
+        return {
+            "available": True,
+            "scope": "agent_knowledge_base",
+            "isolated_from_rag_studio": True,
+            "documents": _json_safe(knowledge_base.list_documents(access)),
+            "summary": _json_safe(knowledge_base.summary()),
+        }
+
+    @app.post("/api/knowledge/documents")
+    def knowledge_upload(
+        payload: KnowledgeUploadRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        enforce_rate_limit(access)
+        knowledge_base = agent_kb_or_503()
+        if payload.content is None and payload.content_base64 is None:
+            raise HTTPException(
+                status_code=422, detail="content or content_base64 is required."
+            )
+        return _json_safe(
+            knowledge_base.upload(
+                access,
+                filename=payload.filename,
+                content=payload.content,
+                content_base64=payload.content_base64,
+            )
+        )
+
+    @app.delete("/api/knowledge/documents/{document_id}")
+    def knowledge_delete(
+        document_id: str,
+        http_request: Request,
+        confirm: bool = Query(default=False),
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        knowledge_base = agent_kb_or_503()
+        return _json_safe(
+            knowledge_base.delete_document(
+                access, document_id, confirm=confirm
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # Agent configuration (profiles, instructions, versions)
+    # ------------------------------------------------------------------
+    def agent_config_or_503() -> Any:
+        configuration = getattr(runtime, "agent_config", None)
+        if configuration is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Agent configuration is not available on this runtime.",
+            )
+        return configuration
+
+    def require_config_admin(access: RetrievalAccess) -> None:
+        if "admin" not in set(access.acl_tags):
+            raise HTTPException(
+                status_code=403,
+                detail="Administrator role required to change the agent configuration.",
+            )
+
+    @app.get("/api/agent/config")
+    def agent_config(http_request: Request) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        configuration = agent_config_or_503()
+        active = configuration.active()
+        return {
+            "available": True,
+            "active": active.to_dict(),
+            "can_edit": "admin" in set(access.acl_tags),
+            "catalog": {
+                "tools": [dict(item) for item in TOOL_CATALOG],
+                "knowledge_sources": [dict(item) for item in KNOWLEDGE_SOURCES],
+                "supported_providers": list(SUPPORTED_PROVIDERS),
+                "response_lengths": list(RESPONSE_LENGTHS),
+                "response_formats": list(RESPONSE_FORMATS),
+                "knowledge_fallbacks": list(KNOWLEDGE_FALLBACKS),
+                "model_configured": bool(os.getenv("GEMINI_API_KEY")),
+            },
+            "presets": profile_presets(),
+            "note": (
+                "Instructions and behaviour are editable. Platform security, "
+                "authorization, and tool guard rules are not."
+            ),
+        }
+
+    @app.get("/api/agent/config/history")
+    def agent_config_history(
+        http_request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        configuration = agent_config_or_503()
+        return {
+            "available": True,
+            "can_edit": "admin" in set(access.acl_tags),
+            "versions": configuration.history(limit=limit),
+        }
+
+    @app.get("/api/agent/config/preview")
+    def agent_config_preview(
+        http_request: Request,
+        version: Optional[int] = Query(default=None, ge=1),
+    ) -> Dict[str, Any]:
+        resolve_access(http_request)
+        configuration = agent_config_or_503()
+        try:
+            record = (
+                configuration.get(version)
+                if version is not None
+                else configuration.active()
+            )
+        except AgentConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        prompts = prompt_set_for_profile(
+            record.profile, config_version=record.version
+        )
+        return {
+            "available": True,
+            "version": record.version,
+            "profile_id": record.profile.profile_id,
+            "agent_name": record.profile.name,
+            "prompt_version": prompts.prompt_version,
+            "configured_instructions": record.profile.system_instructions,
+            "business_rules": prompts.business_rules,
+            "planner": prompts.planner,
+            "executor_template": prompts.executor,
+            "judge": prompts.judge,
+            "note": (
+                "Templates are assembled with runtime context (goal, plan, "
+                "tool results) at execution time. Execution traces show the "
+                "final request actually sent to the model."
+            ),
+        }
+
+    @app.get("/api/agent/config/{version}")
+    def agent_config_version(version: int, http_request: Request) -> Dict[str, Any]:
+        resolve_access(http_request)
+        configuration = agent_config_or_503()
+        try:
+            record = configuration.get(version)
+        except AgentConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"available": True, "version": record.to_dict()}
+
+    @app.post("/api/agent/config")
+    def agent_config_save(
+        payload: AgentConfigUpdateRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        require_config_admin(access)
+        configuration = agent_config_or_503()
+        try:
+            saved = configuration.save(
+                payload.profile,
+                actor=access.principal_id,
+                note=payload.note,
+                base=configuration.active().profile,
+            )
+        except AgentConfigError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        LOGGER.info(
+            "Agent configuration saved as version %s by %s",
+            saved.version,
+            access.principal_id,
+        )
+        return {
+            "available": True,
+            "saved": saved.to_dict(),
+            "active": configuration.active().to_dict(),
+            "note": "The new configuration applies to subsequent requests.",
+        }
+
+    @app.post("/api/agent/config/rollback")
+    def agent_config_rollback(
+        payload: AgentConfigRollbackRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = resolve_access(http_request)
+        require_config_admin(access)
+        configuration = agent_config_or_503()
+        try:
+            saved = configuration.rollback(
+                payload.version,
+                actor=access.principal_id,
+                note=payload.note,
+            )
+        except AgentConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "available": True,
+            "saved": saved.to_dict(),
+            "active": configuration.active().to_dict(),
+        }
+
     @app.post("/api/chat")
     def chat(
         request: ChatRequest, http_request: Request
@@ -1760,6 +2295,23 @@ def create_app(
             request_id=request_id,
             turn_id=turn_id,
         )
+        try:
+            if trace is not None:
+                trace.record_stage(
+                    "validation",
+                    output_summary=(
+                        "Message, authentication, rate limit, and input "
+                        "guardrails validated before graph execution."
+                    ),
+                    metadata={
+                        "message_chars": len(message),
+                        "guardrails_checked": runtime.platform is not None,
+                        "demo_mode": bool(demo_mode),
+                        "session_id": session.id,
+                    },
+                )
+        except Exception:
+            pass
         return StreamingResponse(
             _stream_turn(
                 runtime,

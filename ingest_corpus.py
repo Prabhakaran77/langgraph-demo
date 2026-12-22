@@ -3,6 +3,7 @@
 Examples:
     python ingest_corpus.py --dry-run
     python ingest_corpus.py --embedding-provider fake
+    python ingest_corpus.py --embedding-provider ollama
     python ingest_corpus.py --stats
     python ingest_corpus.py --allow-live   # only after keys are rotated
 
@@ -36,7 +37,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--schema", default=None)
     parser.add_argument("--dimension", type=int, default=None)
     parser.add_argument(
-        "--embedding-provider", choices=["fake", "gemini"], default=None
+        "--embedding-provider",
+        choices=["fake", "gemini", "ollama"],
+        default=None,
     )
     parser.add_argument(
         "--allow-live",
@@ -61,6 +64,10 @@ def _settings(args: argparse.Namespace) -> RagSettings:
         # the shell or .env selects pgvector without a reachable database.
         environ["RETRIEVAL_BACKEND"] = "faiss"
         environ["DATABASE_URL"] = ""
+    if args.embedding_provider:
+        # Set the provider before parsing so its default model and dimension
+        # (for example Ollama nomic-embed-text at 768) are applied.
+        environ["EMBEDDING_PROVIDER"] = args.embedding_provider
     settings = RagSettings.from_env(environ)
     changes = {}
     if args.schema:
@@ -69,8 +76,6 @@ def _settings(args: argparse.Namespace) -> RagSettings:
         changes["embedding_dim"] = args.dimension
     if args.strategy:
         changes["strategy"] = args.strategy
-    if args.embedding_provider:
-        changes["embedding_provider"] = args.embedding_provider
     if args.allow_live:
         changes["allow_live_calls"] = True
     if changes:
@@ -131,14 +136,18 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print(f"embedding provider blocked: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
-    report = ingest_manifest(
-        args.manifest,
-        store=store,
-        embedder=embedder,
-        strategy=settings.strategy,
-        dry_run=False,
-        report_dir=args.report_dir,
-    )
+    try:
+        report = ingest_manifest(
+            args.manifest,
+            store=store,
+            embedder=embedder,
+            strategy=settings.strategy,
+            dry_run=False,
+            report_dir=args.report_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 - report provider/store failures
+        print(f"ingestion failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     print(
         json.dumps(
             {

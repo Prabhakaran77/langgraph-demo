@@ -1182,6 +1182,9 @@ def project_assistant(
         "turn_id": protect_text(
             data.get("turn_id"), None, max_chars=80, collapse=True
         ),
+        "trace_id": protect_text(
+            data.get("trace_id"), None, max_chars=80, collapse=True
+        ),
         "content": protect_text(
             data.get("content"), context, max_chars=CONTENT_CHARS, collapse=False
         ),

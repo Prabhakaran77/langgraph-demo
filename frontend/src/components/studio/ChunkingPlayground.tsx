@@ -1,7 +1,7 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
-import { runStudioChunking } from '../../api/studio'
+import { getStudioDocument, runStudioChunking } from '../../api/studio'
 import type {
   StudioChunkPreview,
   StudioChunkingRun,
@@ -26,6 +26,7 @@ import {
 } from './StudioUi'
 import SaveExperimentForm from './SaveExperimentForm'
 import ChunkingConcept from './learning/ChunkingConcept'
+import { restoredChunkingRun } from './ragStageRestore'
 
 import {
   STRATEGY_META,
@@ -352,6 +353,10 @@ function initialStrategyFor(
     : (available[0]?.strategy ?? 'recursive')
 }
 
+function parameterText(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
+}
+
 export default function ChunkingPlayground({
   strategies,
   documentOptions,
@@ -374,10 +379,16 @@ export default function ChunkingPlayground({
   const [runStrategies, setRunStrategies] = useState<string[]>([
     initialStrategyFor(strategies, document),
   ])
-  const [chunkSize, setChunkSize] = useState('')
-  const [chunkOverlap, setChunkOverlap] = useState('')
+  const [chunkSize, setChunkSize] = useState(() =>
+    parameterText(document?.chunking?.chunk_size),
+  )
+  const [chunkOverlap, setChunkOverlap] = useState(() =>
+    parameterText(document?.chunking?.chunk_overlap),
+  )
   const [boundaryPolicy, setBoundaryPolicy] = useState<'continuous' | 'page_aware'>(
-    'continuous',
+    document?.chunking?.boundary_policy === 'page_aware'
+      ? 'page_aware'
+      : 'continuous',
   )
   const [chunkQuery, setChunkQuery] = useState('')
   const [busy, setBusy] = useState(false)
@@ -457,6 +468,35 @@ export default function ChunkingPlayground({
       onChunkingDirtyChange?.(true)
     }
   }
+
+  // Restore the persisted active chunks when this stage mounts again (stage
+  // navigation or browser refresh). This only reads backend state; it never
+  // re-runs chunking and never overwrites a run produced in this mount.
+  useEffect(() => {
+    if (dirty) return
+    if (!documentId || !document || (document.chunk_count ?? 0) <= 0) return
+    let active = true
+    getStudioDocument(documentId)
+      .then((detail) => {
+        if (!active) return
+        const strategy =
+          document.chunking?.active_strategy || focusedStrategy || 'recursive'
+        const restored = restoredChunkingRun(document, detail, strategy)
+        if (!restored) return
+        setRun((current) => current ?? restored)
+        setSelectedChunkKey(
+          (current) =>
+            current || `${strategy}:${restored.strategies[0].chunks[0].chunk_id}`,
+        )
+      })
+      .catch(() => {
+        // The persisted summary stays visible; a detail read failure must not
+        // clear anything or trigger processing.
+      })
+    return () => {
+      active = false
+    }
+  }, [dirty, documentId, document, focusedStrategy])
 
   function chooseStrategy(strategy: string): void {
     if (strategy === focusedStrategy) return

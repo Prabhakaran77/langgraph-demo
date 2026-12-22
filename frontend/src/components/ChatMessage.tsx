@@ -29,11 +29,15 @@ function friendlyExecutionStatus(status: string): string {
 interface ChatMessageProps {
   message: UiMessage
   currentStatus: string
+  onInspect?: (messageId: string) => void
+  inspected?: boolean
 }
 
 export default function ChatMessage({
   message,
   currentStatus,
+  onInspect,
+  inspected = false,
 }: ChatMessageProps) {
   if (message.role === 'user') {
     return (
@@ -179,6 +183,20 @@ export default function ChatMessage({
 
         {!pending ? (
           <footer className="assistant-card__footer">
+            {onInspect ? (
+              <button
+                type="button"
+                className={classNames(
+                  'assistant-card__inspect',
+                  inspected && 'is-active',
+                )}
+                onClick={() => onInspect(message.id)}
+                aria-pressed={inspected}
+              >
+                <Icon name="search" size={12} />
+                Inspect
+              </button>
+            ) : null}
             {execution ? (
               <span
                 className={classNames(

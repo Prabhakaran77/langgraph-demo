@@ -59,6 +59,192 @@ export async function getHealth(): Promise<HealthResponse> {
   return (await response.json()) as HealthResponse
 }
 
+export interface KnowledgeDocumentSummary {
+  id?: string
+  document_id: string
+  title: string
+  filename: string
+  source_type: string
+  chunk_count: number
+  vector_count: number
+  uploaded_at: string
+}
+
+export interface KnowledgeDocumentsResponse {
+  available: boolean
+  scope: string
+  isolated_from_rag_studio: boolean
+  documents: KnowledgeDocumentSummary[]
+  summary: {
+    document_count: number
+    chunk_count: number
+    vector_count: number
+  }
+}
+
+export async function listKnowledgeDocuments(): Promise<KnowledgeDocumentsResponse> {
+  const response = await fetch('/api/knowledge/documents')
+  if (!response.ok) throw new Error(await readError(response))
+  return (await response.json()) as KnowledgeDocumentsResponse
+}
+
+export async function uploadKnowledgeDocument(input: {
+  filename: string
+  content?: string
+  content_base64?: string
+}): Promise<KnowledgeDocumentSummary> {
+  const response = await fetch('/api/knowledge/documents', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  })
+  if (!response.ok) throw new Error(await readError(response))
+  return (await response.json()) as KnowledgeDocumentSummary
+}
+
+export async function deleteKnowledgeDocument(
+  documentId: string,
+): Promise<void> {
+  const response = await fetch(
+    `/api/knowledge/documents/${encodeURIComponent(documentId)}?confirm=true`,
+    { method: 'DELETE' },
+  )
+  if (!response.ok && response.status !== 404) {
+    throw new Error(await readError(response))
+  }
+}
+
+export interface AgentProfile {
+  profile_id: string
+  name: string
+  description: string
+  purpose: string
+  avatar: string
+  system_instructions: string
+  role: string
+  tone: string
+  response_length: string
+  response_format: string
+  domain_restrictions: string
+  knowledge_fallback: string
+  use_knowledge: boolean
+  use_tools: boolean
+  ask_clarifying_questions: boolean
+  provide_citations: boolean
+  enabled_tools: string[]
+  knowledge_sources: string[]
+  provider: string
+  model: string
+  temperature: number | null
+  max_output_tokens: number | null
+}
+
+export interface AgentConfigVersion {
+  version: number
+  profile: AgentProfile
+  created_at: string
+  created_by: string
+  note: string
+  active: boolean
+  profile_id: string
+  name: string
+}
+
+export interface AgentConfigCatalog {
+  tools: Array<{
+    id: string
+    label: string
+    description: string
+    kind: string
+  }>
+  knowledge_sources: Array<{ id: string; label: string; description: string }>
+  supported_providers: string[]
+  response_lengths: string[]
+  response_formats: string[]
+  knowledge_fallbacks: string[]
+  model_configured: boolean
+}
+
+export interface AgentConfigResponse {
+  available: boolean
+  active: AgentConfigVersion
+  can_edit: boolean
+  catalog: AgentConfigCatalog
+  presets: Array<{ id: string; profile: Partial<AgentProfile> }>
+  note: string
+}
+
+export interface AgentConfigHistoryResponse {
+  available: boolean
+  can_edit: boolean
+  versions: AgentConfigVersion[]
+}
+
+export interface AgentConfigPreviewResponse {
+  available: boolean
+  version: number
+  profile_id: string
+  agent_name: string
+  prompt_version: string
+  configured_instructions: string
+  business_rules: string
+  planner: string
+  executor_template: string
+  judge: string
+  note: string
+}
+
+export async function getAgentConfig(): Promise<AgentConfigResponse> {
+  const response = await fetch('/api/agent/config')
+  if (!response.ok) throw new Error(await readError(response))
+  return (await response.json()) as AgentConfigResponse
+}
+
+export async function getAgentConfigHistory(
+  limit = 50,
+): Promise<AgentConfigHistoryResponse> {
+  const response = await fetch(
+    `/api/agent/config/history?limit=${encodeURIComponent(String(limit))}`,
+  )
+  if (!response.ok) throw new Error(await readError(response))
+  return (await response.json()) as AgentConfigHistoryResponse
+}
+
+export async function getAgentConfigPreview(
+  version?: number,
+): Promise<AgentConfigPreviewResponse> {
+  const query = version ? `?version=${encodeURIComponent(String(version))}` : ''
+  const response = await fetch(`/api/agent/config/preview${query}`)
+  if (!response.ok) throw new Error(await readError(response))
+  return (await response.json()) as AgentConfigPreviewResponse
+}
+
+export async function saveAgentConfig(
+  profile: Partial<AgentProfile>,
+  note = '',
+): Promise<{ saved: AgentConfigVersion; active: AgentConfigVersion }> {
+  const response = await fetch('/api/agent/config', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ profile, note }),
+  })
+  if (!response.ok) throw new Error(await readError(response))
+  return await response.json()
+}
+
+export async function rollbackAgentConfig(
+  version: number,
+  note = '',
+): Promise<{ saved: AgentConfigVersion; active: AgentConfigVersion }> {
+  const response = await fetch('/api/agent/config/rollback', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ version, note }),
+  })
+  if (!response.ok) throw new Error(await readError(response))
+  return await response.json()
+}
+
 function parseEventBlock(block: string): ChatEvent | null {
   let eventName = 'message'
   const dataLines: string[] = []

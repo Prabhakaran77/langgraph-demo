@@ -22,14 +22,11 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from .prompts import (
-    BUSINESS_RULES,
+    DEFAULT_PROMPT_SET,
     DEMO_CORRECTED_REPLY,
     DEMO_UNSUPPORTED_ACTIVE_CLAIM,
     DEMO_WRONG_EXECUTOR_PROMPT,
-    EXECUTOR_SYSTEM_PROMPT,
-    JUDGE_SYSTEM_PROMPT,
-    PLANNER_SYSTEM_PROMPT,
-    PROMPT_VERSION,
+    AgentPromptSet,
 )
 from .rag.access import (
     RETRIEVAL_POLICY_VERSION,
@@ -821,6 +818,7 @@ def build_agent(
     hitl_enabled: bool = False,
     hitl_tools: Optional[Sequence[str]] = None,
     approval_manager: Any = None,
+    prompt_set: Optional[AgentPromptSet] = None,
 ):
     """Compile the autonomous support agent.
 
@@ -833,6 +831,7 @@ def build_agent(
     :class:`~support_agent.platform.approvals.ApprovalManager` record.
     """
 
+    prompts = prompt_set or DEFAULT_PROMPT_SET
     if hitl_enabled and approval_manager is None:
         raise ValueError("hitl_enabled requires an approval_manager")
     if hitl_enabled and checkpointer is None:
@@ -944,7 +943,7 @@ def build_agent(
                 planner_chain,
                 ExecutionPlan,
                 [
-                    SystemMessage(content=PLANNER_SYSTEM_PROMPT),
+                    SystemMessage(content=prompts.planner),
                     HumanMessage(
                         content=json.dumps(context, indent=2, default=str)
                     ),
@@ -1028,7 +1027,7 @@ def build_agent(
         )
         annotate_run(
             component="planner",
-            prompt_version=PROMPT_VERSION,
+            prompt_version=prompts.prompt_version,
             user_goal=plan.goal,
             plan_tasks=len(tasks),
             plan_status=plan_status,
@@ -1068,7 +1067,7 @@ def build_agent(
         prompt_template = (
             DEMO_WRONG_EXECUTOR_PROMPT
             if use_demo_wrong_prompt
-            else EXECUTOR_SYSTEM_PROMPT
+            else prompts.executor
         )
         prompt_kwargs = {
             "user_goal": state.get("user_goal") or _last_human_text(messages),
@@ -1087,7 +1086,7 @@ def build_agent(
             or "(none)",
         }
         if not use_demo_wrong_prompt:
-            prompt_kwargs["business_rules"] = BUSINESS_RULES
+            prompt_kwargs["business_rules"] = prompts.business_rules
         system_prompt = prompt_template.format(**prompt_kwargs)
         LOGGER.info(
             "Executor prompt=%s correction_attempt=%d",
@@ -1662,7 +1661,7 @@ def build_agent(
 
         context = {
             "threshold": evaluation_threshold,
-            "prompt_version": PROMPT_VERSION,
+            "prompt_version": prompts.prompt_version,
             "user_goal": state.get("user_goal") or _last_human_text(messages),
             "execution_plan": state.get("execution_plan") or [],
             "conversation": _format_conversation(messages),
@@ -1685,7 +1684,7 @@ def build_agent(
                 judge_chain,
                 EvaluationResult,
                 [
-                    SystemMessage(content=JUDGE_SYSTEM_PROMPT),
+                    SystemMessage(content=prompts.judge),
                     HumanMessage(content=json.dumps(context, indent=2, default=str)),
                 ],
             )
@@ -1715,7 +1714,7 @@ def build_agent(
 
         evaluation["threshold"] = evaluation_threshold
         evaluation["judge_fallback"] = fallback_used
-        evaluation["prompt_version"] = PROMPT_VERSION
+        evaluation["prompt_version"] = prompts.prompt_version
 
         # A pass requires verified judge output, a score at/above the threshold,
         # and no deterministic blocker (empty draft, executor error, false ticket

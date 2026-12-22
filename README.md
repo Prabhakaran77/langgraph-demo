@@ -395,6 +395,19 @@ The fake provider is for plumbing tests only. Live Gemini ingestion requires
 rotated keys and explicit `--allow-live`; E-04/E-05/E-06 remain blocked until
 then. Set `RETRIEVAL_BACKEND=faiss` to return to the default.
 
+### Agent Inspector (inside AI Agent Chat)
+
+The React chat header includes an **Inspector** toggle that opens a runtime debug
+console without changing normal chat. It shows each assistant message's real trace
+(lifecycle stages, routing decisions, retrieval ranking/inclusion, captured prompt
+sections, token/context usage, LangGraph executed path, sanitized tool calls,
+memory/session/checkpoint data, and performance/cost estimates with honest
+unavailable notes). Its **Knowledge Base** tab adds scoped document metadata/PDF
+preview, chunk explorer, real embedding/vector inspection, vector-db search, and
+versioned reprocess/re-embed/re-index/replace/rollback/delete workflows that keep the
+previous active version until a new version commits. Shared/sample corpus documents
+stay read-only; every route uses the existing authentication/access boundary.
+
 ### React preview
 
 ```bash
@@ -456,6 +469,12 @@ GEMINI_API_KEY=your-gemini-api-key
 # RETRIEVAL_BACKEND=faiss
 # RETRIEVAL_FALLBACK_ENABLED=false
 # RETRIEVAL_K=4
+# Local real embeddings (recommended): ollama pull nomic-embed-text
+# EMBEDDING_PROVIDER=ollama
+# EMBEDDING_MODEL=nomic-embed-text
+# EMBEDDING_DIM=768
+# OLLAMA_BASE_URL=http://127.0.0.1:11434
+# Gemini embeddings:
 # EMBEDDING_PROVIDER=gemini
 # EMBEDDING_MODEL=gemini-embedding-2
 # EMBEDDING_DIM=1536

@@ -118,6 +118,7 @@ export interface Assistant {
   role: string
   request_id?: string
   turn_id?: string
+  trace_id?: string
   content: string
   pending: boolean
   verification: Verification
@@ -178,6 +179,7 @@ export interface FinalEventData {
   session_id: string
   request_id: string
   turn_id: string
+  trace_id?: string
   contract_version?: string
 }
 
@@ -186,6 +188,7 @@ export interface ErrorEventData {
   assistant?: Assistant
   request_id?: string
   turn_id?: string
+  trace_id?: string
   timeline?: TimelineEntry[]
   current_status?: string
   contract_version?: string
@@ -226,6 +229,7 @@ export interface ApprovalRequiredEventData {
   session_id: string
   request_id?: string
   turn_id?: string
+  trace_id?: string
   approval?: Record<string, unknown>
   assistant?: Assistant
   current_status?: string

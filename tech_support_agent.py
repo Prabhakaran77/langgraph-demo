@@ -19,6 +19,7 @@ from dotenv import load_dotenv
 
 load_dotenv(override=True)
 
+from support_agent.agent_config import AgentProfile
 from support_agent.db import get_db_path
 from support_agent.graph import build_agent
 from support_agent.improvement import register_prompt_version
@@ -30,13 +31,14 @@ from support_agent.observability import (
     summarize_tool_records,
     usage_totals,
 )
-from support_agent.prompts import PROMPT_VERSION, SYSTEM_PROMPT
+from support_agent.prompts import PROMPT_VERSION, SYSTEM_PROMPT, prompt_set_for_profile
 from support_agent.rag import build_runtime_kb_tool
 from support_agent.rag.access import (
     AccessContextError,
     RetrievalAccess,
     with_access,
 )
+from support_agent.rag.settings import RagSettings
 from support_agent.state import carry_state
 from support_agent.tools import (
     DEFAULT_SUPPORT_TOOLS,
@@ -134,6 +136,20 @@ vectorstore = FAISS.load_local(
     embeddings,
     allow_dangerous_deserialization=True,
 )
+_VECTOR_SETTINGS = RagSettings.from_env()
+if _VECTOR_SETTINGS.database_url:
+    logging.getLogger(__name__).info(
+        "Upload vector storage: PostgreSQL + pgvector configured "
+        "(schema=%s, dimension=%s).",
+        _VECTOR_SETTINGS.schema,
+        _VECTOR_SETTINGS.embedding_dim,
+    )
+else:
+    logging.getLogger(__name__).warning(
+        "Upload vector storage: DATABASE_URL is not configured. RAG Studio "
+        "upload vectors will be temporary process memory and pgvector "
+        "similarity search will be unavailable."
+    )
 retriever = vectorstore.as_retriever(search_kwargs={"k": 4})
 # FAISS remains the default. Set RETRIEVAL_BACKEND=pgvector to opt in; a
 # configured FAISS store remains the safe fallback when pgvector is unavailable.
@@ -256,6 +272,9 @@ def build_web_agent(
     hitl_tools: Sequence[str] | None = None,
     demo_mode: bool = False,
     extra_tools: Sequence[Any] = (),
+    kb_retriever: Any = None,
+    profile: AgentProfile | None = None,
+    profile_version: int = 0,
 ):
     """Build the durable graph used by the web runtime.
 
@@ -265,20 +284,106 @@ def build_web_agent(
     restarted process can resume interrupted workflows and cannot repeat a
     sensitive side effect. ``extra_tools`` adds platform tools such as the
     supervisor consultation without changing the CLI tool set.
+    ``kb_retriever`` adds the agent's own uploaded-document source.
+    ``profile`` selects the configured instructions, tools, knowledge sources,
+    and model; without it the original VPN configuration is used unchanged.
     """
 
+    if profile is None:
+        selected_kb_tool = kb_tool
+        if kb_retriever is not None:
+            selected_kb_tool = build_runtime_kb_tool(
+                vectorstore, extra_retriever=kb_retriever
+            )
+        return build_agent(
+            executor_llm=llm,
+            planner_llm=llm,
+            judge_llm=llm,
+            tools=[selected_kb_tool, *DEFAULT_SUPPORT_TOOLS, *extra_tools],
+            checkpointer=checkpointer,
+            approval_manager=approval_manager,
+            operation_ledger=operation_ledger,
+            hitl_enabled=hitl_enabled,
+            hitl_tools=hitl_tools,
+            demo_mode=demo_mode,
+        )
+
+    selected_llm = build_llm_for_profile(profile)
+    selected_tools = [
+        *_profile_tools(profile, kb_retriever=kb_retriever),
+        *extra_tools,
+    ]
     return build_agent(
-        executor_llm=llm,
-        planner_llm=llm,
-        judge_llm=llm,
-        tools=[*tools, *extra_tools],
+        executor_llm=selected_llm,
+        planner_llm=selected_llm,
+        judge_llm=selected_llm,
+        tools=selected_tools,
         checkpointer=checkpointer,
         approval_manager=approval_manager,
         operation_ledger=operation_ledger,
         hitl_enabled=hitl_enabled,
         hitl_tools=hitl_tools,
         demo_mode=demo_mode,
+        prompt_set=prompt_set_for_profile(profile, config_version=profile_version),
     )
+
+
+def build_llm_for_profile(profile: AgentProfile) -> Any:
+    """Create the chat model for a profile, validating provider support."""
+
+    if profile.provider not in {"google", "gemini"}:
+        raise ValueError(
+            f"The provider {profile.provider!r} is not implemented in this "
+            "deployment; only the Google Gemini chat integration is available."
+        )
+    kwargs: dict[str, Any] = {
+        "model": profile.model or GEMINI_MODEL,
+        "api_key": GEMINI_API_KEY,
+        "timeout": 60,
+        "max_retries": 2,
+    }
+    if profile.temperature is not None:
+        kwargs["temperature"] = float(profile.temperature)
+    if profile.max_output_tokens is not None:
+        kwargs["max_output_tokens"] = int(profile.max_output_tokens)
+    if GEMINI_THINKING_LEVEL:
+        kwargs["thinking_level"] = GEMINI_THINKING_LEVEL
+    return ChatGoogleGenerativeAI(**kwargs)
+
+
+def _profile_tools(
+    profile: AgentProfile, *, kb_retriever: Any = None
+) -> list[Any]:
+    """Select implemented tools for a profile.
+
+    Tool enablement never bypasses the tools' own authorization, validation,
+    consent checks, or the graph's business-rule guards.
+    """
+
+    enabled = set(profile.enabled_tools)
+    selected: list[Any] = []
+    if profile.use_knowledge and "search_vpn_knowledge_base" in enabled:
+        sources = set(profile.knowledge_sources)
+        if sources == {"agent_documents"}:
+            if kb_retriever is None:
+                raise ValueError(
+                    "Agent knowledge-base retrieval is not configured for this runtime."
+                )
+            selected.append(build_kb_tool(kb_retriever, k=RagSettings.from_env().k))
+        else:
+            selected.append(
+                build_runtime_kb_tool(
+                    vectorstore,
+                    extra_retriever=(
+                        kb_retriever if "agent_documents" in sources else None
+                    ),
+                )
+            )
+    if profile.use_tools:
+        for tool in DEFAULT_SUPPORT_TOOLS:
+            if tool.name in enabled:
+                selected.append(tool)
+    return selected
 
 
 def main() -> None:

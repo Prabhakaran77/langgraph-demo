@@ -16,6 +16,8 @@ import os
 from urllib.parse import urlsplit
 
 import tech_support_agent as support_agent
+from support_agent.agent_config import AgentConfigStore
+from support_agent.agent_kb import AgentKbScope
 from support_agent.platform.checkpoint import checkpoint_status, create_checkpointer
 from support_agent.platform.deployment import (
     deployment_environment,
@@ -28,6 +30,7 @@ from support_agent.platform.metrics import configure_telemetry
 from support_agent.platform.oidc import OIDCAuth, OIDCSettings
 from support_agent.platform.services import build_platform_services
 from support_agent.rag.access import AccessContextError, RetrievalAccess
+from support_agent.rag.agent_kb import AgentKnowledgeRetriever
 from support_agent.rag.retrieval import FaissRetriever
 from support_agent.tracing import langsmith_status
 from support_agent.web import AgentRuntime, create_app
@@ -144,6 +147,15 @@ try:
 except Exception:
     platform_retriever = None
 
+# The agent's own knowledge base is a separate document scope with its own
+# durable snapshot. It never shares storage or retrieval with RAG Studio.
+agent_kb = AgentKbScope()
+agent_kb.restore()
+agent_kb_retriever = AgentKnowledgeRetriever(
+    agent_kb.records_for_index,
+    support_agent.embeddings,
+)
+
 platform = build_platform_services(
     tools=support_agent.tools,
     retriever=platform_retriever,
@@ -178,35 +190,44 @@ _hitl_tools = tuple(
     if part.strip()
 )
 
-production_agent = support_agent.build_web_agent(
-    checkpointer=_checkpointer,
-    approval_manager=platform.approvals if _hitl_enabled else None,
-    operation_ledger=_operation_ledger,
-    hitl_enabled=_hitl_enabled,
-    hitl_tools=_hitl_tools or None,
-    extra_tools=_extra_tools,
-)
+# Versioned agent configuration lives in its own SQLite database. Every save
+# creates a new immutable version; requests keep the graph they started with.
+agent_config = AgentConfigStore()
+
+
+def build_agent_for_config(config_version, demo_mode: bool = False):
+    return support_agent.build_web_agent(
+        checkpointer=_checkpointer,
+        approval_manager=platform.approvals if _hitl_enabled else None,
+        operation_ledger=_operation_ledger,
+        hitl_enabled=_hitl_enabled,
+        hitl_tools=_hitl_tools or None,
+        demo_mode=demo_mode,
+        extra_tools=_extra_tools,
+        kb_retriever=agent_kb_retriever,
+        profile=config_version.profile,
+        profile_version=config_version.version,
+    )
+
+
+_initial_config = agent_config.active()
+production_agent = build_agent_for_config(_initial_config)
 
 runtime = AgentRuntime(
     production_agent=production_agent,
     demo_agent_factory=(
-        lambda: support_agent.build_web_agent(
-            checkpointer=_checkpointer,
-            approval_manager=platform.approvals if _hitl_enabled else None,
-            operation_ledger=_operation_ledger,
-            hitl_enabled=_hitl_enabled,
-            hitl_tools=_hitl_tools or None,
-            demo_mode=True,
-            extra_tools=_extra_tools,
-        )
+        lambda: build_agent_for_config(agent_config.active(), demo_mode=True)
     ),
-    model_name=support_agent.GEMINI_MODEL,
+    model_name=str(_initial_config.profile.model),
     tracing_enabled=langsmith_status()["enabled"],
     access_context=None if _oidc_auth is not None else local_access,
     platform=platform,
     checkpointer=_checkpointer,
     checkpointed=_checkpointer is not None,
     environment=_environment,
+    agent_kb=agent_kb,
+    agent_config=agent_config,
+    agent_factory=build_agent_for_config,
 )
 
 app = create_app(
