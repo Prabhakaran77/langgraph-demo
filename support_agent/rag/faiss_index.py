@@ -14,19 +14,24 @@ import json
 import os
 import shutil
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 
 from .chunking import chunk_document
-from .embeddings import validate_embedding_vector
+from .embeddings import EmbeddingError, validate_embedding_vector
 from .loaders import load_document
 from .manifest import Manifest, load_manifest
 from .models import Chunk, DocumentSpec, LoadedDocument
 
 INDEX_METADATA_FILENAME = "nexus_index.json"
+EMBEDDING_CACHE_FILENAME = ".embedding_cache.json"
+EMBEDDING_CACHE_VERSION = 1
+DEFAULT_CACHE_ENTRIES = 512
 DEFAULT_INDEX_DIR = "faiss_index"
 DEFAULT_MANIFEST_PATH = "corpus/manifest.yaml"
 DEFAULT_EMBEDDING_MODEL = "gemini-embedding-2"
@@ -38,6 +43,92 @@ _FINGERPRINT_VERSION = "nexus-faiss-index-v1"
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+class CachedRuntimeEmbeddings(Embeddings):
+    """LangChain-compatible bounded LRU wrapper around runtime embeddings.
+
+    FAISS calls ``embed_query`` through the embedding function attached to the
+    vector store. Wrapping it avoids paying for repeated identical queries or
+    repeated document chunks during a process while leaving vector dimensions
+    and provider behavior unchanged.
+    """
+
+    def __init__(self, inner: Any, *, max_entries: int = DEFAULT_CACHE_ENTRIES):
+        self.inner = inner
+        self.model = str(getattr(inner, "model", "") or DEFAULT_EMBEDDING_MODEL)
+        self.max_entries = max(1, int(max_entries))
+        self._documents: "OrderedDict[str, List[float]]" = OrderedDict()
+        self._queries: "OrderedDict[str, List[float]]" = OrderedDict()
+        self.cache_hits = 0
+        self.cache_misses = 0
+
+    @property
+    def dimensions(self) -> int:
+        try:
+            return int(getattr(self.inner, "dimensions", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _key(text: str) -> str:
+        return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+    def _remember(
+        self, cache: "OrderedDict[str, List[float]]", key: str, vector: Sequence[float]
+    ) -> None:
+        cache[key] = [float(value) for value in vector]
+        cache.move_to_end(key)
+        while len(cache) > self.max_entries:
+            cache.popitem(last=False)
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        items = [text if isinstance(text, str) else str(text) for text in texts]
+        if not items:
+            return []
+        results: List[Optional[List[float]]] = [None] * len(items)
+        pending: "OrderedDict[str, str]" = OrderedDict()
+        pending_indices: Dict[str, List[int]] = {}
+        for index, text in enumerate(items):
+            key = self._key(text)
+            cached = self._documents.get(key)
+            if cached is not None:
+                self._documents.move_to_end(key)
+                results[index] = list(cached)
+                self.cache_hits += 1
+                continue
+            if key in pending:
+                self.cache_hits += 1
+                pending_indices[key].append(index)
+                continue
+            self.cache_misses += 1
+            pending[key] = text
+            pending_indices[key] = [index]
+        if pending:
+            keys = list(pending.keys())
+            vectors = self.inner.embed_documents(list(pending.values()))
+            if len(vectors) != len(keys):
+                raise EmbeddingError(
+                    "embedding provider returned an unexpected number of vectors"
+                )
+            for key, vector in zip(keys, vectors):
+                self._remember(self._documents, key, vector)
+                stored = list(self._documents[key])
+                for index in pending_indices[key]:
+                    results[index] = list(stored)
+        return [result for result in results if result is not None]
+
+    def embed_query(self, text: str) -> List[float]:
+        key = self._key(text)
+        cached = self._queries.get(key)
+        if cached is not None:
+            self._queries.move_to_end(key)
+            self.cache_hits += 1
+            return list(cached)
+        self.cache_misses += 1
+        vector = self.inner.embed_query(text)
+        self._remember(self._queries, key, vector)
+        return list(self._queries[key])
 
 
 def build_runtime_embeddings(
@@ -72,13 +163,14 @@ def build_runtime_embeddings(
     base_url = (
         os.getenv("GEMINI_EMBEDDING_BASE_URL") or GEMINI_OPENAI_BASE_URL
     ).strip()
-    return OpenAIEmbeddings(
+    inner = OpenAIEmbeddings(
         model=resolved_model,
         base_url=base_url,
         api_key=key,
         check_embedding_ctx_length=False,
         model_kwargs={"encoding_format": "float"},
     )
+    return CachedRuntimeEmbeddings(inner)
 
 
 def _chunk_metadata(
@@ -239,32 +331,186 @@ def index_freshness(
     return True, ""
 
 
+def _embedding_dimensions_hint(embeddings: Any) -> int:
+    """Best-effort dimension identity for cache namespacing."""
+
+    seen: set[int] = set()
+    for candidate in (
+        embeddings,
+        getattr(embeddings, "provider", None),
+        getattr(embeddings, "embedding_function", None),
+        getattr(embeddings, "inner", None),
+    ):
+        if candidate is None or id(candidate) in seen:
+            continue
+        seen.add(id(candidate))
+        try:
+            value = int(getattr(candidate, "dimensions", 0) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            return value
+    return 0
+
+
+def _embedding_cache_identity(
+    text: str, *, model: str, dimensions: int
+) -> Tuple[str, str]:
+    text_digest = hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+    key = hashlib.sha256(
+        f"{model}\x1f{dimensions}\x1f{text_digest}".encode("utf-8")
+    ).hexdigest()
+    return key, text_digest
+
+
+def _read_embedding_cache(path: Path) -> Dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    if raw.get("version") != EMBEDDING_CACHE_VERSION:
+        return {}
+    entries = raw.get("entries")
+    return dict(entries) if isinstance(entries, dict) else {}
+
+
+def _write_embedding_cache(path: Path, entries: Dict[str, Any]) -> None:
+    payload = {"version": EMBEDDING_CACHE_VERSION, "entries": entries}
+    temp_path = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path.write_text(
+            json.dumps(payload, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        os.replace(temp_path, path)
+    except OSError:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _cached_vector(
+    entry: Any,
+    *,
+    model: str,
+    dimensions_hint: int,
+    text_digest: str,
+) -> Optional[List[float]]:
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("model") != model:
+        return None
+    stored_dimensions = entry.get("dimensions")
+    if not isinstance(stored_dimensions, int) or isinstance(stored_dimensions, bool):
+        return None
+    if stored_dimensions <= 0:
+        return None
+    if dimensions_hint > 0 and stored_dimensions != dimensions_hint:
+        return None
+    if entry.get("text_sha256") != text_digest:
+        return None
+    try:
+        vector = validate_embedding_vector(
+            entry.get("vector"), provider="Embedding cache"
+        )
+    except EmbeddingError:
+        return None
+    if len(vector) != stored_dimensions:
+        return None
+    return vector
+
+
 def _embed_documents(
     embeddings: Any,
     documents: Sequence[Document],
     *,
     batch_size: int,
-) -> Tuple[List[List[float]], int]:
+    cache_path: Optional[str | Path] = None,
+) -> Tuple[List[List[float]], int, Dict[str, int]]:
     texts = [document.page_content for document in documents]
-    vectors: List[List[float]] = []
-    for start in range(0, len(texts), batch_size):
-        batch = texts[start : start + batch_size]
-        batch_vectors = embeddings.embed_documents(batch)
-        if len(batch_vectors) != len(batch):
+    model = str(getattr(embeddings, "model", "") or DEFAULT_EMBEDDING_MODEL)
+    dimensions_hint = _embedding_dimensions_hint(embeddings)
+    path = Path(cache_path) if cache_path is not None else None
+    entries = _read_embedding_cache(path) if path is not None else {}
+
+    resolved: Dict[str, List[float]] = {}
+    pending: "OrderedDict[str, str]" = OrderedDict()
+    key_by_index: List[str] = []
+    hits = 0
+    misses = 0
+    for text in texts:
+        key, text_digest = _embedding_cache_identity(
+            text, model=model, dimensions=dimensions_hint
+        )
+        key_by_index.append(key)
+        if key in resolved:
+            hits += 1
+            continue
+        if key in pending:
+            hits += 1
+            continue
+        cached = _cached_vector(
+            entries.get(key),
+            model=model,
+            dimensions_hint=dimensions_hint,
+            text_digest=text_digest,
+        )
+        if cached is None:
+            misses += 1
+            pending[key] = text
+        else:
+            resolved[key] = cached
+            hits += 1
+
+    pending_items = list(pending.items())
+    for start in range(0, len(pending_items), batch_size):
+        batch_items = pending_items[start : start + batch_size]
+        batch_texts = [text for _key, text in batch_items]
+        batch_vectors = embeddings.embed_documents(batch_texts)
+        if len(batch_vectors) != len(batch_texts):
             raise RuntimeError(
                 "The embedding provider returned an unexpected number of vectors."
             )
-        vectors.extend(batch_vectors)
-    validated = [
-        validate_embedding_vector(vector, provider="The embedding provider")
-        for vector in vectors
-    ]
+        for (key, _text), vector in zip(batch_items, batch_vectors):
+            resolved[key] = validate_embedding_vector(
+                vector, provider="The embedding provider"
+            )
+
+    validated: List[List[float]] = []
+    for key in key_by_index:
+        validated.append(resolved[key])
     lengths = {len(vector) for vector in validated}
     if not lengths or 0 in lengths or len(lengths) != 1:
         raise RuntimeError(
             "The embedding provider returned inconsistent vector dimensions."
         )
-    return validated, lengths.pop()
+
+    if path is not None and pending:
+        for key, text in pending.items():
+            vector = resolved[key]
+            _key, text_digest = _embedding_cache_identity(
+                text, model=model, dimensions=dimensions_hint
+            )
+            entries[key] = {
+                "model": model,
+                "dimensions": len(vector),
+                "text_sha256": text_digest,
+                "vector": vector,
+            }
+        _write_embedding_cache(path, entries)
+
+    return (
+        validated,
+        lengths.pop(),
+        {
+            "embedding_cache_hits": hits,
+            "embedding_cache_misses": misses,
+        },
+    )
 
 
 def refresh_faiss_index(
@@ -300,86 +546,101 @@ def refresh_faiss_index(
     embedding_model = str(
         getattr(embedder, "model", "") or DEFAULT_EMBEDDING_MODEL
     )
-    vectors, dimensions = _embed_documents(
-        embedder, documents, batch_size=batch
-    )
-
-    from langchain_community.vectorstores import FAISS
-
-    pairs = [
-        (document.page_content, vector)
-        for document, vector in zip(documents, vectors)
-    ]
-    metadatas = [document.metadata for document in documents]
-    ids = [str(document.metadata["chunk_id"]) for document in documents]
-    store = FAISS.from_embeddings(
-        pairs,
-        embedder,
-        metadatas=metadatas,
-        ids=ids,
-    )
-
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     temp_dir = index_dir.with_name(
         f"{index_dir.name}.build-{stamp}-{os.getpid()}"
     )
     if temp_dir.exists():
         shutil.rmtree(temp_dir)
-    store.save_local(str(temp_dir))
-    fingerprint = corpus_fingerprint(
-        manifest_path,
-        embedding_model=embedding_model,
-        strategy=strategy,
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
-    )
-    metadata = {
-        "built_at": _now_iso(),
-        "manifest_version": manifest.version,
-        "manifest_path": str(manifest_path),
-        "document_count": len(manifest.active_documents),
-        "active_document_ids": [
-            document.id for document in manifest.active_documents
-        ],
-        "chunk_count": len(documents),
-        "embedding_model": embedding_model,
-        "embedding_dimensions": dimensions,
-        "strategy": strategy,
-        "chunk_size": chunk_size,
-        "chunk_overlap": chunk_overlap,
-        "corpus_fingerprint": fingerprint,
-        "fingerprint_version": _FINGERPRINT_VERSION,
-    }
-    (temp_dir / INDEX_METADATA_FILENAME).write_text(
-        json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
-    )
+    temp_cache = temp_dir / EMBEDDING_CACHE_FILENAME
+    old_cache = index_dir / EMBEDDING_CACHE_FILENAME
+    if old_cache.is_file():
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old_cache, temp_cache)
 
-    backup_dir: Optional[Path] = None
-    if index_dir.exists():
-        if backup:
-            backup_dir = index_dir.with_name(
-                f"{index_dir.name}.backup-{stamp}"
-            )
-            suffix = 1
-            while backup_dir.exists():
+    try:
+        vectors, dimensions, cache_stats = _embed_documents(
+            embedder,
+            documents,
+            batch_size=batch,
+            cache_path=temp_cache,
+        )
+
+        from langchain_community.vectorstores import FAISS
+
+        pairs = [
+            (document.page_content, vector)
+            for document, vector in zip(documents, vectors)
+        ]
+        metadatas = [document.metadata for document in documents]
+        ids = [str(document.metadata["chunk_id"]) for document in documents]
+        store = FAISS.from_embeddings(
+            pairs,
+            embedder,
+            metadatas=metadatas,
+            ids=ids,
+        )
+
+        store.save_local(str(temp_dir))
+        fingerprint = corpus_fingerprint(
+            manifest_path,
+            embedding_model=embedding_model,
+            strategy=strategy,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
+        metadata = {
+            "built_at": _now_iso(),
+            "manifest_version": manifest.version,
+            "manifest_path": str(manifest_path),
+            "document_count": len(manifest.active_documents),
+            "active_document_ids": [
+                document.id for document in manifest.active_documents
+            ],
+            "chunk_count": len(documents),
+            "embedding_model": embedding_model,
+            "embedding_dimensions": dimensions,
+            "strategy": strategy,
+            "chunk_size": chunk_size,
+            "chunk_overlap": chunk_overlap,
+            "corpus_fingerprint": fingerprint,
+            "fingerprint_version": _FINGERPRINT_VERSION,
+        }
+        (temp_dir / INDEX_METADATA_FILENAME).write_text(
+            json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+        )
+
+        backup_dir: Optional[Path] = None
+        if index_dir.exists():
+            if backup:
                 backup_dir = index_dir.with_name(
-                    f"{index_dir.name}.backup-{stamp}-{suffix}"
+                    f"{index_dir.name}.backup-{stamp}"
                 )
-                suffix += 1
-            shutil.copytree(index_dir, backup_dir)
-        try:
-            shutil.rmtree(index_dir)
+                suffix = 1
+                while backup_dir.exists():
+                    backup_dir = index_dir.with_name(
+                        f"{index_dir.name}.backup-{stamp}-{suffix}"
+                    )
+                    suffix += 1
+                shutil.copytree(index_dir, backup_dir)
+            try:
+                shutil.rmtree(index_dir)
+                temp_dir.rename(index_dir)
+            except Exception:
+                if backup_dir is not None and not index_dir.exists():
+                    shutil.copytree(backup_dir, index_dir)
+                raise
+        else:
             temp_dir.rename(index_dir)
-        except Exception:
-            if backup_dir is not None and not index_dir.exists():
-                shutil.copytree(backup_dir, index_dir)
-            raise
-    else:
-        temp_dir.rename(index_dir)
+    except Exception:
+        if temp_dir.exists():
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
 
     return {
         **metadata,
         "index_dir": str(index_dir),
         "backup_dir": str(backup_dir) if backup_dir else None,
         "vector_count": int(getattr(store.index, "ntotal", len(documents))),
+        **cache_stats,
     }

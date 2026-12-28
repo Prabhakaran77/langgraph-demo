@@ -1161,6 +1161,26 @@ export interface StudioRetrievalScope {
   restricted: boolean
 }
 
+export interface StudioRerankSummary {
+  enabled: boolean
+  strategy: string
+  reranker: string
+  retrieval_top_k: number
+  rerank_top_n: number
+  candidate_k: number
+  candidate_count: number
+  output_count: number
+  source_backend: string
+  fallback_used: boolean
+  fallback_reason: string
+  proxy: boolean
+  reordered: boolean
+  dropped_unauthorized: number
+  rejected_outputs: number
+  latency_ms: number
+  prompt_chars?: number
+}
+
 export interface StudioRetrievalResponse {
   available: boolean
   source: string
@@ -1182,6 +1202,7 @@ export interface StudioRetrievalResponse {
   denied_count?: number
   fallback_used?: boolean
   primary_error_category?: string
+  rerank?: StudioRerankSummary | null
   policy_version: string
   corpus?: { size: number; configured_backend: string }
   notes?: string[]
@@ -2103,6 +2124,8 @@ export interface StudioRetrievalRequest {
   source?: 'configured' | 'uploads' | 'both'
   technique?: string
   document_id?: string
+  retrieval_top_k?: number
+  rerank_top_n?: number
 }
 
 function withQuery(

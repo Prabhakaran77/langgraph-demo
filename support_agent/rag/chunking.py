@@ -18,6 +18,7 @@ DEFAULT_SIZES = {
     "sentence": (1800, 0),
     "structure": (1800, 0),
     "sliding_window": (1200, 200),
+    "semantic": (1200, 0),
     "semantic_embedding": (1200, 0),
     "parent_child": (1600, 200),
 }
@@ -32,6 +33,54 @@ class ChunkingError(ValueError):
 
 def _segment_key(block: TextBlock) -> Tuple[str, int | None]:
     return block.section, block.page
+
+
+def _structure_metadata(block: TextBlock) -> Dict[str, Any]:
+    headings = tuple(
+        str(item)
+        for item in (getattr(block, "headings", ()) or ())
+        if str(item).strip()
+    )
+    table_count = int(getattr(block, "table_count", 0) or 0)
+    has_table = bool(getattr(block, "has_table", False) or table_count > 0)
+    heading = headings[-1] if headings else (
+        block.section if block.section and block.section != "Document" else ""
+    )
+    return {
+        "heading": heading,
+        "headings": list(headings),
+        "has_table": has_table,
+        "table_count": table_count,
+    }
+
+
+def _structure_for_span(
+    spans: Sequence[Tuple[int, int, TextBlock]], start: int, end: int
+) -> Dict[str, Any]:
+    headings: List[str] = []
+    table_count = 0
+    has_table = False
+    fallback_heading = ""
+    for span_start, span_end, block in spans:
+        if span_end <= start or span_start >= end:
+            continue
+        for heading in getattr(block, "headings", ()) or ():
+            heading = str(heading)
+            if heading.strip() and heading not in headings:
+                headings.append(heading)
+        if not fallback_heading and block.section and block.section != "Document":
+            fallback_heading = block.section
+        block_tables = int(getattr(block, "table_count", 0) or 0)
+        table_count += block_tables
+        has_table = has_table or bool(
+            getattr(block, "has_table", False) or block_tables
+        )
+    return {
+        "heading": headings[-1] if headings else fallback_heading,
+        "headings": headings,
+        "has_table": has_table,
+        "table_count": table_count,
+    }
 
 
 def _chunk_id(
@@ -187,6 +236,7 @@ def _fixed_document_chunks(
                     "pages": _pages_between(spans, char_start, char_end),
                     "section_start": start_block.section,
                     "section_end": end_block.section,
+                    **_structure_for_span(spans, char_start, char_end),
                 },
             )
         )
@@ -263,6 +313,7 @@ def _fixed_page_aware_chunks(
                         "pages": [block.page] if block.page is not None else [],
                         "section_start": block.section,
                         "section_end": block.section,
+                        **_structure_metadata(block),
                     },
                 )
             )
@@ -336,10 +387,11 @@ def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
 
 
 def _semantic_embedding_split(text: str, size: int) -> List[str]:
-    """Offline sentence-embedding boundary probe using the fake-hash provider.
+    """Offline sentence-embedding boundary splitter for semantic strategies.
 
-    This is deterministic plumbing evidence from :class:`FakeEmbeddingProvider`,
-    not a semantic-quality model.
+    Shared by the ``semantic`` and ``semantic_embedding`` strategies. This is
+    deterministic plumbing evidence from :class:`FakeEmbeddingProvider`, not a
+    semantic-quality model.
     """
 
     from .embeddings import FakeEmbeddingProvider
@@ -459,10 +511,18 @@ def _segments_for_heading(
             and merged[-1].page == block.page
         ):
             previous = merged[-1]
+            headings = list(previous.headings)
+            for heading in block.headings:
+                if heading not in headings:
+                    headings.append(heading)
             merged[-1] = TextBlock(
                 text=f"{previous.text}\n\n{block.text}",
                 page=previous.page,
                 section=previous.section,
+                headings=tuple(headings),
+                has_table=bool(previous.has_table or block.has_table),
+                table_count=int(previous.table_count or 0)
+                + int(block.table_count or 0),
             )
         else:
             merged.append(block)
@@ -478,11 +538,6 @@ def chunk_document(
     boundary_policy: str = "continuous",
 ) -> List[Chunk]:
     if strategy not in DEFAULT_SIZES:
-        if strategy == "semantic":
-            raise ChunkingError(
-                "semantic chunking is not implemented in M4; use fixed, "
-                "recursive, heading, or sentence and record the limitation"
-            )
         raise ChunkingError(f"unknown chunking strategy: {strategy}")
 
     default_size, default_overlap = DEFAULT_SIZES[strategy]
@@ -525,7 +580,7 @@ def chunk_document(
             pieces = _structure_split(block.text, size, overlap)
         elif strategy == "sliding_window":
             pieces = _sliding_window_split(block.text, size, overlap)
-        elif strategy == "semantic_embedding":
+        elif strategy in {"semantic", "semantic_embedding"}:
             pieces = _semantic_embedding_split(block.text, size)
         elif strategy == "parent_child":
             parent_pieces = _parent_child_pieces(
@@ -570,6 +625,7 @@ def chunk_document(
                             "synthetic": document.spec.synthetic,
                             "tags": list(document.spec.tags),
                             "strategy": strategy,
+                            **_structure_metadata(block),
                             **meta,
                         },
                     )
@@ -605,6 +661,7 @@ def chunk_document(
                         "synthetic": document.spec.synthetic,
                         "tags": list(document.spec.tags),
                         "strategy": strategy,
+                        **_structure_metadata(block),
                         **extra_metadata,
                     },
                 )

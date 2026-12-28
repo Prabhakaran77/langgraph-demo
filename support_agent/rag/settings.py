@@ -25,6 +25,7 @@ SUPPORTED_STRATEGIES = {
     "parent_child",
     "semantic",
 }
+SUPPORTED_RERANK_STRATEGIES = {"lexical", "cross_encoder", "llm"}
 MAX_VECTOR_DIM = 2000
 
 
@@ -54,6 +55,10 @@ class RagSettings:
     database_url: str = field(default="", repr=False)
     test_database_url: str = field(default="", repr=False)
     k: int = 4
+    rerank_enabled: bool = False
+    retrieval_top_k: int = 20
+    rerank_top_n: int = 4
+    rerank_strategy: str = "lexical"
     schema: str = "nexus"
     strategy: str = "recursive"
     embedding_provider: str = "gemini"
@@ -99,6 +104,17 @@ class RagSettings:
             database_url=env.get("DATABASE_URL") or "",
             test_database_url=env.get("TEST_DATABASE_URL") or "",
             k=_int(env.get("RETRIEVAL_K"), 4),
+            rerank_enabled=_bool(
+                env.get("RETRIEVAL_RERANK_ENABLED")
+                if env.get("RETRIEVAL_RERANK_ENABLED") not in (None, "")
+                else env.get("RERANK_ENABLED"),
+                False,
+            ),
+            retrieval_top_k=_int(env.get("RETRIEVAL_TOP_K"), 20),
+            rerank_top_n=_int(env.get("RERANK_TOP_N"), 4),
+            rerank_strategy=(
+                env.get("RERANK_STRATEGY") or "lexical"
+            ).strip().lower(),
             schema=(env.get("RAG_SCHEMA") or "nexus").strip(),
             strategy=(env.get("RAG_CHUNK_STRATEGY") or "recursive").strip().lower(),
             embedding_provider=provider,
@@ -142,6 +158,21 @@ class RagSettings:
             )
         if not 1 <= self.k <= 20:
             raise ConfigurationError("RETRIEVAL_K must be between 1 and 20")
+        if self.rerank_strategy not in SUPPORTED_RERANK_STRATEGIES:
+            raise ConfigurationError(
+                "RERANK_STRATEGY must be one of "
+                f"{sorted(SUPPORTED_RERANK_STRATEGIES)}"
+            )
+        if not 1 <= self.retrieval_top_k <= 20:
+            raise ConfigurationError(
+                "RETRIEVAL_TOP_K must be between 1 and 20"
+            )
+        if not 1 <= self.rerank_top_n <= 20:
+            raise ConfigurationError("RERANK_TOP_N must be between 1 and 20")
+        if self.rerank_top_n > self.retrieval_top_k:
+            raise ConfigurationError(
+                "RERANK_TOP_N must not exceed RETRIEVAL_TOP_K"
+            )
         if not 1 <= self.embedding_dim <= MAX_VECTOR_DIM:
             raise ConfigurationError(
                 f"EMBEDDING_DIM must be between 1 and {MAX_VECTOR_DIM}; "
@@ -180,6 +211,10 @@ class RagSettings:
             "retrieval_backend": self.retrieval_backend,
             "fallback_enabled": self.fallback_enabled,
             "k": self.k,
+            "rerank_enabled": self.rerank_enabled,
+            "retrieval_top_k": self.retrieval_top_k,
+            "rerank_top_n": self.rerank_top_n,
+            "rerank_strategy": self.rerank_strategy,
             "schema": self.schema,
             "strategy": self.strategy,
             "embedding_provider": self.embedding_provider,

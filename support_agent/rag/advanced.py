@@ -2,8 +2,9 @@
 
 The module implements the retrieval techniques that do not require a paid
 provider: BM25, hybrid fusion, reranking, query rewriting/decomposition,
-sentence-window expansion, auto-merging, context compression, a lightweight
-knowledge graph, a context cache (CAG), and an agentic retrieval router.
+sentence-window expansion, auto-merging, parent-context expansion, context
+compression, a lightweight knowledge graph, a context cache (CAG), and an
+agentic retrieval router.
 
 Every stage only receives :class:`RetrievalHit` objects that have already passed
 the M4 authorization boundary.  Each stage re-checks tenant/ACL access before a
@@ -440,6 +441,45 @@ def sentence_window(
     return expanded
 
 
+def expand_parent_context(
+    hits: Sequence[RetrievalHit],
+    *,
+    access: RetrievalAccess,
+    max_chars: int = 2400,
+) -> List[RetrievalHit]:
+    """Replace child chunks with their stored parent context.
+
+    Chunks produced by the ``parent_child`` strategy carry ``parent_content``
+    and ``parent_id`` in their metadata. Authorization is re-checked before a
+    hit is expanded, repeated children of one parent are deduplicated, and
+    every expanded hit stays within ``max_chars``.
+    """
+
+    access = ensure_retrieval_access(access)
+    budget = max(80, int(max_chars))
+    expanded: List[RetrievalHit] = []
+    seen_parents: set[str] = set()
+    for hit in hits:
+        if not _authorized(hit, access):
+            continue
+        metadata = dict(hit.metadata or {})
+        parent_content = metadata.get("parent_content")
+        if not isinstance(parent_content, str) or not parent_content.strip():
+            expanded.append(hit)
+            continue
+        parent_id = str(metadata.get("parent_id") or "")
+        if parent_id:
+            if parent_id in seen_parents:
+                continue
+            seen_parents.add(parent_id)
+        content = parent_content.strip()
+        if len(content) > budget:
+            content = content[: max(0, budget - 1)].rstrip() + "…"
+        metadata["parent_expanded"] = True
+        expanded.append(replace(hit, content=content, metadata=metadata))
+    return expanded
+
+
 def auto_merge(
     hits: Sequence[RetrievalHit],
     corpus: Sequence[RetrievalHit],
@@ -644,6 +684,7 @@ class AdvancedRagConfig:
     compress: bool = True
     sentence_window: bool = False
     auto_merge: bool = False
+    parent_context: bool = False
     graph: bool = False
     cache: bool = True
     max_context_chars: int = 1200
@@ -739,6 +780,12 @@ class AdvancedRagPipeline:
             hits = auto_merge(
                 hits,
                 self.corpus,
+                access=access,
+                max_chars=self.config.max_context_chars * 2,
+            )
+        if self.config.parent_context:
+            hits = expand_parent_context(
+                hits,
                 access=access,
                 max_chars=self.config.max_context_chars * 2,
             )

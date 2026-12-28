@@ -228,7 +228,7 @@ def test_unsafe_upload_filename_is_sanitized(temp_db) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_chunking_runs_every_strategy_and_semantic_fails_closed(temp_db) -> None:
+def test_chunking_runs_every_strategy_including_semantic(temp_db) -> None:
     client = _client()
     document = _upload(client)
     response = client.post(
@@ -268,20 +268,18 @@ def test_chunking_runs_every_strategy_and_semantic_fails_closed(temp_db) -> None
 
     by_strategy = {item["strategy"]: item for item in body["strategies"]}
     assert len(by_strategy) == 7
-    semantic = by_strategy["semantic"]
-    assert semantic["available"] is False
-    assert "not implemented" in semantic["reason"]
-    assert semantic["chunks"] == []
     for strategy in (
         "recursive",
         "fixed",
         "structure",
         "sliding_window",
+        "semantic",
         "semantic_embedding",
         "parent_child",
     ):
         entry = by_strategy[strategy]
         assert entry["available"] is True, strategy
+        assert entry["reason"] == "", strategy
         assert entry["chunk_count"] >= 1, strategy
         assert entry["total_chars"] > 0, strategy
         assert entry["total_tokens"] > 0, strategy
@@ -289,9 +287,106 @@ def test_chunking_runs_every_strategy_and_semantic_fails_closed(temp_db) -> None
         preview = entry["chunks"][0]
         assert preview["chunk_id"].startswith("chk_")
         assert preview["char_count"] > 0
+        assert preview["metadata"]["heading"]
+        assert "headings" in preview["metadata"]
+        assert preview["metadata"]["has_table"] is False
+        assert preview["metadata"]["table_count"] == 0
     parent = by_strategy["parent_child"]["chunks"][0]
     assert parent["metadata"]["parent_id"].startswith("par_")
     assert parent["parent_context_available"] is True
+
+
+def test_overview_reports_every_chunking_strategy_available(temp_db) -> None:
+    client = _client()
+    body = client.get("/api/studio/rag").json()
+
+    assert body["chunking"]["available"] is True
+    assert body["chunking"]["fail_closed"] == []
+    strategies = {
+        item["strategy"]: item
+        for item in body["chunking"]["strategies"]
+    }
+    assert "semantic" in strategies
+    semantic = strategies["semantic"]
+    assert semantic["available"] is True
+    assert semantic["reason"] == ""
+    assert semantic["default_chunk_size"] == 1200
+    assert semantic["default_chunk_overlap"] == 0
+    assert all(
+        item["available"] is True and item["reason"] == ""
+        for item in strategies.values()
+    )
+
+
+def test_document_detail_exposes_structure_and_chunk_metadata(temp_db) -> None:
+    client = _client()
+    content = (
+        "# Install VPN\n\n"
+        "Use the company portal.\n\n"
+        "| Step | Action |\n"
+        "| --- | --- |\n"
+        "| 1 | Download |\n\n"
+        "## Troubleshoot\n\n"
+        "Collect the log bundle.\n"
+    )
+    document = _upload(client, filename="table-notes.md", content=content)
+
+    detail = client.get(
+        f"/api/studio/rag/documents/{document['document_id']}"
+    )
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert "Install VPN" in body["structure"]["detected_headings"]
+    assert "Troubleshoot" in body["structure"]["detected_headings"]
+    assert body["structure"]["table_count"] >= 1
+    assert body["structure"]["pages_with_tables"] >= 1
+    assert any(
+        block["headings"] == ["Install VPN", "Troubleshoot"]
+        for block in body["blocks"]
+    )
+    table_block = next(
+        block for block in body["blocks"] if block["has_table"]
+    )
+    assert table_block["headings"] == ["Install VPN"]
+    assert table_block["table_count"] == 1
+
+    chunked = client.post(
+        "/api/studio/rag/chunking/run",
+        json={
+            "document_id": document["document_id"],
+            "strategies": ["recursive"],
+            "chunk_size": 200,
+            "chunk_overlap": 0,
+        },
+    )
+    assert chunked.status_code == 200, chunked.text
+    previews = chunked.json()["strategies"][0]["chunks"]
+    assert previews
+    for preview in previews:
+        metadata = preview["metadata"]
+        assert metadata["heading"]
+        assert "headings" in metadata
+        assert metadata["has_table"] == (metadata["table_count"] > 0)
+    assert any(
+        preview["metadata"]["has_table"] for preview in previews
+    )
+
+    after = client.get(
+        f"/api/studio/rag/documents/{document['document_id']}"
+    )
+    assert after.status_code == 200, after.text
+    after_body = after.json()
+    assert after_body["chunks"]
+    assert all(
+        "heading" in chunk["metadata"]
+        and "headings" in chunk["metadata"]
+        and "has_table" in chunk["metadata"]
+        and "table_count" in chunk["metadata"]
+        for chunk in after_body["chunks"]
+    )
+    assert any(
+        chunk["metadata"]["has_table"] for chunk in after_body["chunks"]
+    )
 
 
 def test_chunking_rejects_unknown_strategy_and_foreign_document(temp_db) -> None:
@@ -2773,3 +2868,88 @@ def test_stage_reads_restore_persisted_results_without_reprocessing(
             item["chunk_id"]
             for item in store["session"]["documents"][0]["vectors"]
         ] == stored_ids
+
+
+def test_retrieval_rerank_technique_configures_top_k_and_top_n(temp_db) -> None:
+    hits = [
+        RetrievalHit(
+            chunk_id=f"chk_{index}",
+            document_id=(
+                "doc-password" if index == 4 else f"doc-other-{index}"
+            ),
+            title=(
+                "VPN Password Guide"
+                if index == 4
+                else f"Unrelated Guide {index}"
+            ),
+            version="1.0",
+            content=(
+                "Reset the VPN password from the identity portal."
+                if index == 4
+                else f"Cafeteria and parking note {index}."
+            ),
+            document_access=DocumentAccess(
+                tenant_id="demo", acl_tags=("employee",)
+            ),
+            page=index + 1,
+            section="Password Reset" if index == 4 else "General",
+            score=0.95 - index * 0.1,
+            metadata={"source": f"doc-{index}.md"},
+            backend="memory",
+        )
+        for index in range(6)
+    ]
+    platform = build_platform_services(
+        retriever=InMemoryRetriever(hits),
+        db_path=Path(temp_db),
+        discover_mcp=False,
+    )
+    runtime = AgentRuntime(
+        production_agent=_Graph(), model_name="Offline", platform=platform
+    )
+    client = TestClient(
+        create_app(runtime, access_resolver=lambda request: EMPLOYEE)
+    )
+    response = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "reset vpn password",
+            "source": "configured",
+            "technique": "rerank",
+            "k": 5,
+            "retrieval_top_k": 6,
+            "rerank_top_n": 2,
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["available"] is True
+    assert body["technique"] == "rerank"
+    assert body["backend"] == "reranked"
+    assert body["hit_count"] == 2
+    assert len(body["hits"]) == 2
+    assert body["hits"][0]["document_id"] == "doc-password"
+    assert body["hits"][0]["page"] == 5
+    assert body["hits"][0]["section"] == "Password Reset"
+    assert body["authorization"]["authorized_hits"] == 2
+    rerank = body["rerank"]
+    assert rerank["strategy"] == "lexical"
+    assert rerank["retrieval_top_k"] == 6
+    assert rerank["rerank_top_n"] == 2
+    assert rerank["candidate_count"] == 6
+    assert rerank["candidate_k"] == 6
+    assert rerank["output_count"] == 2
+    assert rerank["fallback_used"] is False
+    assert rerank["after"][0]["chunk_id"] == "chk_4"
+    assert rerank["before"][0]["chunk_id"] == "chk_0"
+
+    bad = client.post(
+        "/api/studio/rag/retrieval/query",
+        json={
+            "query": "reset vpn password",
+            "source": "configured",
+            "technique": "rerank",
+            "retrieval_top_k": 21,
+        },
+    )
+    assert bad.status_code == 422

@@ -875,10 +875,6 @@ def reprocess_document(
         raise StudioRequestError(
             f"Unknown chunking strategy: {active_strategy or '<empty>'}"
         )
-    if chunk_flag and active_strategy == "semantic":
-        raise StudioRequestError(
-            "semantic chunking is not implemented in this codebase."
-        )
     if chunk_flag:
         if chunk_size is not None and int(chunk_size) <= 0:
             raise StudioRequestError("chunk_size must be positive.")

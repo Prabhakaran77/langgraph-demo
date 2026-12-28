@@ -142,6 +142,8 @@ class RetrievalQueryRequest(BaseModel):
     source: str = "configured"
     technique: str = "basic"
     document_id: Optional[str] = None
+    retrieval_top_k: Optional[int] = Field(default=None, ge=1, le=20)
+    rerank_top_n: Optional[int] = Field(default=None, ge=1, le=20)
 
 
 class VectorSearchRequest(BaseModel):
@@ -714,6 +716,8 @@ def register_studio_routes(
             source=payload.source,
             technique=payload.technique,
             document_id=payload.document_id,
+            retrieval_top_k=payload.retrieval_top_k,
+            rerank_top_n=payload.rerank_top_n,
         )
 
     # -- Vector database playground --------------------------------------

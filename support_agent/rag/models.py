@@ -43,6 +43,9 @@ class TextBlock:
     text: str
     page: Optional[int] = None
     section: str = "Document"
+    headings: Tuple[str, ...] = ()
+    has_table: bool = False
+    table_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -129,6 +132,7 @@ class RetrievalResult:
     access_fingerprint: str = ""
     fallback_used: bool = False
     primary_error_category: str = ""
+    rerank: Optional[Dict[str, Any]] = None
 
     @property
     def zero_hit(self) -> bool:

@@ -153,7 +153,7 @@ else:
 retriever = vectorstore.as_retriever(search_kwargs={"k": 4})
 # FAISS remains the default. Set RETRIEVAL_BACKEND=pgvector to opt in; a
 # configured FAISS store remains the safe fallback when pgvector is unavailable.
-kb_tool = build_runtime_kb_tool(vectorstore)
+kb_tool = build_runtime_kb_tool(vectorstore, rerank_llm=llm)
 
 tools = [kb_tool, *DEFAULT_SUPPORT_TOOLS]
 
@@ -293,7 +293,7 @@ def build_web_agent(
         selected_kb_tool = kb_tool
         if kb_retriever is not None:
             selected_kb_tool = build_runtime_kb_tool(
-                vectorstore, extra_retriever=kb_retriever
+                vectorstore, extra_retriever=kb_retriever, rerank_llm=llm
             )
         return build_agent(
             executor_llm=llm,
@@ -310,7 +310,9 @@ def build_web_agent(
 
     selected_llm = build_llm_for_profile(profile)
     selected_tools = [
-        *_profile_tools(profile, kb_retriever=kb_retriever),
+        *_profile_tools(
+            profile, kb_retriever=kb_retriever, rerank_llm=selected_llm
+        ),
         *extra_tools,
     ]
     return build_agent(
@@ -352,7 +354,10 @@ def build_llm_for_profile(profile: AgentProfile) -> Any:
 
 
 def _profile_tools(
-    profile: AgentProfile, *, kb_retriever: Any = None
+    profile: AgentProfile,
+    *,
+    kb_retriever: Any = None,
+    rerank_llm: Any = None,
 ) -> list[Any]:
     """Select implemented tools for a profile.
 
@@ -377,6 +382,7 @@ def _profile_tools(
                     extra_retriever=(
                         kb_retriever if "agent_documents" in sources else None
                     ),
+                    rerank_llm=rerank_llm or llm,
                 )
             )
     if profile.use_tools:

@@ -101,6 +101,10 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `RETRIEVAL_BACKEND` | No | `faiss` | `faiss` (default) or `pgvector` (opt-in). |
 | `RETRIEVAL_FALLBACK_ENABLED` | No | `false` | When explicitly enabled, use FAISS only for a transient pgvector failure; reported as `faiss-fallback`. Never used for authorization, configuration, schema, validation, or programming failures. |
 | `RETRIEVAL_K` | No | `4` | Final authorized result count (clamped to 1–20). |
+| `RETRIEVAL_RERANK_ENABLED` | No | `false` | Enable candidate reranking after retrieval (`RERANK_ENABLED` is also accepted). Disabled keeps the existing retriever wiring and call counts unchanged. |
+| `RETRIEVAL_TOP_K` | No | `20` | Broader candidate count fetched before reranking (1–20). |
+| `RERANK_TOP_N` | No | `4` | Maximum reranked hits returned (1–20 and not more than `RETRIEVAL_TOP_K`). |
+| `RERANK_STRATEGY` | No | `lexical` | `lexical`, `cross_encoder`, or `llm`. Neural cross-encoder scorers and LLMs are injected by callers; without them the deterministic lexical proxy is used and labeled as a fallback in `result.rerank`/tool evidence. |
 | `RETRIEVAL_TENANT_ID` | CLI; local web fallback optional | — | Explicit authenticated tenant for the local bootstrap. |
 | `RETRIEVAL_PRINCIPAL_ID` | CLI; local web fallback optional | — | Explicit authenticated principal for the local bootstrap. |
 | `RETRIEVAL_ACL_TAGS` | CLI; local web fallback optional | — | Comma-separated ACL tags for the local bootstrap; at least one is required. |

@@ -202,6 +202,27 @@ def _score_value(raw: Any, *, score_mode: str = "distance") -> Optional[float]:
     return max(0.0, min(1.0, 1.0 / (1.0 + max(0.0, value))))
 
 
+def _vectorstore_query_vector(vectorstore: Any, query: str) -> Optional[List[float]]:
+    """Embed a FAISS query once without changing custom test doubles."""
+
+    embeddings = getattr(vectorstore, "embeddings", None)
+    if embeddings is not None:
+        embed_query = getattr(embeddings, "embed_query", None)
+        if callable(embed_query):
+            return list(embed_query(query))
+    embedding_function = getattr(vectorstore, "embedding_function", None)
+    if embedding_function is not None:
+        embed_query = getattr(embedding_function, "embed_query", None)
+        if callable(embed_query):
+            return list(embed_query(query))
+        if callable(embedding_function):
+            return list(embedding_function(query))
+    embed_query = getattr(vectorstore, "_embed_query", None)
+    if callable(embed_query):
+        return list(embed_query(query))
+    return None
+
+
 class FaissRetriever:
     """Fail-closed adapter around the existing FAISS store/retriever.
 
@@ -281,9 +302,20 @@ class FaissRetriever:
         k = ensure_k(k)
 
         try:
-            if self.vectorstore is not None and hasattr(
-                self.vectorstore, "similarity_search_with_score"
-            ):
+            text_search = getattr(
+                self.vectorstore, "similarity_search_with_score", None
+            ) if self.vectorstore is not None else None
+            vector_search = getattr(
+                self.vectorstore,
+                "similarity_search_with_score_by_vector",
+                None,
+            ) if self.vectorstore is not None else None
+            if self.vectorstore is not None and callable(text_search):
+                query_vector: Optional[List[float]] = None
+                if callable(vector_search):
+                    query_vector = _vectorstore_query_vector(
+                        self.vectorstore, query
+                    )
                 ntotal = None
                 index = getattr(self.vectorstore, "index", None)
                 if index is not None:
@@ -296,11 +328,10 @@ class FaissRetriever:
                 authorized: List[RetrievalHit] = []
                 denied = 0
                 while True:
-                    pairs = list(
-                        self.vectorstore.similarity_search_with_score(
-                            query, k=target
-                        )
-                    )
+                    if query_vector is not None and callable(vector_search):
+                        pairs = list(vector_search(query_vector, k=target))
+                    else:
+                        pairs = list(text_search(query, k=target))
                     authorized, denied = _authorized_faiss_hits(
                         pairs, access, backend=self.backend
                     )
@@ -527,6 +558,9 @@ def build_retriever(
     *,
     faiss_vectorstore: Any = None,
     faiss_retriever: Any = None,
+    rerank: Optional[bool] = None,
+    rerank_llm: Any = None,
+    cross_encoder: Any = None,
 ) -> SearchRetriever:
     fallback: Optional[SearchRetriever] = None
     if faiss_vectorstore is not None or faiss_retriever is not None:
@@ -538,26 +572,41 @@ def build_retriever(
             raise RetrievalConfigurationError(
                 "FAISS backend selected but no FAISS store provided"
             )
-        return fallback
+        retriever: SearchRetriever = fallback
+    else:
+        from .embeddings import build_embedding_provider
 
-    from .embeddings import build_embedding_provider
+        provider = build_embedding_provider(settings)
+        store = PgVectorStore(
+            settings.database_url,
+            schema=settings.schema,
+            dimension=settings.embedding_dim,
+        )
+        primary = PgVectorRetriever(
+            store,
+            provider,
+            strategy=settings.strategy,
+            model=settings.embedding_model,
+            dimension=settings.embedding_dim,
+        )
+        if fallback is not None and settings.fallback_enabled:
+            retriever = FallbackRetriever(primary, fallback, enabled=True)
+        else:
+            retriever = primary
 
-    provider = build_embedding_provider(settings)
-    store = PgVectorStore(
-        settings.database_url,
-        schema=settings.schema,
-        dimension=settings.embedding_dim,
+    should_rerank = (
+        settings.rerank_enabled if rerank is None else bool(rerank)
     )
-    primary = PgVectorRetriever(
-        store,
-        provider,
-        strategy=settings.strategy,
-        model=settings.embedding_model,
-        dimension=settings.embedding_dim,
+    if not should_rerank:
+        return retriever
+    from .reranking import build_reranking_retriever
+
+    return build_reranking_retriever(
+        retriever,
+        settings,
+        cross_encoder=cross_encoder,
+        llm=rerank_llm,
     )
-    if fallback is not None and settings.fallback_enabled:
-        return FallbackRetriever(primary, fallback, enabled=True)
-    return primary
 
 
 def retrieval_metadata(
@@ -582,6 +631,9 @@ def retrieval_metadata(
             "primary_error_category": result.primary_error_category,
         }
     )
+    rerank = getattr(result, "rerank", None)
+    if rerank:
+        summary["rerank"] = dict(rerank)
     return summary
 
 

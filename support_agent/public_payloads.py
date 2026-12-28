@@ -346,6 +346,27 @@ def _public_retrieval(value: Any) -> Dict[str, Any]:
         "zero_hit": bool(value.get("zero_hit")),
         "top_score": _score(value.get("top_score")),
     }
+    rerank = value.get("rerank")
+    if isinstance(rerank, Mapping):
+        retrieval["rerank"] = {
+            "enabled": bool(rerank.get("enabled")),
+            "strategy": protect_text(
+                rerank.get("strategy"), None, max_chars=40, collapse=True
+            ),
+            "reranker": protect_text(
+                rerank.get("reranker"), None, max_chars=60, collapse=True
+            ),
+            "candidate_count": _positive_int(
+                rerank.get("candidate_count"), default=0, maximum=20
+            ),
+            "output_count": _positive_int(
+                rerank.get("output_count"), default=0, maximum=20
+            ),
+            "fallback_used": bool(rerank.get("fallback_used")),
+            "fallback_reason": protect_text(
+                rerank.get("fallback_reason"), None, max_chars=160, collapse=True
+            ),
+        }
     return retrieval
 
 

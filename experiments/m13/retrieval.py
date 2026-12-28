@@ -44,7 +44,7 @@ ACCESS = RetrievalAccess(
     acl_tags=("employee",),
 )
 
-_CORPUS_CACHE: Tuple[RetrievalHit, ...] | None = None
+_CORPUS_CACHE: Dict[Tuple[str, str], Tuple[RetrievalHit, ...]] = {}
 
 
 def load_corpus_hits(
@@ -54,9 +54,10 @@ def load_corpus_hits(
 ) -> Tuple[RetrievalHit, ...]:
     """Load and chunk the approved corpus into in-memory retrieval hits."""
 
-    global _CORPUS_CACHE
-    if _CORPUS_CACHE is not None:
-        return _CORPUS_CACHE
+    cache_key = (str(Path(manifest_path).resolve()), str(strategy))
+    cached = _CORPUS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     manifest = load_manifest(manifest_path)
     hits: List[RetrievalHit] = []
@@ -83,8 +84,8 @@ def load_corpus_hits(
                     backend="corpus",
                 )
             )
-    _CORPUS_CACHE = tuple(hits)
-    return _CORPUS_CACHE
+    _CORPUS_CACHE[cache_key] = tuple(hits)
+    return _CORPUS_CACHE[cache_key]
 
 
 class DenseHashRetriever:

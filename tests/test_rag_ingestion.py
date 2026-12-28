@@ -10,7 +10,7 @@ import pytest
 
 from ingest_corpus import _parser, _settings
 from ingest_corpus import main as ingest_main
-from support_agent.rag.chunking import ChunkingError, chunk_document
+from support_agent.rag.chunking import chunk_document
 from support_agent.rag.embeddings import (
     BudgetedEmbeddingProvider,
     EmbeddingBudgetExceeded,
@@ -191,14 +191,21 @@ def test_chunking_is_deterministic_and_preserves_provenance() -> None:
     assert chunk.metadata["source_type"] == "markdown"
 
 
-def test_semantic_chunking_fails_closed() -> None:
+def test_semantic_chunking_is_available_and_deterministic() -> None:
     manifest = load_manifest(MANIFEST_PATH)
     spec = manifest.document("doc-vpn-faq")
     assert spec is not None
     loaded = load_document(spec)
 
-    with pytest.raises(ChunkingError, match="not implemented"):
-        chunk_document(loaded, strategy="semantic")
+    first = chunk_document(loaded, strategy="semantic", chunk_size=240)
+    second = chunk_document(loaded, strategy="semantic", chunk_size=240)
+
+    assert first
+    assert [chunk.chunk_id for chunk in first] == [
+        chunk.chunk_id for chunk in second
+    ]
+    assert all(chunk.strategy == "semantic" for chunk in first)
+    assert all(len(chunk.content) <= 240 for chunk in first)
 
 
 def test_fake_embeddings_are_deterministic_and_unit_length() -> None:

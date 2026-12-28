@@ -893,8 +893,8 @@ class TraceRecorder:
             "reranking": {
                 "records": [],
                 "not_captured": [
-                    "Before/after rerank scores (the retriever does not expose "
-                    "them for this run).",
+                    "Before/after rerank scores when the retriever does not "
+                    "report them.",
                 ],
             },
             "context": {"runs": []},
@@ -1522,6 +1522,58 @@ class TraceRecorder:
                     "stopping_reason"
                 )
             debug["query"]["transformations"].append(transformation)
+            rerank = retrieval.get("rerank")
+            if (
+                isinstance(rerank, Mapping)
+                and len(debug["reranking"]["records"]) < MAX_CAPTURE_ATTEMPTS * 4
+            ):
+                def _order_records(value: Any) -> List[Dict[str, Any]]:
+                    if not isinstance(value, Sequence) or isinstance(
+                        value, (str, bytes)
+                    ):
+                        return []
+                    records: List[Dict[str, Any]] = []
+                    for item in list(value)[:MAX_CITATION_RECORDS]:
+                        if not isinstance(item, Mapping):
+                            continue
+                        records.append(
+                            {
+                                "chunk_id": str(item.get("chunk_id") or ""),
+                                "document_id": str(
+                                    item.get("document_id") or ""
+                                ),
+                                "page": item.get("page"),
+                                "section": str(item.get("section") or ""),
+                                "rank": item.get("rank"),
+                                "score": item.get("score"),
+                                "backend": str(item.get("backend") or ""),
+                            }
+                        )
+                    return records
+
+                debug["reranking"]["records"].append(
+                    {
+                        "id": (
+                            "rerank-"
+                            f"{len(debug['reranking']['records']) + 1}"
+                        ),
+                        "run_id": run_id,
+                        "strategy": _safe_label(rerank.get("strategy"), 60),
+                        "reranker": _safe_label(rerank.get("reranker"), 60),
+                        "retrieval_top_k": rerank.get("retrieval_top_k"),
+                        "rerank_top_n": rerank.get("rerank_top_n"),
+                        "candidate_count": rerank.get("candidate_count"),
+                        "output_count": rerank.get("output_count"),
+                        "reordered": bool(rerank.get("reordered")),
+                        "fallback_used": bool(rerank.get("fallback_used")),
+                        "fallback_reason": str(
+                            rerank.get("fallback_reason") or ""
+                        )[:200],
+                        "latency_ms": rerank.get("latency_ms"),
+                        "before": _order_records(rerank.get("before")),
+                        "after": _order_records(rerank.get("after")),
+                    }
+                )
 
         combined = "\n\n".join(str(item.get("content") or "") for item in sources)
         if len(debug["context"]["runs"]) < MAX_CAPTURE_ATTEMPTS * 2:

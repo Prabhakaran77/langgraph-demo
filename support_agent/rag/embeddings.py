@@ -8,6 +8,7 @@ import math
 import os
 import re
 import urllib.request
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
 from .settings import ConfigurationError, RagSettings
@@ -520,9 +521,21 @@ def build_embedding_provider(settings: RagSettings) -> EmbeddingProvider:
 
 
 class BudgetedEmbeddingProvider:
-    """Count approximate tokens and fail closed when the M4 cap is reached."""
+    """Count approximate tokens, cap spending, and cache repeated inputs.
 
-    def __init__(self, provider: EmbeddingProvider, *, max_tokens: int = 300_000):
+    Cache hits are free: they do not call the provider and do not consume the
+    embedding-token budget. Document and query embeddings are cached
+    separately because providers such as Gemini embed them with different task
+    instructions. Both caches are bounded LRU maps keyed by content hash.
+    """
+
+    def __init__(
+        self,
+        provider: EmbeddingProvider,
+        *,
+        max_tokens: int = 300_000,
+        max_cache_entries: int = 512,
+    ):
         if max_tokens <= 0:
             raise ValueError("max_tokens must be positive")
         self.provider = provider
@@ -530,10 +543,19 @@ class BudgetedEmbeddingProvider:
         self.tokens_used = 0
         self.model = provider.model
         self.dimensions = provider.dimensions
+        self.max_cache_entries = max(1, int(max_cache_entries))
+        self._document_cache: "OrderedDict[str, List[float]]" = OrderedDict()
+        self._query_cache: "OrderedDict[str, List[float]]" = OrderedDict()
+        self.cache_hits = 0
+        self.cache_misses = 0
 
     @staticmethod
     def _estimate(text: str) -> int:
         return max(1, len(text or "") // 4)
+
+    @staticmethod
+    def _cache_key(text: str) -> str:
+        return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
 
     def _spend(self, texts: Sequence[str]) -> None:
         self.tokens_used += sum(self._estimate(text) for text in texts)
@@ -543,10 +565,61 @@ class BudgetedEmbeddingProvider:
                 f"{self.max_tokens}); aborting the experiment"
             )
 
+    def _remember(
+        self, cache: "OrderedDict[str, List[float]]", key: str, vector: Sequence[float]
+    ) -> None:
+        cache[key] = [float(value) for value in vector]
+        cache.move_to_end(key)
+        while len(cache) > self.max_cache_entries:
+            cache.popitem(last=False)
+
     def embed_documents(self, texts: Sequence[str]) -> List[List[float]]:
-        self._spend(texts)
-        return self.provider.embed_documents(texts)
+        items = [text if isinstance(text, str) else str(text) for text in texts]
+        if not items:
+            return []
+        results: List[Optional[List[float]]] = [None] * len(items)
+        pending: "OrderedDict[str, str]" = OrderedDict()
+        pending_indices: Dict[str, List[int]] = {}
+        for index, text in enumerate(items):
+            key = self._cache_key(text)
+            cached = self._document_cache.get(key)
+            if cached is not None:
+                self._document_cache.move_to_end(key)
+                results[index] = list(cached)
+                self.cache_hits += 1
+                continue
+            if key in pending:
+                self.cache_hits += 1
+                pending_indices[key].append(index)
+                continue
+            self.cache_misses += 1
+            pending[key] = text
+            pending_indices[key] = [index]
+
+        if pending:
+            pending_texts = list(pending.values())
+            self._spend(pending_texts)
+            vectors = self.provider.embed_documents(pending_texts)
+            if len(vectors) != len(pending_texts):
+                raise EmbeddingError(
+                    "embedding provider returned an unexpected number of vectors"
+                )
+            for (key, _text), vector in zip(pending.items(), vectors):
+                self._remember(self._document_cache, key, vector)
+                stored = list(self._document_cache[key])
+                for index in pending_indices[key]:
+                    results[index] = list(stored)
+        return [result for result in results if result is not None]
 
     def embed_query(self, text: str) -> List[float]:
+        key = self._cache_key(text)
+        cached = self._query_cache.get(key)
+        if cached is not None:
+            self._query_cache.move_to_end(key)
+            self.cache_hits += 1
+            return list(cached)
+        self.cache_misses += 1
         self._spend([text])
-        return self.provider.embed_query(text)
+        vector = self.provider.embed_query(text)
+        self._remember(self._query_cache, key, vector)
+        return list(self._query_cache[key])

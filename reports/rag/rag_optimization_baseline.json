@@ -1,0 +1,441 @@
+{
+  "chunking_and_retrieval": {
+    "corpus_documents": 9,
+    "strategies": {
+      "fixed": {
+        "available": true,
+        "avg_chars": 1049.12,
+        "bm25": {
+          "context_precision": 0.0259,
+          "leakage_cases": 0,
+          "mrr": 0.1926,
+          "ndcg@5": 0.2037,
+          "recall@1": 0.1481,
+          "recall@10": 0.2593,
+          "recall@3": 0.2222,
+          "recall@5": 0.2593,
+          "zero_hit_rate": 0.0
+        },
+        "bm25_build_latency_ms": 0.776,
+        "chunk_count": 24,
+        "chunk_latency_ms": 0.185,
+        "dense_build_latency_ms": 3.515,
+        "dense_hash_256": {
+          "context_precision": 0.0259,
+          "leakage_cases": 0,
+          "mrr": 0.0763,
+          "ndcg@5": 0.0858,
+          "recall@1": 0.037,
+          "recall@10": 0.2222,
+          "recall@3": 0.0741,
+          "recall@5": 0.1481,
+          "zero_hit_rate": 0.0
+        },
+        "heading_metadata_chunks": 0,
+        "max_chars": 1200,
+        "table_metadata_chunks": 0,
+        "total_chars": 25179,
+        "total_tokens_estimate": 6291
+      },
+      "heading": {
+        "available": true,
+        "avg_chars": 385.75,
+        "bm25": {
+          "context_precision": 0.0889,
+          "leakage_cases": 0,
+          "mrr": 0.6072,
+          "ndcg@5": 0.6326,
+          "recall@1": 0.5185,
+          "recall@10": 0.8148,
+          "recall@3": 0.6667,
+          "recall@5": 0.7407,
+          "zero_hit_rate": 0.0
+        },
+        "bm25_build_latency_ms": 0.78,
+        "chunk_count": 65,
+        "chunk_latency_ms": 0.52,
+        "dense_build_latency_ms": 3.95,
+        "dense_hash_256": {
+          "context_precision": 0.0778,
+          "leakage_cases": 0,
+          "mrr": 0.4364,
+          "ndcg@5": 0.479,
+          "recall@1": 0.3333,
+          "recall@10": 0.6667,
+          "recall@3": 0.4815,
+          "recall@5": 0.6296,
+          "zero_hit_rate": 0.0
+        },
+        "heading_metadata_chunks": 0,
+        "max_chars": 1723,
+        "table_metadata_chunks": 0,
+        "total_chars": 25074,
+        "total_tokens_estimate": 6246
+      },
+      "parent_child": {
+        "available": true,
+        "avg_chars": 256.49,
+        "bm25": {
+          "context_precision": 0.1185,
+          "leakage_cases": 0,
+          "mrr": 0.5368,
+          "ndcg@5": 0.6738,
+          "recall@1": 0.4074,
+          "recall@10": 0.8148,
+          "recall@3": 0.6667,
+          "recall@5": 0.7037,
+          "zero_hit_rate": 0.0
+        },
+        "bm25_build_latency_ms": 0.859,
+        "chunk_count": 105,
+        "chunk_latency_ms": 1.362,
+        "dense_build_latency_ms": 4.872,
+        "dense_hash_256": {
+          "context_precision": 0.0926,
+          "leakage_cases": 0,
+          "mrr": 0.4205,
+          "ndcg@5": 0.4432,
+          "recall@1": 0.3333,
+          "recall@10": 0.6667,
+          "recall@3": 0.4444,
+          "recall@5": 0.5185,
+          "zero_hit_rate": 0.0
+        },
+        "heading_metadata_chunks": 0,
+        "max_chars": 399,
+        "table_metadata_chunks": 0,
+        "total_chars": 26931,
+        "total_tokens_estimate": 6692
+      },
+      "recursive": {
+        "available": true,
+        "avg_chars": 389.85,
+        "bm25": {
+          "context_precision": 0.0889,
+          "leakage_cases": 0,
+          "mrr": 0.6068,
+          "ndcg@5": 0.6326,
+          "recall@1": 0.5185,
+          "recall@10": 0.8148,
+          "recall@3": 0.6667,
+          "recall@5": 0.7407,
+          "zero_hit_rate": 0.0
+        },
+        "bm25_build_latency_ms": 0.793,
+        "chunk_count": 65,
+        "chunk_latency_ms": 0.579,
+        "dense_build_latency_ms": 3.962,
+        "dense_hash_256": {
+          "context_precision": 0.0778,
+          "leakage_cases": 0,
+          "mrr": 0.4315,
+          "ndcg@5": 0.4748,
+          "recall@1": 0.3333,
+          "recall@10": 0.6667,
+          "recall@3": 0.4444,
+          "recall@5": 0.6296,
+          "zero_hit_rate": 0.0
+        },
+        "heading_metadata_chunks": 0,
+        "max_chars": 1580,
+        "table_metadata_chunks": 0,
+        "total_chars": 25340,
+        "total_tokens_estimate": 6313
+      },
+      "semantic": {
+        "available": false,
+        "latency_ms": 0.003,
+        "reason": "semantic chunking is not implemented in M4; use fixed, recursive, heading, or sentence and record the limitation"
+      },
+      "semantic_embedding": {
+        "available": true,
+        "avg_chars": 81.05,
+        "bm25": {
+          "context_precision": 0.1407,
+          "leakage_cases": 0,
+          "mrr": 0.5298,
+          "ndcg@5": 0.6629,
+          "recall@1": 0.4444,
+          "recall@10": 0.7407,
+          "recall@3": 0.6296,
+          "recall@5": 0.6667,
+          "zero_hit_rate": 0.0
+        },
+        "bm25_build_latency_ms": 0.882,
+        "chunk_count": 306,
+        "chunk_latency_ms": 7.248,
+        "dense_build_latency_ms": 6.206,
+        "dense_hash_256": {
+          "context_precision": 0.1111,
+          "leakage_cases": 0,
+          "mrr": 0.4852,
+          "ndcg@5": 0.5839,
+          "recall@1": 0.4074,
+          "recall@10": 0.7037,
+          "recall@3": 0.5185,
+          "recall@5": 0.5926,
+          "zero_hit_rate": 0.0
+        },
+        "heading_metadata_chunks": 0,
+        "max_chars": 452,
+        "table_metadata_chunks": 0,
+        "total_chars": 24801,
+        "total_tokens_estimate": 6132
+      },
+      "sentence": {
+        "available": true,
+        "avg_chars": 174.17,
+        "bm25": {
+          "context_precision": 0.137,
+          "leakage_cases": 0,
+          "mrr": 0.5082,
+          "ndcg@5": 0.6877,
+          "recall@1": 0.4074,
+          "recall@10": 0.7407,
+          "recall@3": 0.5926,
+          "recall@5": 0.6667,
+          "zero_hit_rate": 0.0
+        },
+        "bm25_build_latency_ms": 1.029,
+        "chunk_count": 181,
+        "chunk_latency_ms": 1.033,
+        "dense_build_latency_ms": 5.916,
+        "dense_hash_256": {
+          "context_precision": 0.1148,
+          "leakage_cases": 0,
+          "mrr": 0.4599,
+          "ndcg@5": 0.6304,
+          "recall@1": 0.3704,
+          "recall@10": 0.6296,
+          "recall@3": 0.5185,
+          "recall@5": 0.5556,
+          "zero_hit_rate": 0.0
+        },
+        "heading_metadata_chunks": 0,
+        "max_chars": 434,
+        "table_metadata_chunks": 0,
+        "total_chars": 31524,
+        "total_tokens_estimate": 7818
+      },
+      "sliding_window": {
+        "available": true,
+        "avg_chars": 385.9,
+        "bm25": {
+          "context_precision": 0.0889,
+          "leakage_cases": 0,
+          "mrr": 0.5944,
+          "ndcg@5": 0.6237,
+          "recall@1": 0.4815,
+          "recall@10": 0.8148,
+          "recall@3": 0.6667,
+          "recall@5": 0.7407,
+          "zero_hit_rate": 0.0
+        },
+        "bm25_build_latency_ms": 0.771,
+        "chunk_count": 67,
+        "chunk_latency_ms": 0.314,
+        "dense_build_latency_ms": 4.069,
+        "dense_hash_256": {
+          "context_precision": 0.0778,
+          "leakage_cases": 0,
+          "mrr": 0.4315,
+          "ndcg@5": 0.4748,
+          "recall@1": 0.3333,
+          "recall@10": 0.6667,
+          "recall@3": 0.4444,
+          "recall@5": 0.6296,
+          "zero_hit_rate": 0.0
+        },
+        "heading_metadata_chunks": 0,
+        "max_chars": 1198,
+        "table_metadata_chunks": 0,
+        "total_chars": 25855,
+        "total_tokens_estimate": 6441
+      },
+      "structure": {
+        "available": true,
+        "avg_chars": 385.75,
+        "bm25": {
+          "context_precision": 0.0889,
+          "leakage_cases": 0,
+          "mrr": 0.6072,
+          "ndcg@5": 0.6326,
+          "recall@1": 0.5185,
+          "recall@10": 0.8148,
+          "recall@3": 0.6667,
+          "recall@5": 0.7407,
+          "zero_hit_rate": 0.0
+        },
+        "bm25_build_latency_ms": 0.778,
+        "chunk_count": 65,
+        "chunk_latency_ms": 0.331,
+        "dense_build_latency_ms": 4.103,
+        "dense_hash_256": {
+          "context_precision": 0.0778,
+          "leakage_cases": 0,
+          "mrr": 0.4364,
+          "ndcg@5": 0.479,
+          "recall@1": 0.3333,
+          "recall@10": 0.6667,
+          "recall@3": 0.4815,
+          "recall@5": 0.6296,
+          "zero_hit_rate": 0.0
+        },
+        "heading_metadata_chunks": 0,
+        "max_chars": 1723,
+        "table_metadata_chunks": 0,
+        "total_chars": 25074,
+        "total_tokens_estimate": 6246
+      }
+    }
+  },
+  "embedding_cache": {
+    "batch_latency": {
+      "mean_ms": 0.0741,
+      "p50_ms": 0.0735,
+      "p95_ms": 0.0783,
+      "runs": 4
+    },
+    "cache_stats": {
+      "hits": 0,
+      "misses": 0
+    },
+    "document_provider_calls": 4,
+    "document_provider_items": 48,
+    "query_latency": {
+      "mean_ms": 0.011,
+      "p50_ms": 0.0096,
+      "p95_ms": 0.0143,
+      "runs": 20
+    },
+    "query_provider_calls": 20,
+    "query_repeats": 20,
+    "query_tokens_used": 220,
+    "repeated_batch_items": 48,
+    "tokens_used": 460
+  },
+  "environment": "offline-deterministic",
+  "faiss_query_embedding": {
+    "candidate_count": 44,
+    "denied_count": 40,
+    "latency": {
+      "mean_ms": 0.3799,
+      "p50_ms": 0.258,
+      "p95_ms": 1.4674,
+      "runs": 10
+    },
+    "query_embedding_calls": 30,
+    "query_embedding_calls_per_search": 3.0,
+    "result_chunk_ids": [
+      "chk-employee-1",
+      "chk-employee-3",
+      "chk-employee-0",
+      "chk-employee-2"
+    ],
+    "runs": 10
+  },
+  "faiss_refresh_cache": {
+    "cache_file_exists": false,
+    "chunk_count": 36,
+    "corpus_chars": 13314,
+    "first_embedded_items": 36,
+    "first_embedding_calls": 5,
+    "first_latency_ms": 4.008,
+    "second_embedded_items": 36,
+    "second_embedding_calls": 5,
+    "second_latency_ms": 4.374,
+    "second_result_cache_hits": null,
+    "second_result_cache_misses": null
+  },
+  "generated_at": "2026-12-28T11:58:05Z",
+  "graph_prompts": {
+    "executor_calls": 2,
+    "final_response": "Install the client from the Company Portal and approve MFA.",
+    "judge_calls": 1,
+    "judge_content_occurrences": 61,
+    "judge_context_chars": 14333,
+    "judge_estimated_tokens": 4607,
+    "judge_prompt_chars": 18425,
+    "passed": true,
+    "planner_calls": 1,
+    "planner_context_chars": 739,
+    "planner_estimated_tokens": 752,
+    "planner_prompt_chars": 3007
+  },
+  "label": "baseline",
+  "large_document_chunking": {
+    "chars": 26068,
+    "fixed": {
+      "available": true,
+      "avg_chars": 1184.59,
+      "chunk_count": 22,
+      "latency_ms": 0.071,
+      "max_chars": 1200
+    },
+    "heading": {
+      "available": true,
+      "avg_chars": 1735.93,
+      "chunk_count": 15,
+      "latency_ms": 0.079,
+      "max_chars": 1742
+    },
+    "parent_child": {
+      "available": true,
+      "avg_chars": 176.23,
+      "chunk_count": 149,
+      "latency_ms": 0.605,
+      "max_chars": 321
+    },
+    "recursive": {
+      "available": true,
+      "avg_chars": 880.2,
+      "chunk_count": 30,
+      "latency_ms": 0.111,
+      "max_chars": 884
+    },
+    "semantic": {
+      "available": false,
+      "latency_ms": 0.001,
+      "reason": "semantic chunking is not implemented in M4; use fixed, recursive, heading, or sentence and record the limitation"
+    },
+    "semantic_embedding": {
+      "available": true,
+      "avg_chars": 1129.87,
+      "chunk_count": 23,
+      "latency_ms": 4.464,
+      "max_chars": 1191
+    },
+    "sentence": {
+      "available": true,
+      "avg_chars": 324.84,
+      "chunk_count": 120,
+      "latency_ms": 0.388,
+      "max_chars": 334
+    },
+    "sliding_window": {
+      "available": true,
+      "avg_chars": 1188.15,
+      "chunk_count": 26,
+      "latency_ms": 0.101,
+      "max_chars": 1199
+    },
+    "structure": {
+      "available": true,
+      "avg_chars": 1735.93,
+      "chunk_count": 15,
+      "latency_ms": 0.078,
+      "max_chars": 1742
+    }
+  },
+  "live_evidence": false,
+  "note": "Uses fake-hash embeddings, scripted LLM doubles, and a synthetic manifest. Not live Gemini, LLM-provider, or pgvector evidence.",
+  "pdf_structure": {
+    "detected_headings": 0,
+    "page_count": 3,
+    "pages_with_detected_headings": 0,
+    "pages_with_tables": 0,
+    "sections": [
+      "Document"
+    ]
+  }
+}

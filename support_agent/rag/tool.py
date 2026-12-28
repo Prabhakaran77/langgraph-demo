@@ -110,6 +110,9 @@ class KnowledgeBaseTool(BaseTool):
         )
         if cache_hit:
             retrieval["cache_hit"] = True
+        rerank = getattr(result, "rerank", None)
+        if rerank:
+            retrieval["rerank"] = dict(rerank)
         iterations = getattr(result, "iterations", None)
         if iterations is not None:
             retrieval["iterative"] = {
@@ -215,6 +218,8 @@ def build_runtime_kb_tool(
     *,
     settings: RagSettings | None = None,
     extra_retriever: Any = None,
+    rerank_llm: Any = None,
+    rerank_cross_encoder: Any = None,
 ) -> KnowledgeBaseTool:
     """Select FAISS or pgvector at runtime.
 
@@ -224,6 +229,13 @@ def build_runtime_kb_tool(
 
     ``extra_retriever`` adds another authorized source (for example the agent's
     own uploaded documents) and fuses its hits with the configured corpus.
+
+    When ``settings.rerank_enabled`` is true, the selected retriever (after any
+    composite fusion) retrieves ``settings.retrieval_top_k`` candidates and a
+    configurable reranker returns at most ``settings.rerank_top_n`` hits.  LLM
+    and neural cross-encoder backends are injected via ``rerank_llm`` and
+    ``rerank_cross_encoder``; unavailable backends are reported as a labeled
+    deterministic lexical fallback.
 
     ``NEXUS_ITERATIVE_RAG=1`` wraps the selected backend in the bounded
     retrieve → assess → refine loop and adds authorized ticket history.
@@ -240,18 +252,32 @@ def build_runtime_kb_tool(
         base_retriever: Any = FaissRetriever(vectorstore=faiss_vectorstore)
     else:
         base_retriever = build_retriever(
-            settings, faiss_vectorstore=faiss_vectorstore
+            settings,
+            faiss_vectorstore=faiss_vectorstore,
+            rerank=False,
         )
     if extra_retriever is not None:
         from .agent_kb import CompositeRetriever
 
         base_retriever = CompositeRetriever(base_retriever, extra_retriever)
+    if settings.rerank_enabled:
+        from .reranking import build_reranking_retriever
+
+        base_retriever = build_reranking_retriever(
+            base_retriever,
+            settings,
+            cross_encoder=rerank_cross_encoder,
+            llm=rerank_llm,
+        )
+    output_k = (
+        settings.rerank_top_n if settings.rerank_enabled else settings.k
+    )
 
     okf_bundle = (os.getenv("NEXUS_OKF_BUNDLE") or "").strip()
     if _env_flag("NEXUS_ITERATIVE_RAG") or okf_bundle:
         return build_iterative_kb_tool(
             base_retriever,
-            k=settings.k,
+            k=output_k,
             include_ticket_history=_env_flag(
                 "NEXUS_TICKET_HISTORY_RAG", default=True
             ),
@@ -269,4 +295,4 @@ def build_runtime_kb_tool(
         except ValueError:
             entries = 128
         cache = ContextCache(max_entries=entries)
-    return build_kb_tool(base_retriever, k=settings.k, cache=cache)
+    return build_kb_tool(base_retriever, k=output_k, cache=cache)

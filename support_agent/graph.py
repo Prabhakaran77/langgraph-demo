@@ -520,17 +520,25 @@ def _format_missing_fields(fields: Sequence[str]) -> str:
     return ", ".join(str(field) for field in fields if str(field).strip())
 
 
-def _format_conversation(messages: Sequence[AnyMessage], limit: int = 24) -> str:
+def _format_conversation(
+    messages: Sequence[AnyMessage],
+    limit: int = 24,
+    *,
+    compact_tool_names: Optional[Sequence[str]] = None,
+) -> str:
+    compact = set(compact_tool_names or ())
     lines: List[str] = []
     for message in list(messages)[-limit:]:
         role = getattr(message, "type", message.__class__.__name__)
         text = _message_text(message)
         if isinstance(message, ToolMessage):
             role = f"tool:{message.name or 'unknown'}"
+            if message.name in compact:
+                text = "[knowledge-base result included once in retrieved_context]"
         tool_calls = getattr(message, "tool_calls", None)
         if tool_calls:
             calls = ", ".join(
-                f"{call.get('name')}({json.dumps(call.get('args', {}), default=str)})"
+                f"{call.get('name')}({json.dumps(call.get('args', {}), separators=(',', ':'), default=str)})"
                 for call in tool_calls
             )
             text = f"{text}\n[tool calls: {calls}]".strip()
@@ -538,6 +546,46 @@ def _format_conversation(messages: Sequence[AnyMessage], limit: int = 24) -> str
             text = text[:1800] + "..."
         lines.append(f"{role}: {text}")
     return "\n".join(lines)
+
+
+def _compact_json(payload: Dict[str, Any]) -> str:
+    return json.dumps(payload, separators=(",", ":"), default=str)
+
+
+def _citation_metadata(citations: Any) -> Any:
+    if not isinstance(citations, list):
+        return citations
+    compact: List[Any] = []
+    for citation in citations:
+        if isinstance(citation, dict):
+            compact.append(
+                {key: value for key, value in citation.items() if key != "snippet"}
+            )
+        else:
+            compact.append(citation)
+    return compact
+
+
+def _judge_tool_results(tool_results: Sequence[dict]) -> List[dict]:
+    compact: List[dict] = []
+    for record in tool_results:
+        item = dict(record)
+        if item.get("tool") == "search_vpn_knowledge_base":
+            item["result"] = "[knowledge-base content included once in retrieved_context]"
+            if "citations" in item:
+                item["citations"] = _citation_metadata(item.get("citations"))
+        compact.append(item)
+    return compact
+
+
+def _judge_retrieved_context(retrieved: Sequence[dict]) -> List[dict]:
+    compact: List[dict] = []
+    for record in retrieved:
+        item = dict(record)
+        if "citations" in item:
+            item["citations"] = _citation_metadata(item.get("citations"))
+        compact.append(item)
+    return compact
 
 
 def _plan_as_text(plan: Sequence[dict]) -> str:
@@ -944,9 +992,7 @@ def build_agent(
                 ExecutionPlan,
                 [
                     SystemMessage(content=prompts.planner),
-                    HumanMessage(
-                        content=json.dumps(context, indent=2, default=str)
-                    ),
+                    HumanMessage(content=_compact_json(context)),
                 ],
             )
         except Exception as exc:
@@ -1664,9 +1710,12 @@ def build_agent(
             "prompt_version": prompts.prompt_version,
             "user_goal": state.get("user_goal") or _last_human_text(messages),
             "execution_plan": state.get("execution_plan") or [],
-            "conversation": _format_conversation(messages),
-            "current_turn_tool_results": tool_results,
-            "retrieved_context": retrieved,
+            "conversation": _format_conversation(
+                messages,
+                compact_tool_names=("search_vpn_knowledge_base",),
+            ),
+            "current_turn_tool_results": _judge_tool_results(tool_results),
+            "retrieved_context": _judge_retrieved_context(retrieved),
             "current_turn_tool_failures": failures,
             "executor_error": state.get("error") or "",
             "completed_operations_this_turn": list(completed.values()),
@@ -1685,7 +1734,7 @@ def build_agent(
                 EvaluationResult,
                 [
                     SystemMessage(content=prompts.judge),
-                    HumanMessage(content=json.dumps(context, indent=2, default=str)),
+                    HumanMessage(content=_compact_json(context)),
                 ],
             )
             evaluation = parsed.model_dump()

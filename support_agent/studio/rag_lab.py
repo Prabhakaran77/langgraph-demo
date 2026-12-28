@@ -77,6 +77,7 @@ from ..rag.models import (
     RetrievalResult,
     TextBlock,
 )
+from ..rag.reranking import RerankingRetriever, build_reranker
 from ..rag.retrieval import SearchRetriever, timed_search
 from ..rag.settings import (
     SUPPORTED_STRATEGIES,
@@ -1130,6 +1131,9 @@ class StudioRagLab:
                     "index": index,
                     "page": block.page,
                     "section": block.section,
+                    "headings": list(getattr(block, "headings", ()) or ()),
+                    "has_table": bool(getattr(block, "has_table", False)),
+                    "table_count": int(getattr(block, "table_count", 0) or 0),
                     "char_count": len(block.text),
                     "token_estimate": max(1, len(block.text) // 4),
                     "text": text,
@@ -1168,8 +1172,13 @@ class StudioRagLab:
                         "pages",
                         "section_start",
                         "section_end",
+                        "heading",
+                        "headings",
+                        "has_table",
+                        "table_count",
                         "parent_id",
                         "parent_ordinal",
+                        "parent_expanded",
                     )
                     if key in meta
                 }
@@ -1238,6 +1247,23 @@ class StudioRagLab:
                 "sections": sections[:100],
                 "page_count": len(pages),
                 "pages": pages[:200],
+                "detected_headings": list(
+                    dict.fromkeys(
+                        heading
+                        for block in loaded.blocks
+                        for heading in (getattr(block, "headings", ()) or ())
+                    )
+                )[:100],
+                "table_count": sum(
+                    int(getattr(block, "table_count", 0) or 0)
+                    for block in loaded.blocks
+                ),
+                "pages_with_tables": sum(
+                    1
+                    for block in loaded.blocks
+                    if getattr(block, "has_table", False)
+                    or int(getattr(block, "table_count", 0) or 0) > 0
+                ),
             },
             "blocks": blocks,
             "block_count": len(loaded.blocks),
@@ -1572,23 +1598,10 @@ class StudioRagLab:
         strategies = [
             {
                 "strategy": strategy,
-                "available": strategy != "semantic",
-                "reason": (
-                    "semantic chunking is not implemented in this codebase; "
-                    "it fails closed with ChunkingError"
-                    if strategy == "semantic"
-                    else ""
-                ),
-                "default_chunk_size": (
-                    DEFAULT_SIZES.get(strategy, (None, 0))[0]
-                    if strategy != "semantic"
-                    else None
-                ),
-                "default_chunk_overlap": (
-                    DEFAULT_SIZES.get(strategy, (None, 0))[1]
-                    if strategy != "semantic"
-                    else None
-                ),
+                "available": True,
+                "reason": "",
+                "default_chunk_size": DEFAULT_SIZES.get(strategy, (None, 0))[0],
+                "default_chunk_overlap": DEFAULT_SIZES.get(strategy, (None, 0))[1],
                 "unit": "characters",
                 "supports_overlap": strategy
                 in {
@@ -1659,7 +1672,7 @@ class StudioRagLab:
             "chunking": {
                 "available": True,
                 "strategies": strategies,
-                "fail_closed": ["semantic"],
+                "fail_closed": [],
             },
             "vector_store": self.vector_store(access),
         }
@@ -1765,9 +1778,14 @@ class StudioRagLab:
                     "pages",
                     "section_start",
                     "section_end",
+                    "heading",
+                    "headings",
+                    "has_table",
+                    "table_count",
                     "parent_id",
                     "parent_ordinal",
                     "parent_char_count",
+                    "parent_expanded",
                     "child_ordinal",
                     "child_count",
                 ):
@@ -4218,6 +4236,8 @@ class StudioRagLab:
         source: str = "configured",
         technique: str = "basic",
         document_id: Optional[str] = None,
+        retrieval_top_k: Optional[int] = None,
+        rerank_top_n: Optional[int] = None,
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         settings = self._settings_or_default()
@@ -4764,25 +4784,31 @@ class StudioRagLab:
                 )
                 backend = "hybrid"
             elif technique == "rerank":
-                raw_result, _raw_latency = timed_search(
-                    base, query, access=access, k=min(20, max(k * 3, k))
+                final_n = (
+                    int(rerank_top_n) if rerank_top_n is not None else k
                 )
-                reranked = rerank_hits(query, raw_result.hits, access=access, k=k)
-                latency_ms = round(
-                    (time.perf_counter() - started) * 1000, 2
+                configured_top_k = (
+                    int(retrieval_top_k)
+                    if retrieval_top_k is not None
+                    else settings.retrieval_top_k
                 )
-                result = RetrievalResult(
-                    hits=tuple(reranked),
-                    backend="reranked",
-                    requested_k=k,
-                    candidate_count=raw_result.candidate_count,
-                    denied_count=raw_result.denied_count,
-                    policy_version=RETRIEVAL_POLICY_VERSION,
-                    access_fingerprint=access.fingerprint(),
-                    fallback_used=raw_result.fallback_used,
-                    primary_error_category=raw_result.primary_error_category,
+                candidate_k = max(
+                    1, min(20, max(configured_top_k, final_n))
                 )
-                backend = "reranked"
+                rerank_retriever = RerankingRetriever(
+                    base,
+                    build_reranker(settings),
+                    retrieval_top_k=candidate_k,
+                    rerank_top_n=max(1, min(20, final_n)),
+                    strategy=settings.rerank_strategy,
+                )
+                result, latency_ms = timed_search(
+                    rerank_retriever,
+                    query,
+                    access=access,
+                    k=max(1, min(20, final_n)),
+                )
+                backend = result.backend or "reranked"
             else:  # advanced
                 config = AdvancedRagConfig(
                     hybrid=bool(corpus),
@@ -4849,6 +4875,11 @@ class StudioRagLab:
             "denied_count": result.denied_count,
             "fallback_used": result.fallback_used,
             "primary_error_category": result.primary_error_category,
+            "rerank": (
+                dict(rerank)
+                if (rerank := getattr(result, "rerank", None))
+                else None
+            ),
             "policy_version": result.policy_version,
             "query_processing": {
                 "original": query,

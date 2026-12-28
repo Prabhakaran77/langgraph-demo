@@ -17,6 +17,87 @@ _WHITESPACE = re.compile(r"[ \t\u00a0]+")
 _MANY_NEWLINES = re.compile(r"\n{3,}")
 _PAGE_NUMBER = re.compile(r"^\s*(?:page\s*)?\d{1,4}\s*$", re.IGNORECASE)
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_MARKDOWN_TABLE_SEPARATOR = re.compile(
+    r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$"
+)
+_PDF_NUMBERED = re.compile(r"^(\d+)[.)]\s+(.*)$")
+
+
+def _count_markdown_tables(text: str) -> int:
+    return sum(
+        1
+        for line in str(text or "").splitlines()
+        if _MARKDOWN_TABLE_SEPARATOR.match(line)
+    )
+
+
+def _looks_like_pdf_heading(line: str) -> bool:
+    stripped = str(line or "").strip()
+    if not (3 <= len(stripped) <= 90):
+        return False
+    if not any(character.isalpha() for character in stripped):
+        return False
+    if _PAGE_NUMBER.match(stripped):
+        return False
+    if stripped.endswith((".", ",", ";", ":", "?", "!")):
+        return False
+    if stripped.startswith(("-", "•", "*")):
+        return False
+    numbered = _PDF_NUMBERED.match(stripped)
+    body = numbered.group(2) if numbered else stripped
+    if ". " in body or ":" in body:
+        return False
+    words = body.split()
+    if not words or len(words) > 12:
+        return False
+    if not words[0][:1].isupper():
+        return False
+    letters = [character for character in body if character.isalpha()]
+    if letters and all(character.isupper() for character in letters):
+        return len(words) >= 2
+    return True
+
+
+def _is_pdf_table_label(line: str) -> bool:
+    stripped = str(line or "").strip()
+    return (
+        2 <= len(stripped) <= 50
+        and not stripped.endswith((".", ",", ";", ":", "?", "!"))
+        and any(character.isalpha() for character in stripped)
+        and not stripped.startswith(("-", "•", "*"))
+    )
+
+
+def _pdf_page_structure(
+    lines: Sequence[str],
+) -> Tuple[Tuple[str, ...], int]:
+    """Detect heading lines and label/value tables in extracted PDF lines."""
+
+    table_lines: set[int] = set()
+    table_count = 0
+    index = 0
+    total = len(lines)
+    while index + 1 < total:
+        if not _is_pdf_table_label(lines[index]):
+            index += 1
+            continue
+        pairs = 0
+        cursor = index
+        while cursor + 1 < total and _is_pdf_table_label(lines[cursor]):
+            pairs += 1
+            cursor += 2
+        if pairs >= 3:
+            table_count += 1
+            table_lines.update(range(index, cursor))
+            index = cursor
+        else:
+            index += 1
+    headings = tuple(
+        line.strip()
+        for line_index, line in enumerate(lines)
+        if line_index not in table_lines and _looks_like_pdf_heading(line)
+    )
+    return headings, table_count
 
 
 class LoaderError(ValueError):
@@ -135,11 +216,15 @@ def load_pdf(spec: DocumentSpec, path: Path) -> List[TextBlock]:
         text = normalize_text("\n".join(lines))
         if not text:
             continue
+        headings, table_count = _pdf_page_structure(lines)
         blocks.append(
             TextBlock(
                 text=text,
                 page=page_number,
                 section=_section_for_page(page_number, sections),
+                headings=headings,
+                has_table=table_count > 0,
+                table_count=table_count,
             )
         )
     if not blocks:
@@ -180,10 +265,14 @@ def pdf_page_diagnostics(
     ):
         text = normalize_text("\n".join(kept))
         raw_text = normalize_text("\n".join(line for line in raw if line))
+        headings, table_count = _pdf_page_structure(kept)
         report.append(
             {
                 "page": page_number,
                 "section": _section_for_page(page_number, sections),
+                "headings": list(headings),
+                "has_table": table_count > 0,
+                "table_count": table_count,
                 "raw_line_count": len([line for line in raw if line]),
                 "kept_line_count": len(kept),
                 "removed_line_count": len(removed),
@@ -215,7 +304,16 @@ def load_markdown(spec: DocumentSpec, path: Path) -> List[TextBlock]:
         nonlocal buffer
         text = normalize_text("\n".join(buffer))
         if text:
-            blocks.append(TextBlock(text=text, section=current_section))
+            table_count = _count_markdown_tables(text)
+            blocks.append(
+                TextBlock(
+                    text=text,
+                    section=current_section,
+                    headings=tuple(path_parts),
+                    has_table=table_count > 0,
+                    table_count=table_count,
+                )
+            )
         buffer = []
 
     for line in source.splitlines():
@@ -246,18 +344,42 @@ def _html_blocks(spec: DocumentSpec, source: str) -> List[TextBlock]:
     current_section = spec.title
     blocks: List[TextBlock] = []
     buffer: List[str] = []
+    buffer_tables: set[int] = set()
 
     def flush() -> None:
-        nonlocal buffer
+        nonlocal buffer, buffer_tables
         text = normalize_text("\n".join(buffer))
         if text:
-            blocks.append(TextBlock(text=text, section=current_section))
+            table_count = len(buffer_tables)
+            blocks.append(
+                TextBlock(
+                    text=text,
+                    section=current_section,
+                    headings=tuple(path_parts),
+                    has_table=table_count > 0,
+                    table_count=table_count,
+                )
+            )
         buffer = []
+        buffer_tables = set()
 
     for tag in root.find_all(
-        ["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "pre", "blockquote", "td"]
+        [
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "p",
+            "li",
+            "pre",
+            "blockquote",
+            "td",
+            "th",
+        ]
     ):
-        if tag.find_parent(["li", "p", "td", "pre", "blockquote"]) is not None:
+        if tag.find_parent(["li", "p", "td", "th", "pre", "blockquote"]) is not None:
             continue
         text = normalize_text(tag.get_text(" ", strip=True))
         if not text:
@@ -270,11 +392,20 @@ def _html_blocks(spec: DocumentSpec, source: str) -> List[TextBlock]:
             current_section = _join_section(path_parts)
             continue
         buffer.append(text)
+        if tag.name in {"td", "th"}:
+            table = tag.find_parent("table")
+            buffer_tables.add(id(table) if table is not None else id(tag))
     flush()
     if not blocks:
         text = normalize_text(root.get_text(" ", strip=True))
         if text:
-            blocks.append(TextBlock(text=text, section=current_section))
+            blocks.append(
+                TextBlock(
+                    text=text,
+                    section=current_section,
+                    headings=tuple(path_parts),
+                )
+            )
     if not blocks:
         raise LoaderError(f"{spec.source} produced no readable content")
     return blocks

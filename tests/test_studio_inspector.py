@@ -373,6 +373,37 @@ def test_failed_reprocess_preserves_previous_active_version(
     assert chunks["chunk_config"]["chunk_size"] == 60
 
 
+def test_reprocess_accepts_semantic_chunking(temp_db) -> None:
+    client = _client()
+    uploaded = _upload(client)
+    doc_id = uploaded["document_id"]
+
+    response = client.post(
+        f"/api/studio/inspector/kb/documents/{doc_id}/reprocess",
+        json={
+            "operation": "rechunk",
+            "strategy": "semantic",
+            "chunk_size": 120,
+            "chunk_overlap": 0,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "success"
+    assert body["after_version_id"] == "v2"
+    chunks = client.get(
+        f"/api/studio/inspector/kb/documents/{doc_id}/chunks"
+    )
+    assert chunks.status_code == 200, chunks.text
+    payload = chunks.json()
+    assert payload["active_strategy"] == "semantic"
+    assert payload["total_chunks"] > 0
+    assert all(
+        chunk["strategy"] == "semantic" for chunk in payload["chunks"]
+    )
+
+
 def test_validation_errors_and_shared_documents_are_read_only(temp_db) -> None:
     client = _client()
     uploaded = _upload(client)

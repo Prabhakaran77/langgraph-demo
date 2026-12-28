@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from experiments.m13.benchmark import _gate, evaluate_variants, run
+from experiments.m13.retrieval import _CORPUS_CACHE, load_corpus_hits
 from experiments.m13.scenarios import SCENARIOS, run_all
 
 EXPECTED_SCENARIOS = {
@@ -62,6 +63,23 @@ def test_retrieval_variants_compare_without_acl_leakage() -> None:
     assert report["comparison"]["baseline"] == "dense_baseline"
     assert report["comparison"]["nexus"] == "nexus_agentic"
     assert report["not_live_evidence"] is True
+
+
+def test_corpus_cache_is_keyed_by_strategy() -> None:
+    _CORPUS_CACHE.clear()
+
+    recursive = load_corpus_hits(strategy="recursive")
+    fixed = load_corpus_hits(strategy="fixed")
+
+    assert recursive is load_corpus_hits(strategy="recursive")
+    assert fixed is load_corpus_hits(strategy="fixed")
+    assert recursive is not fixed
+    assert len(recursive) != len(fixed)
+    assert all(
+        hit.metadata["strategy"] == "recursive" for hit in recursive
+    )
+    assert all(hit.metadata["strategy"] == "fixed" for hit in fixed)
+    assert len(_CORPUS_CACHE) == 2
 
 
 def test_full_m13_benchmark_passes_its_gate() -> None:
