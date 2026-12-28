@@ -1161,14 +1161,29 @@ export interface StudioRetrievalScope {
   restricted: boolean
 }
 
+export interface StudioRerankRecord {
+  chunk_id?: string
+  document_id?: string
+  title?: string
+  page?: number | null
+  section?: string
+  source?: string
+  rank?: number | null
+  score?: number | null
+  backend?: string
+}
+
 export interface StudioRerankSummary {
   enabled: boolean
   strategy: string
   reranker: string
+  model?: string
+  model_name?: string
   retrieval_top_k: number
   rerank_top_n: number
   candidate_k: number
   candidate_count: number
+  backend_candidate_count?: number
   output_count: number
   source_backend: string
   fallback_used: boolean
@@ -1180,6 +1195,8 @@ export interface StudioRerankSummary {
   rejected_outputs: number
   latency_ms: number
   prompt_chars?: number
+  before?: StudioRerankRecord[]
+  after?: StudioRerankRecord[]
 }
 
 export interface StudioRetrievalResponse {

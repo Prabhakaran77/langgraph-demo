@@ -356,6 +356,12 @@ def _public_retrieval(value: Any) -> Dict[str, Any]:
             "reranker": protect_text(
                 rerank.get("reranker"), None, max_chars=60, collapse=True
             ),
+            "model": protect_text(
+                rerank.get("model") or rerank.get("model_name"),
+                None,
+                max_chars=100,
+                collapse=True,
+            ),
             "candidate_count": _positive_int(
                 rerank.get("candidate_count"), default=0, maximum=20
             ),

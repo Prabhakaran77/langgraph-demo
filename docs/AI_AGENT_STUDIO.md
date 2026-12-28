@@ -304,6 +304,15 @@ scoping. Writes and retrieval/inspection calls are rate limited.
   vector-size change blocks vector storage). The header exposes **Start fresh**,
   which asks for confirmation and then clears this caller's RAG session. The RAG
   settings card and corpus inventory are not shown in the learner view.
+- **RAG Reranking comparison panel:** when the retrieval response includes
+  `result.rerank`, RAG Studio renders the initial retrieval candidates with their
+  original rank and score, the final reranked results with their new rank and
+  score, per-chunk rank movement, the reranker model name and strategy,
+  `fallback_used`, `fallback_reason`, `proxy`, candidate count, and final result
+  count. A genuine `cross_encoder` run without fallback is labeled as such;
+  lexical proxy/fallback execution is labeled explicitly. Missing backend fields
+  are shown as "Not reported" instead of fabricated values. The Agent Inspector
+  and Execution Stages reuse the same panel for captured rerank records.
 - **Document inspection** re-runs the real loader and returns structured blocks
   with page/section/char/token counts, the section inventory, and a
   normalization report (including the original text sample for text uploads next

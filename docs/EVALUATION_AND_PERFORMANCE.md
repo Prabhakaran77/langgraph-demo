@@ -179,9 +179,22 @@ after human review of `rag-gold-v1` and a larger answer set.
 # framework parity (LangGraph baseline)
 .venv/bin/python experiments/frameworks/run_parity.py
 
+# RAG performance & large-document benchmark (JSON/CSV/Markdown)
+.venv/bin/python experiments/rag/performance_benchmark.py \
+  --json-out reports/rag/rag_performance_benchmark.json \
+  --csv-out reports/rag/rag_performance_benchmark.csv \
+  --markdown-out reports/rag/rag_performance_benchmark.md \
+  --print-format none
+
 # platform evaluation endpoint (requires auth)
 curl -s http://127.0.0.1:8000/api/platform/evaluation
 ```
+
+The RAG benchmark measures all implemented chunking strategies on identical
+10/100/500-page documents, embedding-cache cold vs warm runs, initial vs
+repeated FAISS indexing, and retrieval p50/p95 plus Recall@5 on the fixed gold
+set. See [`RAG_PERFORMANCE_BENCHMARK.md`](RAG_PERFORMANCE_BENCHMARK.md)
+for the actual offline results and evidence limitations.
 
 ---
 

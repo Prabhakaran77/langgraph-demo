@@ -119,6 +119,9 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `NEXUS_RAG_CACHE_ENTRIES` | No | `128` | Maximum cache entries (bounded 1–4096). |
 | `RAG_SCHEMA` | No | `nexus` | PostgreSQL schema for M4 tables. |
 | `RAG_CHUNK_STRATEGY` | No | `recursive` | `fixed`, `recursive`, `heading`, `sentence`, `structure`, `sliding_window`, `parent_child`, `semantic`, or `semantic_embedding`. Semantic strategies use the configured embedding provider; without an explicitly configured provider, legacy calls fall back to the labeled offline probe (`semantic_fallback_used=true` in chunk metadata). |
+| `RAG_MAX_DOCUMENT_CHARS` | No | `2000000` | Maximum total text characters accepted by `chunk_document` (also configurable per call with `max_document_chars`). Oversized documents raise `ChunkingError` with the measured size. |
+| `RAG_MAX_DOCUMENT_PAGES` | No | `2000` | Maximum blocks/pages accepted by `chunk_document` (`max_document_pages`). |
+| `RAG_MAX_DOCUMENT_CHUNKS` | No | `10000` | Maximum chunks produced for one document (`max_document_chunks` / `max_chunks`). |
 | `EMBEDDING_PROVIDER` | No | `gemini` | `ollama` (local real embeddings), `gemini`, or `fake` for offline pipeline tests. Also supplies the embedding provider for semantic chunking when explicitly set. |
 | `EMBEDDING_MODEL` | No | provider default | Model name; for Ollama defaults to `OLLAMA_EMBEDDING_MODEL` or `nomic-embed-text`. |
 | `EMBEDDING_DIM` | No | `1536` (`768` for Ollama) | pgvector candidate dimension (HNSW limit is 2,000); must match the model's real output dimension. |
@@ -146,6 +149,25 @@ works: the deterministic lexical proxy is used and the fallback is exposed in
 `fallback_reranker`). The offline test suite exercises this fallback and the
 injected-scorer path; a live neural model download/call is not part of the
 default CI run.
+
+### RAG performance and large-document benchmark
+
+Run the benchmark module documented in
+[`RAG_PERFORMANCE_BENCHMARK.md`](RAG_PERFORMANCE_BENCHMARK.md):
+
+```bash
+.venv/bin/python experiments/rag/performance_benchmark.py \
+  --json-out reports/rag/rag_performance_benchmark.json \
+  --csv-out reports/rag/rag_performance_benchmark.csv \
+  --markdown-out reports/rag/rag_performance_benchmark.md \
+  --print-format none
+```
+
+It benchmarks all implemented chunking strategies on identical 10/100/500-page
+documents, embedding-cache cold vs warm runs, initial vs repeated FAISS
+indexing, and retrieval latency/Recall@5 on the fixed gold set. Default output
+is explicitly labeled as offline fake-provider evidence; use
+`--live-embeddings` only with credentials and `ALLOW_LIVE_PROVIDER_CALLS=1`.
 
 ## 6. API keys
 

@@ -13,6 +13,7 @@ import type {
   StudioCheckpointItem,
   StudioInspectorPerformance,
   StudioMemoryRecord,
+  StudioRerankSummary,
   StudioSessionDetailResponse,
   StudioSessionsResponse,
   StudioTraceDetail,
@@ -35,6 +36,7 @@ import {
   InlineError,
   StudioPill,
 } from '../studio/StudioUi'
+import RerankComparisonPanel from '../studio/RerankComparisonPanel'
 import {
   CopyButton,
   InspectorSection,
@@ -612,7 +614,15 @@ export function InspectorRetrievalTab({ trace }: { trace: StudioTraceDetail | nu
 
       <InspectorSection title="Reranking & context assembly">
         {reranking?.records?.length ? (
-          <JsonBlock label="Rerank records" value={reranking.records} maxHeight={260} />
+          <>
+            {reranking.records.map((record, index) => (
+              <RerankComparisonPanel
+                key={String(record.id ?? `rerank-${index}`)}
+                rerank={record as Partial<StudioRerankSummary>}
+              />
+            ))}
+            <JsonBlock label="Rerank records" value={reranking.records} maxHeight={260} />
+          </>
         ) : (
           <UnavailableLine>No reranking records were captured for this trace.</UnavailableLine>
         )}

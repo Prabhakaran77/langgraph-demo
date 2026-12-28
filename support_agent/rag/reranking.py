@@ -110,6 +110,7 @@ class LexicalCrossEncoderReranker:
         proxy_reason: str = "",
     ) -> None:
         self.name = name
+        self.model_name = "lexical-overlap-v1"
         self.configured_strategy = configured_strategy or name
         self.proxy = bool(proxy)
         self.proxy_reason = proxy_reason
@@ -633,6 +634,9 @@ class LLMReranker:
             )
         self.llm = llm
         self.name = name
+        self.model_name = str(
+            getattr(llm, "model_name", "") or getattr(llm, "model", "") or ""
+        )
         self.max_candidates = max(1, min(_MAX_RERANK_K, int(max_candidates)))
         self.max_content_chars = max(80, int(max_content_chars))
         self.fallback = fallback
@@ -965,6 +969,11 @@ class RerankingRetriever:
         effective_name = getattr(
             self.reranker, "name", type(self.reranker).__name__
         )
+        model_name = str(
+            getattr(self.reranker, "model_name", "")
+            or getattr(self.reranker, "model", "")
+            or ""
+        )
         before_records = [_hit_record(hit) for hit in candidates]
         after_records = [_hit_record(hit) for hit in final_hits]
         naive_keys = [_hit_key(hit) for hit in candidates[:output_limit]]
@@ -973,6 +982,8 @@ class RerankingRetriever:
             "enabled": True,
             "strategy": self.strategy,
             "reranker": str(effective_name),
+            "model": model_name,
+            "model_name": model_name,
             "retrieval_top_k": self.retrieval_top_k,
             "rerank_top_n": self.rerank_top_n,
             "candidate_k": candidate_k,

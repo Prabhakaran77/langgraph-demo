@@ -17,6 +17,8 @@ import {
   StudioPill,
   UnavailableNotice,
 } from './StudioUi'
+import RerankComparisonPanel from './RerankComparisonPanel'
+import { rerankStatus } from './rerankStatus'
 import SaveExperimentForm from './SaveExperimentForm'
 import { scoreExplanation } from './retrievalExplanation'
 
@@ -61,9 +63,9 @@ const TECHNIQUES = [
   },
   {
     value: 'rerank',
-    label: 'Lexical rerank',
+    label: 'Rerank',
     description:
-      'Re-order candidate matches by content, title, and section word overlap plus the previous score. This is lexical, not a neural cross-encoder.',
+      'Re-order candidates with the configured reranker. Uses the lexical proxy by default, or the optional neural Cross-Encoder when installed/configured; any fallback is labeled in the results.',
   },
   {
     value: 'advanced',
@@ -107,7 +109,7 @@ function friendlyBackend(backend?: string): string {
   if (value === 'faiss') return 'FAISS vector search'
   if (value === 'pgvector') return 'pgvector vector search'
   if (value === 'hybrid') return 'Hybrid rank fusion'
-  if (value === 'reranked') return 'Lexical rerank'
+  if (value === 'reranked') return 'Reranked results'
   if (value === 'decomposed') return 'Decomposed search + rerank'
   if (value === 'advanced') return 'Advanced pipeline'
   return humanizeKey(backend || '')
@@ -144,7 +146,11 @@ function techniqueRanLabel(result: StudioRetrievalResponse): string {
       ? 'Hybrid rank fusion (semantic + keyword)'
       : 'Hybrid rank fusion (keyword lists only)'
   }
-  if (technique === 'rerank' || backend === 'reranked') return 'Lexical rerank'
+  if (technique === 'rerank' || backend === 'reranked') {
+    return result.rerank
+      ? `Rerank · ${rerankStatus(result.rerank).label}`
+      : 'Rerank'
+  }
   if (technique === 'advanced' || backend === 'advanced') {
     return 'Advanced pipeline'
   }
@@ -400,6 +406,8 @@ export function RetrievalResults({
       ) : null}
 
       <QueryEmbeddingNote result={result} />
+
+      <RerankComparisonPanel rerank={result.rerank} />
 
       <div className="learn-note learn-note--info">
         <strong>How these scores work</strong>

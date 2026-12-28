@@ -449,6 +449,8 @@ def test_cross_encoder_builds_and_uses_default_sentence_transformers_model(
     assert result.rerank is not None
     assert result.rerank["strategy"] == "cross_encoder"
     assert result.rerank["reranker"] == "cross_encoder"
+    assert result.rerank["model"] == "unit/cross-encoder"
+    assert result.rerank["model_name"] == "unit/cross-encoder"
     assert result.rerank["fallback_used"] is False
     assert result.rerank["fallback_reason"] == ""
     assert result.rerank["fallback_reranker"] == ""
@@ -484,6 +486,8 @@ def test_cross_encoder_lexical_fallback_is_explicit_in_metadata(
 
     assert result.hits[0].chunk_id == "chk_relevant"
     assert result.rerank is not None
+    assert result.rerank["strategy"] == "cross_encoder"
+    assert result.rerank["model"] == "lexical-overlap-v1"
     assert result.rerank["fallback_used"] is True
     assert result.rerank["proxy"] is True
     assert result.rerank["fallback_reranker"] == "lexical_proxy"

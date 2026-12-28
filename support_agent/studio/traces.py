@@ -1542,8 +1542,10 @@ class TraceRecorder:
                                 "document_id": str(
                                     item.get("document_id") or ""
                                 ),
+                                "title": str(item.get("title") or ""),
                                 "page": item.get("page"),
                                 "section": str(item.get("section") or ""),
+                                "source": str(item.get("source") or ""),
                                 "rank": item.get("rank"),
                                 "score": item.get("score"),
                                 "backend": str(item.get("backend") or ""),
@@ -1560,6 +1562,9 @@ class TraceRecorder:
                         "run_id": run_id,
                         "strategy": _safe_label(rerank.get("strategy"), 60),
                         "reranker": _safe_label(rerank.get("reranker"), 60),
+                        "model": _safe_label(
+                            rerank.get("model") or rerank.get("model_name"), 100
+                        ),
                         "retrieval_top_k": rerank.get("retrieval_top_k"),
                         "rerank_top_n": rerank.get("rerank_top_n"),
                         "candidate_count": rerank.get("candidate_count"),

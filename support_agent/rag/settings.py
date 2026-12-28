@@ -27,6 +27,9 @@ SUPPORTED_STRATEGIES = {
 }
 SUPPORTED_RERANK_STRATEGIES = {"lexical", "cross_encoder", "llm"}
 MAX_VECTOR_DIM = 2000
+DEFAULT_MAX_DOCUMENT_CHARS = 2_000_000
+DEFAULT_MAX_DOCUMENT_PAGES = 2_000
+DEFAULT_MAX_DOCUMENT_CHUNKS = 10_000
 
 
 class ConfigurationError(ValueError):
@@ -68,6 +71,9 @@ class RagSettings:
     allow_live_calls: bool = False
     max_embedding_tokens: int = 300_000
     max_answer_turns: int = 10
+    max_document_chars: int = DEFAULT_MAX_DOCUMENT_CHARS
+    max_document_pages: int = DEFAULT_MAX_DOCUMENT_PAGES
+    max_document_chunks: int = DEFAULT_MAX_DOCUMENT_CHUNKS
     faiss_index_path: str = "faiss_index"
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_timeout_seconds: float = 30.0
@@ -130,6 +136,18 @@ class RagSettings:
                 env.get("M4_MAX_EMBEDDING_TOKENS"), 300_000
             ),
             max_answer_turns=_int(env.get("M4_MAX_ANSWER_TURNS"), 10),
+            max_document_chars=_int(
+                env.get("RAG_MAX_DOCUMENT_CHARS"),
+                DEFAULT_MAX_DOCUMENT_CHARS,
+            ),
+            max_document_pages=_int(
+                env.get("RAG_MAX_DOCUMENT_PAGES"),
+                DEFAULT_MAX_DOCUMENT_PAGES,
+            ),
+            max_document_chunks=_int(
+                env.get("RAG_MAX_DOCUMENT_CHUNKS"),
+                DEFAULT_MAX_DOCUMENT_CHUNKS,
+            ),
             faiss_index_path=(
                 env.get("FAISS_INDEX_PATH") or "faiss_index"
             ).strip(),
@@ -194,6 +212,12 @@ class RagSettings:
             raise ConfigurationError("M4_MAX_EMBEDDING_TOKENS must be positive")
         if self.max_answer_turns <= 0:
             raise ConfigurationError("M4_MAX_ANSWER_TURNS must be positive")
+        if self.max_document_chars <= 0:
+            raise ConfigurationError("RAG_MAX_DOCUMENT_CHARS must be positive")
+        if self.max_document_pages <= 0:
+            raise ConfigurationError("RAG_MAX_DOCUMENT_PAGES must be positive")
+        if self.max_document_chunks <= 0:
+            raise ConfigurationError("RAG_MAX_DOCUMENT_CHUNKS must be positive")
         if self.retrieval_backend == "pgvector" and not self.database_url:
             raise ConfigurationError(
                 "RETRIEVAL_BACKEND=pgvector requires DATABASE_URL"
@@ -224,6 +248,9 @@ class RagSettings:
             "allow_live_calls": self.allow_live_calls,
             "max_embedding_tokens": self.max_embedding_tokens,
             "max_answer_turns": self.max_answer_turns,
+            "max_document_chars": self.max_document_chars,
+            "max_document_pages": self.max_document_pages,
+            "max_document_chunks": self.max_document_chunks,
             "ollama_base_url": self.ollama_base_url,
             "ollama_timeout_seconds": self.ollama_timeout_seconds,
         }

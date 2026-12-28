@@ -13,7 +13,12 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from . import embeddings as embedding_adapters
 from .embeddings import EmbeddingError, validate_embedding_vector
 from .models import Chunk, LoadedDocument, TextBlock
-from .settings import RagSettings
+from .settings import (
+    DEFAULT_MAX_DOCUMENT_CHARS,
+    DEFAULT_MAX_DOCUMENT_CHUNKS,
+    DEFAULT_MAX_DOCUMENT_PAGES,
+    RagSettings,
+)
 
 DEFAULT_SIZES = {
     "fixed": (1200, 0),
@@ -34,6 +39,97 @@ _SEMANTIC_SIMILARITY_FLOOR = 0.12
 
 class ChunkingError(ValueError):
     """Raised for an unsupported or unsafe chunking request."""
+
+
+def _positive_document_limit(value: Any, name: str) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ChunkingError(f"{name} must be a positive integer") from exc
+    if number <= 0:
+        raise ChunkingError(f"{name} must be a positive integer")
+    return number
+
+
+def _resolve_document_limits(
+    settings: Optional[RagSettings],
+    *,
+    max_document_chars: Any = None,
+    max_document_pages: Any = None,
+    max_document_chunks: Any = None,
+    max_chunks: Any = None,
+) -> Tuple[int, int, int]:
+    """Resolve configurable document-size limits for chunking.
+
+    Precedence is explicit argument, explicit ``RagSettings`` object, then
+    environment variables ``RAG_MAX_DOCUMENT_CHARS`` / ``RAG_MAX_DOCUMENT_PAGES``
+    / ``RAG_MAX_DOCUMENT_CHUNKS``, then the safe defaults.
+    """
+
+    def choose(
+        argument: Any,
+        attribute: str,
+        env_name: str,
+        default: int,
+    ) -> int:
+        if argument is not None:
+            return _positive_document_limit(argument, attribute)
+        if settings is not None:
+            return _positive_document_limit(
+                getattr(settings, attribute), attribute
+            )
+        raw = os.getenv(env_name)
+        if raw is not None and raw.strip() != "":
+            return _positive_document_limit(raw, attribute)
+        return default
+
+    chunk_argument = (
+        max_document_chunks if max_document_chunks is not None else max_chunks
+    )
+    return (
+        choose(
+            max_document_chars,
+            "max_document_chars",
+            "RAG_MAX_DOCUMENT_CHARS",
+            DEFAULT_MAX_DOCUMENT_CHARS,
+        ),
+        choose(
+            max_document_pages,
+            "max_document_pages",
+            "RAG_MAX_DOCUMENT_PAGES",
+            DEFAULT_MAX_DOCUMENT_PAGES,
+        ),
+        choose(
+            chunk_argument,
+            "max_document_chunks",
+            "RAG_MAX_DOCUMENT_CHUNKS",
+            DEFAULT_MAX_DOCUMENT_CHUNKS,
+        ),
+    )
+
+
+def _validate_document_size(
+    document: LoadedDocument,
+    *,
+    max_document_chars: int,
+    max_document_pages: int,
+) -> None:
+    blocks = list(document.blocks)
+    total_chars = sum(len(str(block.text or "")) for block in blocks)
+    if total_chars > max_document_chars:
+        raise ChunkingError(
+            f"document exceeds the {max_document_chars:,}-character limit "
+            f"({total_chars:,} characters)"
+        )
+    if len(blocks) > max_document_pages:
+        raise ChunkingError(
+            f"document exceeds the {max_document_pages:,}-page limit "
+            f"({len(blocks):,} blocks/pages)"
+        )
+
+
+def _chunk_limit_message(max_chunks: int) -> str:
+    return f"document exceeds the {max_chunks:,}-chunk limit"
 
 
 def _segment_key(block: TextBlock) -> Tuple[str, int | None]:
@@ -172,7 +268,11 @@ def _pages_between(
 
 
 def _fixed_document_chunks(
-    document: LoadedDocument, *, size: int, overlap: int
+    document: LoadedDocument,
+    *,
+    size: int,
+    overlap: int,
+    max_chunks: int = DEFAULT_MAX_DOCUMENT_CHUNKS,
 ) -> List[Chunk]:
     """Fixed windows across the whole document rather than per page.
 
@@ -246,13 +346,19 @@ def _fixed_document_chunks(
             )
         )
         previous_end = char_end
-    if len(chunks) > 10_000:
-        raise ChunkingError("document exceeds the 10,000-chunk limit")
+        if len(chunks) > max_chunks:
+            raise ChunkingError(_chunk_limit_message(max_chunks))
+    if len(chunks) > max_chunks:
+        raise ChunkingError(_chunk_limit_message(max_chunks))
     return chunks
 
 
 def _fixed_page_aware_chunks(
-    document: LoadedDocument, *, size: int, overlap: int
+    document: LoadedDocument,
+    *,
+    size: int,
+    overlap: int,
+    max_chunks: int = DEFAULT_MAX_DOCUMENT_CHUNKS,
 ) -> List[Chunk]:
     """Fixed windows that restart at every page/section block.
 
@@ -323,8 +429,10 @@ def _fixed_page_aware_chunks(
                 )
             )
             previous_end = char_end
-    if len(chunks) > 10_000:
-        raise ChunkingError("document exceeds the 10,000-chunk limit")
+        if len(chunks) > max_chunks:
+            raise ChunkingError(_chunk_limit_message(max_chunks))
+    if len(chunks) > max_chunks:
+        raise ChunkingError(_chunk_limit_message(max_chunks))
     return chunks
 
 
@@ -731,9 +839,30 @@ def chunk_document(
     embedding_function: Any = None,
     settings: Optional[RagSettings] = None,
     semantic_threshold: Optional[float] = None,
+    max_document_chars: int | None = None,
+    max_document_pages: int | None = None,
+    max_document_chunks: int | None = None,
+    max_chunks: int | None = None,
 ) -> List[Chunk]:
     if strategy not in DEFAULT_SIZES:
         raise ChunkingError(f"unknown chunking strategy: {strategy}")
+
+    (
+        max_chars_limit,
+        max_pages_limit,
+        max_chunks_limit,
+    ) = _resolve_document_limits(
+        settings,
+        max_document_chars=max_document_chars,
+        max_document_pages=max_document_pages,
+        max_document_chunks=max_document_chunks,
+        max_chunks=max_chunks,
+    )
+    _validate_document_size(
+        document,
+        max_document_chars=max_chars_limit,
+        max_document_pages=max_pages_limit,
+    )
 
     default_size, default_overlap = DEFAULT_SIZES[strategy]
     size = int(default_size if chunk_size is None else chunk_size)
@@ -765,9 +894,17 @@ def chunk_document(
         # explicit opt-in that preserves block boundaries.
         if boundary_policy == "page_aware":
             return _fixed_page_aware_chunks(
-                document, size=size, overlap=overlap
+                document,
+                size=size,
+                overlap=overlap,
+                max_chunks=max_chunks_limit,
             )
-        return _fixed_document_chunks(document, size=size, overlap=overlap)
+        return _fixed_document_chunks(
+            document,
+            size=size,
+            overlap=overlap,
+            max_chunks=max_chunks_limit,
+        )
 
     explicit_embedder = embedder
     if explicit_embedder is None:
@@ -904,8 +1041,8 @@ def chunk_document(
                     },
                 )
             )
-    if len(chunks) > 10_000:
-        raise ChunkingError("document exceeds the 10,000-chunk limit")
+    if len(chunks) > max_chunks_limit:
+        raise ChunkingError(_chunk_limit_message(max_chunks_limit))
     return chunks
 
 
@@ -921,6 +1058,11 @@ def chunk_documents(
     embedding_function: Any = None,
     settings: Optional[RagSettings] = None,
     semantic_threshold: Optional[float] = None,
+    max_document_chars: int | None = None,
+    max_document_pages: int | None = None,
+    max_document_chunks: int | None = None,
+    max_chunks: int | None = None,
+    max_total_chunks: int | None = None,
 ) -> List[Chunk]:
     chunks: List[Chunk] = []
     for document in documents:
@@ -936,8 +1078,19 @@ def chunk_documents(
                 embedding_function=embedding_function,
                 settings=settings,
                 semantic_threshold=semantic_threshold,
+                max_document_chars=max_document_chars,
+                max_document_pages=max_document_pages,
+                max_document_chunks=max_document_chunks,
+                max_chunks=max_chunks,
             )
         )
-    if len(chunks) > 10_000:
-        raise ChunkingError("corpus exceeds the 10,000-chunk limit")
+    total_limit = (
+        DEFAULT_MAX_DOCUMENT_CHUNKS
+        if max_total_chunks is None
+        else _positive_document_limit(max_total_chunks, "max_total_chunks")
+    )
+    if len(chunks) > total_limit:
+        raise ChunkingError(
+            f"corpus exceeds the {total_limit:,}-chunk limit"
+        )
     return chunks

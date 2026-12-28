@@ -383,17 +383,21 @@ chunks.
 Larger chunks preserve procedure context but dilute similarity and increase
 prompt tokens. Smaller chunks improve precision but can lose the surrounding
 explanation. Overlap improves boundary recall but duplicates content and
-inflates the index. `semantic` chunking would be better for long prose but is
-not implemented.
+inflates the index. `semantic` chunking uses the configured embedding provider
+(currently with an explicitly labeled offline probe fallback when no provider
+is configured); live embedding quality still needs evaluation on a fixed gold
+set.
 
 ### 9. Interview questions
 
 1. **Why is chunk overlap useful?**
    It prevents a sentence or step at a boundary from being lost from both
    chunks.
-2. **Why is `semantic` chunking not used?**
-   The setting exists for future work, but the implementation raises an error.
-   Treating it as available would be a documentation bug.
+2. **Why is the offline fake provider not semantic quality evidence?**
+   `fake-hash-v1` hashes tokens into vectors deterministically; it proves the
+   plumbing and gives reproducible timing, but cosine similarity does not
+   capture meaning. The benchmark module labels those results explicitly and
+   requires `--live-embeddings` for real-provider runs.
 3. **How would you choose a chunk size?**
    Measure retrieval recall and answer faithfulness on a labelled set; do not
    choose by intuition alone.

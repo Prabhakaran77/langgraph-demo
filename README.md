@@ -851,7 +851,8 @@ Reference material in [`docs/`](docs/):
 - [Evaluation and Performance](docs/EVALUATION_AND_PERFORMANCE.md) ·
   [Testing and Regression](docs/TESTING_AND_REGRESSION.md)
 - [Setup and Operations](docs/SETUP_AND_OPERATIONS.md) · [Deployment](docs/DEPLOYMENT.md)
-- [M4 RAG Design](docs/M4_RAG_DESIGN.md) · [M13 Integration Benchmark](docs/M13_INTEGRATION_BENCHMARK.md)
+- [M4 RAG Design](docs/M4_RAG_DESIGN.md) · [M13 Integration Benchmark](docs/M13_INTEGRATION_BENCHMARK.md) ·
+  [RAG Performance Benchmark](docs/RAG_PERFORMANCE_BENCHMARK.md)
 - [Engineering Review](docs/ENGINEERING_REVIEW.md) · [Learning Guide](docs/learning/README.md)
 
 ### Learning guide

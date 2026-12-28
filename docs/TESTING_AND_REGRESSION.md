@@ -61,6 +61,7 @@ Platform and roadmap suites (all offline):
 | `tests/test_web_platform.py` | 13 | Auth/admin gates, 503, readiness, 429 limiter, MCP, approvals |
 | `tests/test_eval_smoke.py` | 4 | Evaluation report and CI release gate |
 | `tests/test_perf_benchmark.py` | 6 | p50/p95, cache, concurrency, cost |
+| `tests/test_rag_performance_benchmark.py` | 12 | Large PDF/Markdown chunking, page boundaries, limits, cache cold/warm, repeated indexing, retrieval p50/p95 and Recall@5, JSON/CSV/Markdown exports |
 | `tests/test_security_scan.py` | 5 | High-signal secret detection |
 | `tests/test_m13_integration.py` | 5 | Seven-scenario demo, retrieval variants, full benchmark, gate regression |
 

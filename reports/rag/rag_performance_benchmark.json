@@ -1,0 +1,2281 @@
+{
+  "benchmark_version": "rag-performance-benchmark-v1",
+  "chunking": {
+    "documents": {
+      "10": {
+        "block_count": 10,
+        "char_count": 5752,
+        "checksum": "f59617db1ae623694c4de09b5e26ef232716575795fa80f9998dd85143e92f8c",
+        "document_id": "doc-benchmark-pdf-10",
+        "page_count": 10,
+        "source": "synthetic-10-page.pdf",
+        "source_type": "pdf"
+      },
+      "100": {
+        "block_count": 100,
+        "char_count": 57684,
+        "checksum": "cdfb824fda55fa68a56a3bab74e6d6eb5041b2b80145c62ba4da6513c077e4ea",
+        "document_id": "doc-benchmark-pdf-100",
+        "page_count": 100,
+        "source": "synthetic-100-page.pdf",
+        "source_type": "pdf"
+      },
+      "500": {
+        "block_count": 500,
+        "char_count": 289284,
+        "checksum": "8e1502527d8a715c41df2030dee67fce0c9e2ccb43c20830d97cecc55426bfb7",
+        "document_id": "doc-benchmark-pdf-500",
+        "page_count": 500,
+        "source": "synthetic-500-page.pdf",
+        "source_type": "pdf"
+      }
+    },
+    "embedding": {
+      "evidence_level": "offline-fake-provider",
+      "is_fake": true,
+      "label": "OFFLINE FAKE PROVIDER (fake:fake-hash-v1) \u2014 deterministic hash vectors, not semantic quality",
+      "live": false,
+      "model": "fake-hash-v1",
+      "provider": "fake"
+    },
+    "limits": {
+      "max_document_chars": 2000000,
+      "max_document_chunks": 10000,
+      "max_document_pages": 2000
+    },
+    "page_sizes": [
+      10,
+      100,
+      500
+    ],
+    "results": {
+      "10": {
+        "fixed": {
+          "available": true,
+          "avg_chunk_chars": 1153.8,
+          "chunk_count": 5,
+          "duration_ms": 0.048,
+          "duration_runs_ms": [
+            0.048
+          ],
+          "error_type": "",
+          "max_chunk_chars": 1200,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 19722
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 5,
+            "page_boundary_crossing_chunks": 5,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 5,
+            "with_headings": 5,
+            "with_page": 5,
+            "with_page_metadata": 5,
+            "with_section": 5,
+            "with_source": 5,
+            "with_strategy": 5,
+            "with_table_metadata": 5
+          },
+          "min_chunk_chars": 969,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.25,
+            "measured_adjacent_max_chars": 1,
+            "measured_adjacent_pairs_with_overlap": 1,
+            "measured_adjacent_total_chars": 1,
+            "metadata_avg_chars": 0.0,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": 0,
+            "metadata_reported": true,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "fixed",
+          "total_chunk_chars": 5769
+        },
+        "heading": {
+          "available": true,
+          "avg_chunk_chars": 574.7,
+          "chunk_count": 10,
+          "duration_ms": 0.101,
+          "duration_runs_ms": [
+            0.101
+          ],
+          "error_type": "",
+          "max_chunk_chars": 644,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 14223
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 10,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 10,
+            "with_headings": 10,
+            "with_page": 10,
+            "with_page_metadata": 0,
+            "with_section": 10,
+            "with_source": 10,
+            "with_strategy": 10,
+            "with_table_metadata": 5
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "heading",
+          "total_chunk_chars": 5747
+        },
+        "parent_child": {
+          "available": true,
+          "avg_chunk_chars": 229.48,
+          "chunk_count": 25,
+          "duration_ms": 0.226,
+          "duration_runs_ms": [
+            0.226
+          ],
+          "error_type": "",
+          "max_chunk_chars": 379,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 36370
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 25,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 25,
+            "with_headings": 25,
+            "with_page": 25,
+            "with_page_metadata": 0,
+            "with_section": 25,
+            "with_source": 25,
+            "with_strategy": 25,
+            "with_table_metadata": 15
+          },
+          "min_chunk_chars": 130,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "parent_child",
+          "total_chunk_chars": 5737
+        },
+        "recursive": {
+          "available": true,
+          "avg_chunk_chars": 574.7,
+          "chunk_count": 10,
+          "duration_ms": 0.185,
+          "duration_runs_ms": [
+            0.185
+          ],
+          "error_type": "",
+          "max_chunk_chars": 644,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 14687
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 10,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 10,
+            "with_headings": 10,
+            "with_page": 10,
+            "with_page_metadata": 0,
+            "with_section": 10,
+            "with_source": 10,
+            "with_strategy": 10,
+            "with_table_metadata": 5
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "recursive",
+          "total_chunk_chars": 5747
+        },
+        "semantic": {
+          "available": true,
+          "avg_chunk_chars": 190.73,
+          "chunk_count": 30,
+          "duration_ms": 1.688,
+          "duration_runs_ms": [
+            1.688
+          ],
+          "error_type": "",
+          "max_chunk_chars": 380,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 55368
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 30,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 30,
+            "with_headings": 30,
+            "with_page": 30,
+            "with_page_metadata": 0,
+            "with_section": 30,
+            "with_source": 30,
+            "with_strategy": 30,
+            "with_table_metadata": 20
+          },
+          "min_chunk_chars": 1,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "semantic",
+          "total_chunk_chars": 5722
+        },
+        "semantic_embedding": {
+          "available": true,
+          "avg_chunk_chars": 190.73,
+          "chunk_count": 30,
+          "duration_ms": 1.722,
+          "duration_runs_ms": [
+            1.722
+          ],
+          "error_type": "",
+          "max_chunk_chars": 380,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 55368
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 30,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 30,
+            "with_headings": 30,
+            "with_page": 30,
+            "with_page_metadata": 0,
+            "with_section": 30,
+            "with_source": 30,
+            "with_strategy": 30,
+            "with_table_metadata": 20
+          },
+          "min_chunk_chars": 1,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "semantic_embedding",
+          "total_chunk_chars": 5722
+        },
+        "sentence": {
+          "available": true,
+          "avg_chunk_chars": 265.73,
+          "chunk_count": 30,
+          "duration_ms": 0.198,
+          "duration_runs_ms": [
+            0.198
+          ],
+          "error_type": "",
+          "max_chunk_chars": 416,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 31080
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 30,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 30,
+            "with_headings": 30,
+            "with_page": 30,
+            "with_page_metadata": 0,
+            "with_section": 30,
+            "with_source": 30,
+            "with_strategy": 30,
+            "with_table_metadata": 20
+          },
+          "min_chunk_chars": 70,
+          "overlap": {
+            "measured_adjacent_avg_chars": 76.9,
+            "measured_adjacent_max_chars": 141,
+            "measured_adjacent_pairs_with_overlap": 20,
+            "measured_adjacent_total_chars": 2230,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 76.9,
+          "overlap_max_chars": 141,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "sentence",
+          "total_chunk_chars": 7972
+        },
+        "sliding_window": {
+          "available": true,
+          "avg_chunk_chars": 574.7,
+          "chunk_count": 10,
+          "duration_ms": 0.03,
+          "duration_runs_ms": [
+            0.03
+          ],
+          "error_type": "",
+          "max_chunk_chars": 644,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 10894
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 10,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 10,
+            "with_headings": 10,
+            "with_page": 10,
+            "with_page_metadata": 0,
+            "with_section": 10,
+            "with_source": 10,
+            "with_strategy": 10,
+            "with_table_metadata": 5
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "sliding_window",
+          "total_chunk_chars": 5747
+        },
+        "structure": {
+          "available": true,
+          "avg_chunk_chars": 574.7,
+          "chunk_count": 10,
+          "duration_ms": 0.032,
+          "duration_runs_ms": [
+            0.032
+          ],
+          "error_type": "",
+          "max_chunk_chars": 644,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 10884
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 10,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 10,
+            "with_headings": 10,
+            "with_page": 10,
+            "with_page_metadata": 0,
+            "with_section": 10,
+            "with_source": 10,
+            "with_strategy": 10,
+            "with_table_metadata": 5
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "structure",
+          "total_chunk_chars": 5747
+        }
+      },
+      "100": {
+        "fixed": {
+          "available": true,
+          "avg_chunk_chars": 1181.02,
+          "chunk_count": 49,
+          "duration_ms": 0.35,
+          "duration_runs_ms": [
+            0.35
+          ],
+          "error_type": "",
+          "max_chunk_chars": 1200,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 175078
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 49,
+            "page_boundary_crossing_chunks": 48,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 49,
+            "with_headings": 49,
+            "with_page": 49,
+            "with_page_metadata": 49,
+            "with_section": 49,
+            "with_source": 49,
+            "with_strategy": 49,
+            "with_table_metadata": 49
+          },
+          "min_chunk_chars": 281,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.08,
+            "measured_adjacent_max_chars": 1,
+            "measured_adjacent_pairs_with_overlap": 4,
+            "measured_adjacent_total_chars": 4,
+            "metadata_avg_chars": 0.0,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": 0,
+            "metadata_reported": true,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "fixed",
+          "total_chunk_chars": 57870
+        },
+        "heading": {
+          "available": true,
+          "avg_chunk_chars": 576.34,
+          "chunk_count": 100,
+          "duration_ms": 0.68,
+          "duration_runs_ms": [
+            0.68
+          ],
+          "error_type": "",
+          "max_chunk_chars": 646,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 134094
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 100,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 100,
+            "with_headings": 100,
+            "with_page": 100,
+            "with_page_metadata": 0,
+            "with_section": 100,
+            "with_source": 100,
+            "with_strategy": 100,
+            "with_table_metadata": 50
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "heading",
+          "total_chunk_chars": 57634
+        },
+        "parent_child": {
+          "available": true,
+          "avg_chunk_chars": 230.14,
+          "chunk_count": 250,
+          "duration_ms": 14.937,
+          "duration_runs_ms": [
+            14.937
+          ],
+          "error_type": "",
+          "max_chunk_chars": 381,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95666176,
+            "rss_before_bytes": 95666176,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 368396
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 250,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 250,
+            "with_headings": 250,
+            "with_page": 250,
+            "with_page_metadata": 0,
+            "with_section": 250,
+            "with_source": 250,
+            "with_strategy": 250,
+            "with_table_metadata": 150
+          },
+          "min_chunk_chars": 130,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "parent_child",
+          "total_chunk_chars": 57534
+        },
+        "recursive": {
+          "available": true,
+          "avg_chunk_chars": 576.34,
+          "chunk_count": 100,
+          "duration_ms": 0.67,
+          "duration_runs_ms": [
+            0.67
+          ],
+          "error_type": "",
+          "max_chunk_chars": 646,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95027200,
+            "rss_before_bytes": 95027200,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 134030
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 100,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 100,
+            "with_headings": 100,
+            "with_page": 100,
+            "with_page_metadata": 0,
+            "with_section": 100,
+            "with_source": 100,
+            "with_strategy": 100,
+            "with_table_metadata": 50
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "recursive",
+          "total_chunk_chars": 57634
+        },
+        "semantic": {
+          "available": true,
+          "avg_chunk_chars": 183.29,
+          "chunk_count": 313,
+          "duration_ms": 16.987,
+          "duration_runs_ms": [
+            16.987
+          ],
+          "error_type": "",
+          "max_chunk_chars": 382,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95682560,
+            "rss_before_bytes": 95682560,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 372473
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 313,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 313,
+            "with_headings": 313,
+            "with_page": 313,
+            "with_page_metadata": 0,
+            "with_section": 313,
+            "with_source": 313,
+            "with_strategy": 313,
+            "with_table_metadata": 206
+          },
+          "min_chunk_chars": 1,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "semantic",
+          "total_chunk_chars": 57371
+        },
+        "semantic_embedding": {
+          "available": true,
+          "avg_chunk_chars": 183.29,
+          "chunk_count": 313,
+          "duration_ms": 16.792,
+          "duration_runs_ms": [
+            16.792
+          ],
+          "error_type": "",
+          "max_chunk_chars": 382,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95666176,
+            "rss_before_bytes": 95453184,
+            "rss_delta_bytes": 212992,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 355169
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 313,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 313,
+            "with_headings": 313,
+            "with_page": 313,
+            "with_page_metadata": 0,
+            "with_section": 313,
+            "with_source": 313,
+            "with_strategy": 313,
+            "with_table_metadata": 206
+          },
+          "min_chunk_chars": 1,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "semantic_embedding",
+          "total_chunk_chars": 57371
+        },
+        "sentence": {
+          "available": true,
+          "avg_chunk_chars": 266.28,
+          "chunk_count": 300,
+          "duration_ms": 1.197,
+          "duration_runs_ms": [
+            1.197
+          ],
+          "error_type": "",
+          "max_chunk_chars": 416,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95453184,
+            "rss_before_bytes": 95043584,
+            "rss_delta_bytes": 409600,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 305508
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 300,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 300,
+            "with_headings": 300,
+            "with_page": 300,
+            "with_page_metadata": 0,
+            "with_section": 300,
+            "with_source": 300,
+            "with_strategy": 300,
+            "with_table_metadata": 200
+          },
+          "min_chunk_chars": 70,
+          "overlap": {
+            "measured_adjacent_avg_chars": 74.58,
+            "measured_adjacent_max_chars": 141,
+            "measured_adjacent_pairs_with_overlap": 200,
+            "measured_adjacent_total_chars": 22300,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 74.58,
+          "overlap_max_chars": 141,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "sentence",
+          "total_chunk_chars": 79884
+        },
+        "sliding_window": {
+          "available": true,
+          "avg_chunk_chars": 576.34,
+          "chunk_count": 100,
+          "duration_ms": 0.243,
+          "duration_runs_ms": [
+            0.243
+          ],
+          "error_type": "",
+          "max_chunk_chars": 646,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95453184,
+            "rss_before_bytes": 95453184,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 106195
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 100,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 100,
+            "with_headings": 100,
+            "with_page": 100,
+            "with_page_metadata": 0,
+            "with_section": 100,
+            "with_source": 100,
+            "with_strategy": 100,
+            "with_table_metadata": 50
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "sliding_window",
+          "total_chunk_chars": 57634
+        },
+        "structure": {
+          "available": true,
+          "avg_chunk_chars": 576.34,
+          "chunk_count": 100,
+          "duration_ms": 0.26,
+          "duration_runs_ms": [
+            0.26
+          ],
+          "error_type": "",
+          "max_chunk_chars": 646,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 95453184,
+            "rss_before_bytes": 95453184,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 106185
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 100,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 100,
+            "with_headings": 100,
+            "with_page": 100,
+            "with_page_metadata": 0,
+            "with_section": 100,
+            "with_source": 100,
+            "with_strategy": 100,
+            "with_table_metadata": 50
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "structure",
+          "total_chunk_chars": 57634
+        }
+      },
+      "500": {
+        "fixed": {
+          "available": true,
+          "avg_chunk_chars": 1199.19,
+          "chunk_count": 242,
+          "duration_ms": 8.936,
+          "duration_runs_ms": [
+            8.936
+          ],
+          "error_type": "",
+          "max_chunk_chars": 1200,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 96518144,
+            "rss_before_bytes": 96141312,
+            "rss_delta_bytes": 376832,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 880728
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 242,
+            "page_boundary_crossing_chunks": 242,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 242,
+            "with_headings": 242,
+            "with_page": 242,
+            "with_page_metadata": 242,
+            "with_section": 242,
+            "with_source": 242,
+            "with_strategy": 242,
+            "with_table_metadata": 242
+          },
+          "min_chunk_chars": 1081,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.08,
+            "measured_adjacent_max_chars": 5,
+            "measured_adjacent_pairs_with_overlap": 15,
+            "measured_adjacent_total_chars": 19,
+            "metadata_avg_chars": 0.0,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": 0,
+            "metadata_reported": true,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "fixed",
+          "total_chunk_chars": 290203
+        },
+        "heading": {
+          "available": true,
+          "avg_chunk_chars": 578.07,
+          "chunk_count": 500,
+          "duration_ms": 3.089,
+          "duration_runs_ms": [
+            3.089
+          ],
+          "error_type": "",
+          "max_chunk_chars": 646,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 97435648,
+            "rss_before_bytes": 97386496,
+            "rss_delta_bytes": 49152,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 645518
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 500,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 500,
+            "with_headings": 500,
+            "with_page": 500,
+            "with_page_metadata": 0,
+            "with_section": 500,
+            "with_source": 500,
+            "with_strategy": 500,
+            "with_table_metadata": 250
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "heading",
+          "total_chunk_chars": 289034
+        },
+        "parent_child": {
+          "available": true,
+          "avg_chunk_chars": 230.83,
+          "chunk_count": 1250,
+          "duration_ms": 9.081,
+          "duration_runs_ms": [
+            9.081
+          ],
+          "error_type": "",
+          "max_chunk_chars": 381,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 101253120,
+            "rss_before_bytes": 101253120,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 1799740
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 1250,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 1250,
+            "with_headings": 1250,
+            "with_page": 1250,
+            "with_page_metadata": 0,
+            "with_section": 1250,
+            "with_source": 1250,
+            "with_strategy": 1250,
+            "with_table_metadata": 750
+          },
+          "min_chunk_chars": 130,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "parent_child",
+          "total_chunk_chars": 288534
+        },
+        "recursive": {
+          "available": true,
+          "avg_chunk_chars": 578.07,
+          "chunk_count": 500,
+          "duration_ms": 3.182,
+          "duration_runs_ms": [
+            3.182
+          ],
+          "error_type": "",
+          "max_chunk_chars": 646,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 97386496,
+            "rss_before_bytes": 96796672,
+            "rss_delta_bytes": 589824,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 673302
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 500,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 500,
+            "with_headings": 500,
+            "with_page": 500,
+            "with_page_metadata": 0,
+            "with_section": 500,
+            "with_source": 500,
+            "with_strategy": 500,
+            "with_table_metadata": 250
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "recursive",
+          "total_chunk_chars": 289034
+        },
+        "semantic": {
+          "available": true,
+          "avg_chunk_chars": 182.32,
+          "chunk_count": 1578,
+          "duration_ms": 83.98,
+          "duration_runs_ms": [
+            83.98
+          ],
+          "error_type": "",
+          "max_chunk_chars": 382,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 101269504,
+            "rss_before_bytes": 101269504,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 1731190
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 1578,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 1578,
+            "with_headings": 1578,
+            "with_page": 1578,
+            "with_page_metadata": 0,
+            "with_section": 1578,
+            "with_source": 1578,
+            "with_strategy": 1578,
+            "with_table_metadata": 1034
+          },
+          "min_chunk_chars": 1,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "semantic",
+          "total_chunk_chars": 287706
+        },
+        "semantic_embedding": {
+          "available": true,
+          "avg_chunk_chars": 182.32,
+          "chunk_count": 1578,
+          "duration_ms": 83.544,
+          "duration_runs_ms": [
+            83.544
+          ],
+          "error_type": "",
+          "max_chunk_chars": 382,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 101203968,
+            "rss_before_bytes": 100368384,
+            "rss_delta_bytes": 835584,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 1731190
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 1578,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 1578,
+            "with_headings": 1578,
+            "with_page": 1578,
+            "with_page_metadata": 0,
+            "with_section": 1578,
+            "with_source": 1578,
+            "with_strategy": 1578,
+            "with_table_metadata": 1034
+          },
+          "min_chunk_chars": 1,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "semantic_embedding",
+          "total_chunk_chars": 287706
+        },
+        "sentence": {
+          "available": true,
+          "avg_chunk_chars": 266.86,
+          "chunk_count": 1500,
+          "duration_ms": 5.918,
+          "duration_runs_ms": [
+            5.918
+          ],
+          "error_type": "",
+          "max_chunk_chars": 416,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 100319232,
+            "rss_before_bytes": 98254848,
+            "rss_delta_bytes": 2064384,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 1474516
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 1500,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 1500,
+            "with_headings": 1500,
+            "with_page": 1500,
+            "with_page_metadata": 0,
+            "with_section": 1500,
+            "with_source": 1500,
+            "with_strategy": 1500,
+            "with_table_metadata": 1000
+          },
+          "min_chunk_chars": 70,
+          "overlap": {
+            "measured_adjacent_avg_chars": 74.38,
+            "measured_adjacent_max_chars": 141,
+            "measured_adjacent_pairs_with_overlap": 1000,
+            "measured_adjacent_total_chars": 111500,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 74.38,
+          "overlap_max_chars": 141,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "sentence",
+          "total_chunk_chars": 400284
+        },
+        "sliding_window": {
+          "available": true,
+          "avg_chunk_chars": 578.07,
+          "chunk_count": 500,
+          "duration_ms": 1.316,
+          "duration_runs_ms": [
+            1.316
+          ],
+          "error_type": "",
+          "max_chunk_chars": 646,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 100368384,
+            "rss_before_bytes": 100368384,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 507155
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 500,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 500,
+            "with_headings": 500,
+            "with_page": 500,
+            "with_page_metadata": 0,
+            "with_section": 500,
+            "with_source": 500,
+            "with_strategy": 500,
+            "with_table_metadata": 250
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "sliding_window",
+          "total_chunk_chars": 289034
+        },
+        "structure": {
+          "available": true,
+          "avg_chunk_chars": 578.07,
+          "chunk_count": 500,
+          "duration_ms": 1.478,
+          "duration_runs_ms": [
+            1.478
+          ],
+          "error_type": "",
+          "max_chunk_chars": 646,
+          "memory": {
+            "note": "tracemalloc peak is measured on an identical second chunking pass so the duration pass has no tracing overhead.",
+            "rss_after_bytes": 100368384,
+            "rss_before_bytes": 100368384,
+            "rss_delta_bytes": 0,
+            "tracemalloc_measured": true,
+            "tracemalloc_peak_bytes": 507145
+          },
+          "metadata_preservation": {
+            "all_required_present": true,
+            "chunks_with_required_keys": 500,
+            "page_boundary_crossing_chunks": 0,
+            "required_keys": [
+              "source",
+              "source_type",
+              "strategy",
+              "heading",
+              "headings",
+              "has_table",
+              "table_count"
+            ],
+            "total_chunks": 500,
+            "with_headings": 500,
+            "with_page": 500,
+            "with_page_metadata": 0,
+            "with_section": 500,
+            "with_source": 500,
+            "with_strategy": 500,
+            "with_table_metadata": 250
+          },
+          "min_chunk_chars": 507,
+          "overlap": {
+            "measured_adjacent_avg_chars": 0.0,
+            "measured_adjacent_max_chars": 0,
+            "measured_adjacent_pairs_with_overlap": 0,
+            "measured_adjacent_total_chars": 0,
+            "metadata_avg_chars": null,
+            "metadata_chunks_with_overlap": 0,
+            "metadata_max_chars": null,
+            "metadata_reported": false,
+            "metadata_total_chars": 0
+          },
+          "overlap_avg_chars": 0.0,
+          "overlap_max_chars": 0,
+          "overlap_measured": true,
+          "reason": "",
+          "repeats": 1,
+          "strategy": "structure",
+          "total_chunk_chars": 289034
+        }
+      }
+    },
+    "strategies": [
+      "fixed",
+      "recursive",
+      "heading",
+      "sentence",
+      "structure",
+      "sliding_window",
+      "semantic_embedding",
+      "parent_child",
+      "semantic"
+    ]
+  },
+  "config": {
+    "gold_path": "/Users/pvks/PycharmProjects/langgraph-demo/experiments/rag/gold_set_v1.json",
+    "limits": {
+      "max_document_chars": 2000000,
+      "max_document_chunks": 10000,
+      "max_document_pages": 2000
+    },
+    "live_embeddings": false,
+    "manifest_path": "/Users/pvks/PycharmProjects/langgraph-demo/corpus/manifest.yaml",
+    "page_sizes": [
+      10,
+      100,
+      500
+    ],
+    "repeats": 1,
+    "strategies": [
+      "fixed",
+      "recursive",
+      "heading",
+      "sentence",
+      "structure",
+      "sliding_window",
+      "semantic_embedding",
+      "parent_child",
+      "semantic"
+    ]
+  },
+  "embedding_cache": {
+    "cold": {
+      "api_calls": 2,
+      "cache_hits": 0,
+      "cache_hits_total": 0,
+      "cache_misses": 11,
+      "cache_misses_total": 11,
+      "document_items": 10,
+      "duration_ms": 0.885,
+      "provider_api_calls": 2,
+      "provider_document_calls": 1,
+      "provider_document_items": 10,
+      "provider_query_calls": 1,
+      "provider_query_items": 1,
+      "query_items": 1,
+      "run": "cold",
+      "tokens_used": 1443
+    },
+    "embedding": {
+      "evidence_level": "offline-fake-provider",
+      "is_fake": true,
+      "label": "OFFLINE FAKE PROVIDER (fake:fake-hash-v1) \u2014 deterministic hash vectors, not semantic quality",
+      "live": false,
+      "model": "fake-hash-v1",
+      "provider": "fake"
+    },
+    "query": "How do I install the VPN client and approve MFA?",
+    "text_count": 10,
+    "unique_text_count": 10,
+    "vectors_equal": true,
+    "warm": {
+      "api_calls": 0,
+      "cache_hits": 11,
+      "cache_hits_total": 11,
+      "cache_misses": 0,
+      "cache_misses_total": 11,
+      "document_items": 10,
+      "duration_ms": 0.012,
+      "provider_api_calls": 0,
+      "provider_document_calls": 0,
+      "provider_document_items": 0,
+      "provider_query_calls": 0,
+      "provider_query_items": 0,
+      "query_items": 1,
+      "run": "warm",
+      "tokens_used": 0,
+      "tokens_used_total": 1443
+    }
+  },
+  "embedding_evidence": {
+    "evidence_level": "offline-fake-provider",
+    "is_fake": true,
+    "label": "OFFLINE FAKE PROVIDER (fake:fake-hash-v1) \u2014 deterministic hash vectors, not semantic quality",
+    "live": false,
+    "model": "fake-hash-v1",
+    "provider": "fake"
+  },
+  "environment": "offline-deterministic",
+  "generated_at": "2026-12-28T20:35:05Z",
+  "indexing": {
+    "active_document_ids": [
+      "doc-vpn-user-guide"
+    ],
+    "chunk_count": 5,
+    "document_count": 1,
+    "embedding": {
+      "evidence_level": "offline-fake-provider",
+      "is_fake": true,
+      "label": "OFFLINE FAKE PROVIDER (fake:fake-hash-v1) \u2014 deterministic hash vectors, not semantic quality",
+      "live": false,
+      "model": "fake-hash-v1",
+      "provider": "fake"
+    },
+    "initial": {
+      "api_calls": 1,
+      "cache_file_exists": true,
+      "chunk_count": 5,
+      "duration_ms": 106.051,
+      "embedding_cache_hits": 0,
+      "embedding_cache_misses": 5,
+      "provider_api_calls": 1,
+      "provider_document_calls": 1,
+      "provider_document_items": 5,
+      "run": "initial",
+      "vector_count": 5
+    },
+    "manifest_path": "/Users/pvks/PycharmProjects/langgraph-demo/corpus/manifest.yaml",
+    "repeated": {
+      "api_calls": 0,
+      "cache_file_exists": true,
+      "chunk_count": 5,
+      "duration_ms": 14.781,
+      "embedding_cache_hits": 5,
+      "embedding_cache_misses": 0,
+      "provider_api_calls": 0,
+      "provider_document_calls": 0,
+      "provider_document_items": 0,
+      "run": "repeated",
+      "unchanged_chunk_count": true,
+      "unchanged_vector_count": true,
+      "vector_count": 5
+    },
+    "strategy": "recursive"
+  },
+  "limitations": [
+    "Default embedding runs use FakeEmbeddingProvider (fake-hash-v1, 64 dimensions): deterministic hashing, not semantic quality.",
+    "Neural cross-encoder/LLM reranking quality is not part of this benchmark; reranking benchmarks remain in experiments/rag/optimization_benchmark.py.",
+    "The 30-case retrieval gold set is provisional and labels_reviewed is false.",
+    "Chunking durations and p50/p95 latencies are single-machine in-process measurements and vary by hardware/load.",
+    "Semantic chunking in the synthetic benchmark uses the same offline fake provider unless --live-embeddings is enabled."
+  ],
+  "live_evidence": false,
+  "not_quality_evidence": true,
+  "note": "Chunking counts, timings, overlap, memory, cache calls, and retrieval latency are measured local execution. LLM/embedding semantic quality is not measured by a fake-hash provider; see embedding_evidence.",
+  "retrieval": {
+    "dataset": {
+      "case_count": 30,
+      "dataset_id": "D-01",
+      "labels_reviewed": false,
+      "note": "Fixed provisional retrieval gold set; labels_reviewed is false. Recall@5 is measured against these labels, not human-verified production quality.",
+      "path": "/Users/pvks/PycharmProjects/langgraph-demo/experiments/rag/gold_set_v1.json",
+      "status": "provisional",
+      "version": "rag-gold-v1"
+    },
+    "embedding": {
+      "evidence_level": "offline-fake-provider",
+      "is_fake": true,
+      "label": "OFFLINE FAKE PROVIDER (fake:fake-hash-v1) \u2014 deterministic hash vectors, not semantic quality",
+      "live": false,
+      "model": "fake-hash-v1",
+      "provider": "fake"
+    },
+    "k": 5,
+    "results": {
+      "fixed": {
+        "available": true,
+        "chunk_count": 24,
+        "retrievers": {
+          "bm25": {
+            "backend": "bm25",
+            "build_duration_ms": 0.861,
+            "cases": 30,
+            "evaluation_duration_ms": 5.574,
+            "latency_max_ms": 0.4948,
+            "latency_mean_ms": 0.1752,
+            "latency_min_ms": 0.1144,
+            "latency_p50_ms": 0.1554,
+            "latency_p95_ms": 0.2332,
+            "leakage_cases": 0,
+            "mrr": 0.1926,
+            "ndcg@5": 0.2037,
+            "p50_ms": 0.1554,
+            "p95_ms": 0.2332,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.2593,
+            "recall_at_5": 0.2593
+          },
+          "dense_hash_256": {
+            "backend": "dense-hash",
+            "build_duration_ms": 3.748,
+            "cases": 30,
+            "evaluation_duration_ms": 5.415,
+            "latency_max_ms": 0.1821,
+            "latency_mean_ms": 0.1722,
+            "latency_min_ms": 0.1652,
+            "latency_p50_ms": 0.1705,
+            "latency_p95_ms": 0.1786,
+            "leakage_cases": 0,
+            "mrr": 0.066,
+            "ndcg@5": 0.0858,
+            "p50_ms": 0.1705,
+            "p95_ms": 0.1786,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.1481,
+            "recall_at_5": 0.1481
+          }
+        },
+        "strategy": "fixed"
+      },
+      "heading": {
+        "available": true,
+        "chunk_count": 65,
+        "retrievers": {
+          "bm25": {
+            "backend": "bm25",
+            "build_duration_ms": 0.837,
+            "cases": 30,
+            "evaluation_duration_ms": 8.875,
+            "latency_max_ms": 0.37,
+            "latency_mean_ms": 0.2845,
+            "latency_min_ms": 0.2001,
+            "latency_p50_ms": 0.275,
+            "latency_p95_ms": 0.3599,
+            "leakage_cases": 0,
+            "mrr": 0.5969,
+            "ndcg@5": 0.6326,
+            "p50_ms": 0.275,
+            "p95_ms": 0.3599,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.7407,
+            "recall_at_5": 0.7407
+          },
+          "dense_hash_256": {
+            "backend": "dense-hash",
+            "build_duration_ms": 4.137,
+            "cases": 30,
+            "evaluation_duration_ms": 12.292,
+            "latency_max_ms": 0.4191,
+            "latency_mean_ms": 0.4009,
+            "latency_min_ms": 0.3923,
+            "latency_p50_ms": 0.3992,
+            "latency_p95_ms": 0.4157,
+            "leakage_cases": 0,
+            "mrr": 0.4302,
+            "ndcg@5": 0.479,
+            "p50_ms": 0.3992,
+            "p95_ms": 0.4157,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.6296,
+            "recall_at_5": 0.6296
+          }
+        },
+        "strategy": "heading"
+      },
+      "parent_child": {
+        "available": true,
+        "chunk_count": 105,
+        "retrievers": {
+          "bm25": {
+            "backend": "bm25",
+            "build_duration_ms": 0.907,
+            "cases": 30,
+            "evaluation_duration_ms": 12.233,
+            "latency_max_ms": 0.5179,
+            "latency_mean_ms": 0.3967,
+            "latency_min_ms": 0.2883,
+            "latency_p50_ms": 0.3861,
+            "latency_p95_ms": 0.4835,
+            "leakage_cases": 0,
+            "mrr": 0.5216,
+            "ndcg@5": 0.6738,
+            "p50_ms": 0.3861,
+            "p95_ms": 0.4835,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.7037,
+            "recall_at_5": 0.7037
+          },
+          "dense_hash_256": {
+            "backend": "dense-hash",
+            "build_duration_ms": 4.691,
+            "cases": 30,
+            "evaluation_duration_ms": 20.032,
+            "latency_max_ms": 0.8048,
+            "latency_mean_ms": 0.657,
+            "latency_min_ms": 0.6374,
+            "latency_p50_ms": 0.6468,
+            "latency_p95_ms": 0.7261,
+            "leakage_cases": 0,
+            "mrr": 0.3994,
+            "ndcg@5": 0.4432,
+            "p50_ms": 0.6468,
+            "p95_ms": 0.7261,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.5185,
+            "recall_at_5": 0.5185
+          }
+        },
+        "strategy": "parent_child"
+      },
+      "recursive": {
+        "available": true,
+        "chunk_count": 65,
+        "retrievers": {
+          "bm25": {
+            "backend": "bm25",
+            "build_duration_ms": 0.87,
+            "cases": 30,
+            "evaluation_duration_ms": 8.811,
+            "latency_max_ms": 0.3671,
+            "latency_mean_ms": 0.2826,
+            "latency_min_ms": 0.2151,
+            "latency_p50_ms": 0.2768,
+            "latency_p95_ms": 0.3339,
+            "leakage_cases": 0,
+            "mrr": 0.5969,
+            "ndcg@5": 0.6326,
+            "p50_ms": 0.2768,
+            "p95_ms": 0.3339,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.7407,
+            "recall_at_5": 0.7407
+          },
+          "dense_hash_256": {
+            "backend": "dense-hash",
+            "build_duration_ms": 4.149,
+            "cases": 30,
+            "evaluation_duration_ms": 12.619,
+            "latency_max_ms": 0.5207,
+            "latency_mean_ms": 0.41,
+            "latency_min_ms": 0.396,
+            "latency_p50_ms": 0.4034,
+            "latency_p95_ms": 0.4259,
+            "leakage_cases": 0,
+            "mrr": 0.4253,
+            "ndcg@5": 0.4748,
+            "p50_ms": 0.4034,
+            "p95_ms": 0.4259,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.6296,
+            "recall_at_5": 0.6296
+          }
+        },
+        "strategy": "recursive"
+      },
+      "semantic": {
+        "available": true,
+        "chunk_count": 306,
+        "retrievers": {
+          "bm25": {
+            "backend": "bm25",
+            "build_duration_ms": 0.926,
+            "cases": 30,
+            "evaluation_duration_ms": 29.071,
+            "latency_max_ms": 1.2514,
+            "latency_mean_ms": 0.956,
+            "latency_min_ms": 0.6798,
+            "latency_p50_ms": 0.9444,
+            "latency_p95_ms": 1.1817,
+            "leakage_cases": 0,
+            "mrr": 0.5216,
+            "ndcg@5": 0.6629,
+            "p50_ms": 0.9444,
+            "p95_ms": 1.1817,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.6667,
+            "recall_at_5": 0.6667
+          },
+          "dense_hash_256": {
+            "backend": "dense-hash",
+            "build_duration_ms": 6.838,
+            "cases": 30,
+            "evaluation_duration_ms": 56.878,
+            "latency_max_ms": 2.1563,
+            "latency_mean_ms": 1.883,
+            "latency_min_ms": 1.8085,
+            "latency_p50_ms": 1.8447,
+            "latency_p95_ms": 2.024,
+            "leakage_cases": 0,
+            "mrr": 0.4716,
+            "ndcg@5": 0.5839,
+            "p50_ms": 1.8447,
+            "p95_ms": 2.024,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.5926,
+            "recall_at_5": 0.5926
+          }
+        },
+        "strategy": "semantic"
+      },
+      "semantic_embedding": {
+        "available": true,
+        "chunk_count": 306,
+        "retrievers": {
+          "bm25": {
+            "backend": "bm25",
+            "build_duration_ms": 0.99,
+            "cases": 30,
+            "evaluation_duration_ms": 29.167,
+            "latency_max_ms": 1.2885,
+            "latency_mean_ms": 0.9601,
+            "latency_min_ms": 0.6959,
+            "latency_p50_ms": 0.9487,
+            "latency_p95_ms": 1.1524,
+            "leakage_cases": 0,
+            "mrr": 0.5216,
+            "ndcg@5": 0.6629,
+            "p50_ms": 0.9487,
+            "p95_ms": 1.1524,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.6667,
+            "recall_at_5": 0.6667
+          },
+          "dense_hash_256": {
+            "backend": "dense-hash",
+            "build_duration_ms": 6.702,
+            "cases": 30,
+            "evaluation_duration_ms": 56.431,
+            "latency_max_ms": 2.0693,
+            "latency_mean_ms": 1.8682,
+            "latency_min_ms": 1.8174,
+            "latency_p50_ms": 1.8423,
+            "latency_p95_ms": 1.9706,
+            "leakage_cases": 0,
+            "mrr": 0.4716,
+            "ndcg@5": 0.5839,
+            "p50_ms": 1.8423,
+            "p95_ms": 1.9706,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.5926,
+            "recall_at_5": 0.5926
+          }
+        },
+        "strategy": "semantic_embedding"
+      },
+      "sentence": {
+        "available": true,
+        "chunk_count": 181,
+        "retrievers": {
+          "bm25": {
+            "backend": "bm25",
+            "build_duration_ms": 1.124,
+            "cases": 30,
+            "evaluation_duration_ms": 19.389,
+            "latency_max_ms": 0.8248,
+            "latency_mean_ms": 0.6349,
+            "latency_min_ms": 0.4552,
+            "latency_p50_ms": 0.6157,
+            "latency_p95_ms": 0.7794,
+            "leakage_cases": 0,
+            "mrr": 0.5,
+            "ndcg@5": 0.6877,
+            "p50_ms": 0.6157,
+            "p95_ms": 0.7794,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.6667,
+            "recall_at_5": 0.6667
+          },
+          "dense_hash_256": {
+            "backend": "dense-hash",
+            "build_duration_ms": 6.517,
+            "cases": 30,
+            "evaluation_duration_ms": 33.99,
+            "latency_max_ms": 1.3233,
+            "latency_mean_ms": 1.1214,
+            "latency_min_ms": 1.0831,
+            "latency_p50_ms": 1.1033,
+            "latency_p95_ms": 1.2105,
+            "leakage_cases": 0,
+            "mrr": 0.4475,
+            "ndcg@5": 0.6304,
+            "p50_ms": 1.1033,
+            "p95_ms": 1.2105,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.5556,
+            "recall_at_5": 0.5556
+          }
+        },
+        "strategy": "sentence"
+      },
+      "sliding_window": {
+        "available": true,
+        "chunk_count": 67,
+        "retrievers": {
+          "bm25": {
+            "backend": "bm25",
+            "build_duration_ms": 0.815,
+            "cases": 30,
+            "evaluation_duration_ms": 8.637,
+            "latency_max_ms": 0.3617,
+            "latency_mean_ms": 0.2784,
+            "latency_min_ms": 0.1985,
+            "latency_p50_ms": 0.2731,
+            "latency_p95_ms": 0.3334,
+            "leakage_cases": 0,
+            "mrr": 0.5846,
+            "ndcg@5": 0.6237,
+            "p50_ms": 0.2731,
+            "p95_ms": 0.3334,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.7407,
+            "recall_at_5": 0.7407
+          },
+          "dense_hash_256": {
+            "backend": "dense-hash",
+            "build_duration_ms": 4.163,
+            "cases": 30,
+            "evaluation_duration_ms": 13.193,
+            "latency_max_ms": 0.5374,
+            "latency_mean_ms": 0.4294,
+            "latency_min_ms": 0.4122,
+            "latency_p50_ms": 0.4197,
+            "latency_p95_ms": 0.4689,
+            "leakage_cases": 0,
+            "mrr": 0.4253,
+            "ndcg@5": 0.4748,
+            "p50_ms": 0.4197,
+            "p95_ms": 0.4689,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.6296,
+            "recall_at_5": 0.6296
+          }
+        },
+        "strategy": "sliding_window"
+      },
+      "structure": {
+        "available": true,
+        "chunk_count": 65,
+        "retrievers": {
+          "bm25": {
+            "backend": "bm25",
+            "build_duration_ms": 0.814,
+            "cases": 30,
+            "evaluation_duration_ms": 9.149,
+            "latency_max_ms": 0.5875,
+            "latency_mean_ms": 0.2935,
+            "latency_min_ms": 0.2132,
+            "latency_p50_ms": 0.2788,
+            "latency_p95_ms": 0.3586,
+            "leakage_cases": 0,
+            "mrr": 0.5969,
+            "ndcg@5": 0.6326,
+            "p50_ms": 0.2788,
+            "p95_ms": 0.3586,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.7407,
+            "recall_at_5": 0.7407
+          },
+          "dense_hash_256": {
+            "backend": "dense-hash",
+            "build_duration_ms": 4.137,
+            "cases": 30,
+            "evaluation_duration_ms": 12.336,
+            "latency_max_ms": 0.4223,
+            "latency_mean_ms": 0.4021,
+            "latency_min_ms": 0.3935,
+            "latency_p50_ms": 0.4005,
+            "latency_p95_ms": 0.4156,
+            "leakage_cases": 0,
+            "mrr": 0.4302,
+            "ndcg@5": 0.479,
+            "p50_ms": 0.4005,
+            "p95_ms": 0.4156,
+            "positive_cases": 27,
+            "query_runs": 30,
+            "recall@5": 0.6296,
+            "recall_at_5": 0.6296
+          }
+        },
+        "strategy": "structure"
+      }
+    },
+    "retrievers": [
+      "bm25",
+      "dense_hash_256"
+    ]
+  }
+}

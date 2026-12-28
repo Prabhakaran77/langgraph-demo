@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 
 import type {
+  StudioRerankSummary,
   StudioTraceDebug,
   StudioTraceDebugAttempt,
   StudioTraceDebugChunk,
@@ -11,6 +12,7 @@ import type {
 } from '../api/studio'
 import { classNames } from '../lib/format'
 import { formatMs, formatNumber, formatTokens } from '../lib/studio'
+import RerankComparisonPanel from './studio/RerankComparisonPanel'
 import { EmptyState, StudioPill } from './studio/StudioUi'
 
 function NotCaptured({ label = 'Not captured' }: { label?: string }) {
@@ -676,15 +678,23 @@ export default function ExecutionStages({ debug }: { debug?: StudioTraceDebug })
         summary={rerankRecords.length ? `${rerankRecords.length} record(s)` : 'Not captured'}
       >
         {rerankRecords.length ? (
-          <ul className="execution__list">
+          <>
             {rerankRecords.map((record, index) => (
-              <li key={index}>
-                <pre className="execution__code">
-                  {JSON.stringify(record, null, 2)}
-                </pre>
-              </li>
+              <RerankComparisonPanel
+                key={String(record.id ?? `rerank-${index}`)}
+                rerank={record as Partial<StudioRerankSummary>}
+              />
             ))}
-          </ul>
+            <ul className="execution__list">
+              {rerankRecords.map((record, index) => (
+                <li key={index}>
+                  <pre className="execution__code">
+                    {JSON.stringify(record, null, 2)}
+                  </pre>
+                </li>
+              ))}
+            </ul>
+          </>
         ) : (
           <p className="execution__note">
             <NotCaptured label="Before/after rerank scores were not exposed by the retriever." />
