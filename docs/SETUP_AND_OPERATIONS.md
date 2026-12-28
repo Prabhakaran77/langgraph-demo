@@ -104,7 +104,8 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `RETRIEVAL_RERANK_ENABLED` | No | `false` | Enable candidate reranking after retrieval (`RERANK_ENABLED` is also accepted). Disabled keeps the existing retriever wiring and call counts unchanged. |
 | `RETRIEVAL_TOP_K` | No | `20` | Broader candidate count fetched before reranking (1–20). |
 | `RERANK_TOP_N` | No | `4` | Maximum reranked hits returned (1–20 and not more than `RETRIEVAL_TOP_K`). |
-| `RERANK_STRATEGY` | No | `lexical` | `lexical`, `cross_encoder`, or `llm`. Neural cross-encoder scorers and LLMs are injected by callers; without them the deterministic lexical proxy is used and labeled as a fallback in `result.rerank`/tool evidence. |
+| `RERANK_STRATEGY` | No | `lexical` | `lexical`, `cross_encoder`, or `llm`. `cross_encoder` uses an injected scorer or loads the optional `sentence-transformers` CrossEncoder model; `llm` uses an injected LLM. When the requested backend is unavailable or fails, the deterministic lexical fallback runs and is labeled in `result.rerank`/tool evidence (`fallback_used`, `fallback_reason`, `fallback_reranker`, `proxy`). |
+| `RERANK_CROSS_ENCODER_MODEL` | No | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Model name used by the optional neural cross-encoder backend when `RERANK_STRATEGY=cross_encoder` and no scorer is injected. |
 | `RETRIEVAL_TENANT_ID` | CLI; local web fallback optional | — | Explicit authenticated tenant for the local bootstrap. |
 | `RETRIEVAL_PRINCIPAL_ID` | CLI; local web fallback optional | — | Explicit authenticated principal for the local bootstrap. |
 | `RETRIEVAL_ACL_TAGS` | CLI; local web fallback optional | — | Comma-separated ACL tags for the local bootstrap; at least one is required. |
@@ -117,8 +118,8 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `NEXUS_RAG_CACHE` | No | `0` | Enable the bounded access-scoped retrieval result cache on the non-iterative KB path. |
 | `NEXUS_RAG_CACHE_ENTRIES` | No | `128` | Maximum cache entries (bounded 1–4096). |
 | `RAG_SCHEMA` | No | `nexus` | PostgreSQL schema for M4 tables. |
-| `RAG_CHUNK_STRATEGY` | No | `recursive` | `fixed`, `recursive`, `heading`, or `sentence`; `semantic` fails closed. |
-| `EMBEDDING_PROVIDER` | No | `gemini` | `ollama` (local real embeddings), `gemini`, or `fake` for offline pipeline tests. |
+| `RAG_CHUNK_STRATEGY` | No | `recursive` | `fixed`, `recursive`, `heading`, `sentence`, `structure`, `sliding_window`, `parent_child`, `semantic`, or `semantic_embedding`. Semantic strategies use the configured embedding provider; without an explicitly configured provider, legacy calls fall back to the labeled offline probe (`semantic_fallback_used=true` in chunk metadata). |
+| `EMBEDDING_PROVIDER` | No | `gemini` | `ollama` (local real embeddings), `gemini`, or `fake` for offline pipeline tests. Also supplies the embedding provider for semantic chunking when explicitly set. |
 | `EMBEDDING_MODEL` | No | provider default | Model name; for Ollama defaults to `OLLAMA_EMBEDDING_MODEL` or `nomic-embed-text`. |
 | `EMBEDDING_DIM` | No | `1536` (`768` for Ollama) | pgvector candidate dimension (HNSW limit is 2,000); must match the model's real output dimension. |
 | `OLLAMA_BASE_URL` | No | `http://127.0.0.1:11434` | Local Ollama HTTP endpoint (`OLLAMA_HOST` is also accepted). |
@@ -126,6 +127,25 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `OLLAMA_TIMEOUT` | No | `30` | Ollama request timeout in seconds. |
 
 The safe template (`.env.example`) contains placeholders only.
+
+### Optional neural cross-encoder reranker
+
+`RERANK_STRATEGY=cross_encoder` uses an injected scorer when the runtime
+provides one. Without an injected scorer it loads
+`sentence_transformers.CrossEncoder` lazily on the first rerank call using
+`RERANK_CROSS_ENCODER_MODEL`. The dependency is optional and is not installed
+in the default backend image:
+
+```bash
+pip install '.[rerank]'
+```
+
+When `sentence-transformers` or the model is unavailable, retrieval still
+works: the deterministic lexical proxy is used and the fallback is exposed in
+`result.rerank` metadata (`fallback_used=true`, `fallback_reason`, `proxy=true`,
+`fallback_reranker`). The offline test suite exercises this fallback and the
+injected-scorer path; a live neural model download/call is not part of the
+default CI run.
 
 ## 6. API keys
 

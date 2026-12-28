@@ -562,7 +562,7 @@ not live-embedding quality evidence. See
 | D-013 | Keep LangGraph after M2 comparison | Accepted | ADR-010; highest weighted score and existing graph investment |
 | D-014 | M4 uses 1,536-dim Gemini embeddings with pgvector, FAISS fallback | Accepted (candidate) | HNSW `vector` limit is 2,000; E-06 must confirm quality; G4 decides default |
 | D-015 | Citations are derived from retrieved chunks at query time | Accepted | Durable citation/message persistence moves to M7 |
-| D-016 | Semantic chunking is deferred; unsupported strategies fail closed | Accepted | Avoid unmeasured complexity; E-05 covers implemented strategies |
+| D-016 | Semantic chunking uses configured embeddings; unconfigured legacy calls use a labeled offline probe | Superseded | Avoid unmeasured complexity while keeping existing offline tests deterministic; E-05 still needs live embeddings |
 
 ---
 

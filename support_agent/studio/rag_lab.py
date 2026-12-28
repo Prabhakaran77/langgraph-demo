@@ -1788,6 +1788,11 @@ class StudioRagLab:
                     "parent_expanded",
                     "child_ordinal",
                     "child_count",
+                    "semantic_embedding_provider",
+                    "semantic_embedding_model",
+                    "semantic_fallback_used",
+                    "semantic_fallback_reason",
+                    "semantic_similarity_floor",
                 ):
                     if key in meta:
                         chunk_meta[key] = meta[key]

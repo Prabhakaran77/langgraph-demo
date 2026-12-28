@@ -61,9 +61,16 @@ def load_corpus_hits(
 
     manifest = load_manifest(manifest_path)
     hits: List[RetrievalHit] = []
+    semantic_embedder = (
+        FakeEmbeddingProvider(dimensions=64)
+        if strategy in {"semantic", "semantic_embedding"}
+        else None
+    )
     for spec in manifest.documents:
         loaded = load_document(spec)
-        chunks = chunk_document(loaded, strategy=strategy)
+        chunks = chunk_document(
+            loaded, strategy=strategy, embedder=semantic_embedder
+        )
         for chunk in chunks:
             hits.append(
                 RetrievalHit(

@@ -329,10 +329,21 @@ context to be useful.
 | `recursive` | 1600 | 200 | LangChain recursive splitter with paragraph/sentence separators. |
 | `heading` | 1800 | 0 | Merge blocks by section/page, then recursive split. |
 | `sentence` | 1800 | 0 | Three-sentence windows with a two-sentence step. |
+| `structure` | 1800 | 0 | One chunk per structural block unless it exceeds the size limit. |
+| `sliding_window` | 1200 | 200 | Overlapping windows with word-boundary preference. |
+| `parent_child` | 1600 | 200 | Parent context windows with smaller retrieval children. |
+| `semantic` / `semantic_embedding` | 1200 | 0 | Embed sentences with the configured provider and split where adjacent cosine similarity drops below the threshold (default `0.12`) or the size limit would be exceeded. |
 
-`semantic` is listed in `SUPPORTED_STRATEGIES` but **not implemented**:
-`chunk_document` raises `ChunkingError("semantic chunking is not implemented in
-M4...")`. This is a known partial item, not a hidden fallback.
+Semantic chunking accepts an explicit `embedder`, `embedding_provider`, or
+`embeddings` object, or a `RagSettings` instance. Without an injected provider,
+it uses the configured `EMBEDDING_PROVIDER` when explicitly set; legacy calls
+with no provider configuration fall back to the deterministic offline hash
+probe and record `semantic_fallback_used=true` plus
+`semantic_fallback_reason` in chunk metadata. A failed or malformed
+injected/configured provider raises `ChunkingError` instead of silently
+producing fallback chunks. Chunk metadata also records
+`semantic_embedding_provider`, `semantic_embedding_model`, and
+`semantic_similarity_floor`.
 
 Chunk IDs are deterministic:
 `chk_{sha256(document_id@version|strategy|ordinal|content)[:16]}`. Each chunk
@@ -900,6 +911,16 @@ a full re-index.
 - `rerank_hits` — a **lexical cross-encoder proxy**, not a neural reranker:
   `0.45 * content overlap + 0.25 * title overlap + 0.15 * section overlap +
   0.15 * prior score`.
+- `support_agent/rag/reranking.py` — the configurable production reranking
+  path: `CrossEncoderReranker` accepts a batch scorer or a `predict()` model;
+  `SentenceTransformersCrossEncoder` lazily wraps the optional
+  `sentence-transformers` CrossEncoder (`RERANK_CROSS_ENCODER_MODEL`, default
+  `cross-encoder/ms-marco-MiniLM-L-6-v2`) and is selected by
+  `build_reranker` when `RERANK_STRATEGY=cross_encoder`. If the optional
+  dependency/model is unavailable or scoring fails, the deterministic lexical
+  fallback is used explicitly and reported in `result.rerank` metadata
+  (`fallback_used`, `fallback_reason`, `fallback_reranker`, `proxy`).
+  `LLMReranker` provides the LLM strategy with the same explicit fallback.
 - `sentence_window`, `auto_merge`, `compress_hits` — context shaping with
   authorization re-checks and character limits.
 
@@ -1260,12 +1281,13 @@ that needs a new baseline.
 | M4 manifest ingestion | Implemented and verified offline | No (pgvector opt-in) |
 | PDF/Markdown/HTML loaders | Implemented and verified offline | M4 path |
 | fixed/recursive/heading/sentence chunking | Implemented and verified offline | recursive default |
-| semantic chunking | **Not implemented** | No |
+| semantic chunking | Implemented with configured embeddings; labeled offline fallback when unconfigured | No |
 | Fake embeddings | Implemented for offline tests | Tests only |
 | Gemini embeddings | Implemented, live call not verified | Requires explicit live opt-in |
 | pgvector retrieval | Implemented, live DB not required offline | Opt-in |
 | BM25 / hybrid / RRF | Implemented and tested offline | No |
 | Lexical reranking | Implemented and tested offline | No |
+| Neural cross-encoder reranking | Optional `sentence-transformers` backend with explicit lexical fallback; live model not run in default CI | No |
 | Iterative RAG | Implemented and tested offline | Opt-in (`NEXUS_ITERATIVE_RAG=1`) |
 | Ticket-history retrieval | Implemented and tested offline | Iterative opt-in |
 | GraphRAG-style expansion | Implemented and tested offline | No |

@@ -133,6 +133,7 @@ class FakeEmbeddingProvider:
             raise ValueError("dimensions must be positive")
         self.dimensions = dimensions
         self.model = model
+        self.provider = "fake"
 
     def _vector(self, text: str) -> List[float]:
         values = [0.0] * self.dimensions

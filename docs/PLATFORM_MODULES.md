@@ -48,7 +48,7 @@ bypass tenant/ACL policy.
 | --- | --- | --- |
 | BM25 | `BM25Index` | Deterministic in-memory corpus, access-filtered |
 | Hybrid search | `HybridRetriever`, `reciprocal_rank_fusion` | Vector + keyword fusion |
-| Reranking | `rerank_hits` | Lexical cross-encoder proxy, no provider |
+| Reranking | `rerank_hits`, `support_agent/rag/reranking.py` | Lexical proxy in `AdvancedRagPipeline`; configurable `CrossEncoderReranker` with optional `sentence-transformers` model and explicit lexical fallback metadata |
 | Query rewriting | `rewrite_query` | Synonym expansion and normalization |
 | Query decomposition | `decompose_query` | Compound questions |
 | Sentence-window | `sentence_window` | Adjacent chunks, bounded |

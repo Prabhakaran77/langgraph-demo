@@ -87,6 +87,7 @@ def ingest_manifest(
                 strategy=strategy,
                 chunk_size=chunk_size,
                 chunk_overlap=chunk_overlap,
+                embedder=embedder,
             )
             total_chunks += len(chunks)
             total_tokens += sum(chunk.token_estimate for chunk in chunks)

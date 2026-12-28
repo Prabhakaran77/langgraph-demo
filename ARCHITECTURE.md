@@ -321,7 +321,7 @@ M5/M6.
 corpus/manifest.yaml
   → loaders (PDF page text, Markdown headings, HTML boilerplate removal)
   → cleaning + section metadata
-  → chunker (fixed | recursive | heading | sentence)
+  → chunker (fixed | recursive | heading | sentence | structure | sliding_window | parent_child | semantic)
   → content-hash embedding cache
   → documents / document_versions / chunks (PostgreSQL + pgvector)
   → query embedding
@@ -332,9 +332,22 @@ corpus/manifest.yaml
   → SSE tool/final payloads + history
 ```
 
-Semantic chunking is deliberately absent and fails closed. FAISS remains the
-default backend; `RETRIEVAL_BACKEND=pgvector` opts in and a configured FAISS
-store is used only as an explicit `faiss-fallback` when the primary fails.
+Semantic chunking (`semantic` and `semantic_embedding`) is implemented by
+`chunk_document` using the configured embedding provider: callers can inject
+an `embedder`/`embedding_provider` or pass `RagSettings`; with no provider
+configured, legacy calls use the deterministic offline hash probe and label it
+in chunk metadata (`semantic_fallback_used=true`,
+`semantic_fallback_reason`). Provider failures for an injected/configured
+provider raise `ChunkingError` instead of silently falling back. FAISS remains
+the default backend; `RETRIEVAL_BACKEND=pgvector` opts in and a configured
+FAISS store is used only as an explicit `faiss-fallback` when the primary
+fails.
+
+Reranking is opt-in. `RERANK_STRATEGY=cross_encoder` uses an injected scorer
+or lazily loads the optional `sentence-transformers` CrossEncoder model; when
+unavailable or failing, the deterministic lexical proxy is used and the
+fallback is exposed in `result.rerank` metadata (`fallback_used`,
+`fallback_reason`, `fallback_reranker`, `proxy`).
 
 **Citation contract**
 

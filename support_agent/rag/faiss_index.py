@@ -226,6 +226,7 @@ def build_corpus_documents(
     strategy: str = DEFAULT_STRATEGY,
     chunk_size: Optional[int] = None,
     chunk_overlap: Optional[int] = None,
+    embedder: Any = None,
 ) -> Tuple[List[Document], Manifest]:
     """Load every manifest document and return its chunks as FAISS documents."""
 
@@ -238,6 +239,7 @@ def build_corpus_documents(
             strategy=strategy,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
+            embedder=embedder,
         )
         for chunk in chunks:
             documents.append(
@@ -533,16 +535,16 @@ def refresh_faiss_index(
     manifest_path = Path(manifest_path)
     index_dir = Path(index_dir)
     batch = max(1, int(batch_size))
+    embedder = embeddings or build_runtime_embeddings()
     documents, manifest = build_corpus_documents(
         manifest_path,
         strategy=strategy,
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
+        embedder=embedder,
     )
     if not documents:
         raise RuntimeError("The corpus produced no chunks to index.")
-
-    embedder = embeddings or build_runtime_embeddings()
     embedding_model = str(
         getattr(embedder, "model", "") or DEFAULT_EMBEDDING_MODEL
     )

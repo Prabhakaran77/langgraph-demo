@@ -177,13 +177,13 @@
 
 ### E-05 — Chunking
 
-**Status:** implementation complete for fixed, recursive, heading, and sentence strategies; **comparison not run** — blocked until key rotation. Semantic chunking is deliberately deferred and fails closed with `ChunkingError`. Full plan: `docs/M4_RAG_DESIGN.md` §16.3.
+**Status:** implementation complete for fixed, recursive, heading, sentence, structure, sliding-window, parent-child, and embedding-based semantic strategies; **comparison not run with live embeddings** — blocked until key rotation. Semantic strategies use the configured embedding provider and fail closed on provider errors; legacy unconfigured calls use a labeled offline probe. Full plan: `docs/M4_RAG_DESIGN.md` §16.3.
 **Question:** Which chunking strategy preserves VPN procedures and citation quality best?
-**Variants:** fixed 1,200; recursive 1,600/200; heading-aware; sentence-window; semantic deferred.
+**Variants:** fixed 1,200; recursive 1,600/200; heading-aware; sentence-window; structure; sliding-window; parent-child; semantic (configured embeddings, with labeled offline probe when unconfigured).
 **Metrics:** recall@5, MRR, context precision, citation accuracy (10 sampled answers), context tokens, ingestion time, split-procedure failures.
 **Procedure:** ingest each strategy into an isolated schema with the same 1536-dimensional model; run the same 30 queries at k=5; no generation except the 10-turn citation audit.
 **Decision:** choose the default strategy for M5; prefer heading-aware when recall ties and procedure structure is better.
-**Limitations:** character-based sizes, synthetic content, optional semantic variant not implemented, small manual citation audit.
+**Limitations:** character-based sizes, synthetic content, semantic quality still requires live embedding evaluation, small manual citation audit.
 
 ### E-06 — Embeddings
 

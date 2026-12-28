@@ -312,7 +312,7 @@ This book is organized as **concept cards**. Each card answers the same 12 quest
 9. **In NEXUS:** Compare at least fixed, recursive, semantic, and sentence-window on the same corpus and gold set.
 10. **Test/evaluate:** Recall@k, context precision, answer faithfulness, chunk size distribution, latency.
 11. **Failures:** Splitting procedures mid-step, orphaned headings, tables broken apart, excessive overlap.
-12. **Finding (M4):** fixed, recursive, heading, and sentence chunkers are implemented and covered by deterministic tests; semantic chunking is deliberately deferred and fails closed. The recursive strategy produced 96 chunks over the 9-document corpus. E-05 — the actual strategy comparison — is blocked until live embeddings are available.
+12. **Finding (M4):** fixed, recursive, heading, sentence, structure, sliding-window, parent-child, and embedding-based semantic chunkers are implemented and covered by deterministic tests. Semantic chunking uses the configured embedding provider and raises `ChunkingError` on provider failure; legacy calls with no configured provider use a labeled offline probe. The recursive strategy produced 96 chunks over the 9-document corpus. E-05's live comparison is blocked until live embeddings are available.
 
 ## C4. Vector databases and indexing
 

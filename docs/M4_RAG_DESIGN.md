@@ -88,9 +88,13 @@ default run are the pgvector integration tests.
 
 ### 0.4 Explicit deferrals
 
-- Semantic chunking is **not implemented**. Selecting `semantic` fails closed
-  with `ChunkingError`; fixed, recursive, heading, and sentence strategies are
-  available.
+- Semantic chunking (`semantic`, `semantic_embedding`) is implemented with
+  embedding-based sentence boundaries through the configured embedding
+  provider. Without an injected or explicitly configured provider, legacy
+  calls use a labeled deterministic offline hash probe; injected/configured
+  provider failures raise `ChunkingError` with no silent fake fallback.
+  Fixed, recursive, heading, sentence, structure, sliding-window,
+  parent-child, and semantic strategies are available.
 - Durable message/citation persistence remains M7. Citations are derived from
   retrieved chunks at query time and carried in the SSE history payload.
 - Hybrid search, reranking, query rewriting/decomposition, auto-merging,

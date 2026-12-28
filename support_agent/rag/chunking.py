@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
-from typing import Any, Dict, Iterable, List, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from . import embeddings as embedding_adapters
+from .embeddings import EmbeddingError, validate_embedding_vector
 from .models import Chunk, LoadedDocument, TextBlock
+from .settings import RagSettings
 
 DEFAULT_SIZES = {
     "fixed": (1200, 0),
@@ -23,7 +27,8 @@ DEFAULT_SIZES = {
     "parent_child": (1600, 200),
 }
 SENTENCE_PATTERN = re.compile(r"(?<=[.!?])\s+")
-_SEMANTIC_DIMENSIONS = 64
+_SEMANTIC_STRATEGIES = {"semantic", "semantic_embedding"}
+_SEMANTIC_FALLBACK_DIMENSIONS = 64
 _SEMANTIC_SIMILARITY_FLOOR = 0.12
 
 
@@ -386,25 +391,177 @@ def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
     return dot / (left_norm * right_norm)
 
 
-def _semantic_embedding_split(text: str, size: int) -> List[str]:
-    """Offline sentence-embedding boundary splitter for semantic strategies.
+def _semantic_provider_label(provider: Any) -> Tuple[str, str]:
+    model = str(getattr(provider, "model", "") or type(provider).__name__)
+    nested = getattr(provider, "provider", None)
+    provider_name: Any = nested
+    if not isinstance(provider_name, str) or not provider_name.strip():
+        provider_name = getattr(nested, "provider", "") if nested is not None else ""
+    provider_name = str(
+        provider_name
+        or getattr(provider, "model", "")
+        or type(provider).__name__
+    )
+    return provider_name, model
 
-    Shared by the ``semantic`` and ``semantic_embedding`` strategies. This is
-    deterministic plumbing evidence from :class:`FakeEmbeddingProvider`, not a
-    semantic-quality model.
+
+def _ensure_embedding_capability(provider: Any) -> None:
+    if not (
+        callable(getattr(provider, "embed_documents", None))
+        or callable(getattr(provider, "embed_query", None))
+    ):
+        raise ChunkingError(
+            "semantic chunking requires an embedding provider with "
+            "embed_documents() or embed_query()"
+        )
+
+
+def _offline_semantic_provider() -> Any:
+    """Deterministic offline provider used only as an explicit fallback."""
+
+    return embedding_adapters.build_embedding_provider(
+        RagSettings(
+            embedding_provider="fake",
+            embedding_dim=_SEMANTIC_FALLBACK_DIMENSIONS,
+        )
+    )
+
+
+def _resolve_semantic_provider(
+    explicit: Any = None,
+    *,
+    settings: Optional[RagSettings] = None,
+) -> Tuple[Any, bool, str]:
+    """Resolve the embedding provider used for semantic chunk boundaries.
+
+    An explicit provider (injected by ingestion, Studio, or a caller) is always
+    used and any failure is surfaced as :class:`ChunkingError`; there is no
+    silent fallback for an injected provider. Without an explicit provider, the
+    configured ``RagSettings`` provider is used when one is explicitly selected
+    (``EMBEDDING_PROVIDER`` or an explicit ``settings`` argument). Legacy calls
+    with no provider configuration fall back to the deterministic offline
+    probe, and the fallback is recorded in chunk metadata.
     """
 
-    from .embeddings import FakeEmbeddingProvider
+    if explicit is not None:
+        _ensure_embedding_capability(explicit)
+        return explicit, False, ""
 
-    sentences = [part.strip() for part in SENTENCE_PATTERN.split(text) if part.strip()]
+    selected = settings if settings is not None else RagSettings.from_env()
+    explicitly_selected = settings is not None or bool(
+        (os.getenv("EMBEDDING_PROVIDER") or "").strip()
+    )
+    if not explicitly_selected and selected.embedding_provider == "gemini":
+        provider = _offline_semantic_provider()
+        return (
+            provider,
+            True,
+            "No embedding provider was supplied and EMBEDDING_PROVIDER is "
+            "not explicitly configured; using the deterministic offline "
+            "fake-hash probe for semantic chunking.",
+        )
+    try:
+        provider = embedding_adapters.build_embedding_provider(selected)
+    except Exception as exc:
+        if not explicitly_selected:
+            provider = _offline_semantic_provider()
+            return (
+                provider,
+                True,
+                "The default embedding provider is unavailable "
+                f"({type(exc).__name__}); using the deterministic offline "
+                "fake-hash probe for semantic chunking.",
+            )
+        raise ChunkingError(
+            "semantic chunking embedding provider is unavailable "
+            f"({type(exc).__name__})"
+        ) from exc
+    _ensure_embedding_capability(provider)
+    return provider, False, ""
+
+
+def _semantic_metadata(
+    provider: Any,
+    *,
+    fallback_used: bool,
+    fallback_reason: str,
+    threshold: float,
+) -> Dict[str, Any]:
+    provider_name, model = _semantic_provider_label(provider)
+    return {
+        "semantic_embedding_provider": provider_name,
+        "semantic_embedding_model": model,
+        "semantic_fallback_used": bool(fallback_used),
+        "semantic_fallback_reason": fallback_reason,
+        "semantic_similarity_floor": float(threshold),
+    }
+
+
+def _semantic_sentence_vectors(
+    provider: Any, sentences: Sequence[str]
+) -> List[List[float]]:
+    try:
+        embed_documents = getattr(provider, "embed_documents", None)
+        if callable(embed_documents):
+            raw_vectors = embed_documents(list(sentences))
+            if not isinstance(raw_vectors, (list, tuple)):
+                raise ChunkingError(
+                    "semantic chunking embedding provider returned malformed vectors"
+                )
+            vectors = list(raw_vectors)
+        else:
+            embed_query = getattr(provider, "embed_query", None)
+            if not callable(embed_query):
+                raise ChunkingError(
+                    "semantic chunking requires an embedding provider with "
+                    "embed_documents() or embed_query()"
+                )
+            vectors = [embed_query(sentence) for sentence in sentences]
+    except ChunkingError:
+        raise
+    except Exception as exc:
+        raise ChunkingError(
+            "semantic chunking embedding provider failed "
+            f"({type(exc).__name__})"
+        ) from exc
+    if len(vectors) != len(sentences):
+        raise ChunkingError(
+            "semantic chunking embedding provider returned an unexpected "
+            "number of vectors"
+        )
+    validated: List[List[float]] = []
+    for vector in vectors:
+        try:
+            validated.append(
+                validate_embedding_vector(
+                    vector, provider="Semantic embedding provider"
+                )
+            )
+        except EmbeddingError as exc:
+            raise ChunkingError(
+                "semantic chunking embedding provider returned invalid "
+                f"vectors: {exc}"
+            ) from exc
+    return validated
+
+
+def _semantic_split_with_provider(
+    text: str,
+    size: int,
+    *,
+    provider: Any,
+    threshold: float = _SEMANTIC_SIMILARITY_FLOOR,
+) -> List[str]:
+    sentences = [
+        part.strip()
+        for part in SENTENCE_PATTERN.split(text)
+        if part.strip()
+    ]
     if not sentences:
         return []
     if len(sentences) == 1:
         return _fixed_split(sentences[0], size)
-    provider = FakeEmbeddingProvider(
-        dimensions=_SEMANTIC_DIMENSIONS, model="fake-hash-v1"
-    )
-    vectors = provider.embed_documents(sentences)
+    vectors = _semantic_sentence_vectors(provider, sentences)
     groups: List[List[str]] = [[sentences[0]]]
     previous_vector = vectors[0]
     current_length = len(sentences[0])
@@ -412,7 +569,7 @@ def _semantic_embedding_split(text: str, size: int) -> List[str]:
         sentence = sentences[index]
         similarity = _cosine(previous_vector, vectors[index])
         would_overflow = current_length + 1 + len(sentence) > size
-        if would_overflow or similarity < _SEMANTIC_SIMILARITY_FLOOR:
+        if would_overflow or similarity < threshold:
             groups.append([sentence])
             current_length = len(sentence)
         else:
@@ -429,6 +586,38 @@ def _semantic_embedding_split(text: str, size: int) -> List[str]:
         else:
             pieces.extend(_recursive_split(joined, size, 0))
     return pieces
+
+
+def _semantic_embedding_split(
+    text: str,
+    size: int,
+    *,
+    embedder: Any = None,
+    settings: Optional[RagSettings] = None,
+    threshold: float = _SEMANTIC_SIMILARITY_FLOOR,
+) -> Tuple[List[str], Dict[str, Any]]:
+    """Split text at embedding-based sentence boundaries.
+
+    Shared by the ``semantic`` and ``semantic_embedding`` strategies. Returns
+    the pieces plus metadata identifying the provider/model and whether an
+    explicit offline fallback was used.
+    """
+
+    provider, fallback_used, fallback_reason = _resolve_semantic_provider(
+        embedder, settings=settings
+    )
+    metadata = _semantic_metadata(
+        provider,
+        fallback_used=fallback_used,
+        fallback_reason=fallback_reason,
+        threshold=threshold,
+    )
+    return (
+        _semantic_split_with_provider(
+            text, size, provider=provider, threshold=threshold
+        ),
+        metadata,
+    )
 
 
 def _parent_child_pieces(
@@ -536,6 +725,12 @@ def chunk_document(
     chunk_size: int | None = None,
     chunk_overlap: int | None = None,
     boundary_policy: str = "continuous",
+    embedder: Any = None,
+    embeddings: Any = None,
+    embedding_provider: Any = None,
+    embedding_function: Any = None,
+    settings: Optional[RagSettings] = None,
+    semantic_threshold: Optional[float] = None,
 ) -> List[Chunk]:
     if strategy not in DEFAULT_SIZES:
         raise ChunkingError(f"unknown chunking strategy: {strategy}")
@@ -553,6 +748,16 @@ def chunk_document(
         raise ChunkingError(
             "boundary_policy must be continuous or page_aware"
         )
+    try:
+        threshold = (
+            _SEMANTIC_SIMILARITY_FLOOR
+            if semantic_threshold is None
+            else float(semantic_threshold)
+        )
+    except (TypeError, ValueError) as exc:
+        raise ChunkingError("semantic_threshold must be a finite number") from exc
+    if strategy in _SEMANTIC_STRATEGIES and not math.isfinite(threshold):
+        raise ChunkingError("semantic_threshold must be a finite number")
 
     if strategy == "fixed":
         # Fixed windows are document-level by default so page/section
@@ -564,10 +769,21 @@ def chunk_document(
             )
         return _fixed_document_chunks(document, size=size, overlap=overlap)
 
+    explicit_embedder = embedder
+    if explicit_embedder is None:
+        explicit_embedder = embedding_provider
+    if explicit_embedder is None:
+        explicit_embedder = embeddings
+    if explicit_embedder is None:
+        explicit_embedder = embedding_function
+
     blocks = list(document.blocks)
     if strategy == "heading":
         blocks = _segments_for_heading(blocks)
 
+    semantic_ready = False
+    semantic_provider: Any = None
+    semantic_metadata: Dict[str, Any] = {}
     chunks: List[Chunk] = []
     ordinal = 0
     for block in blocks:
@@ -580,8 +796,30 @@ def chunk_document(
             pieces = _structure_split(block.text, size, overlap)
         elif strategy == "sliding_window":
             pieces = _sliding_window_split(block.text, size, overlap)
-        elif strategy in {"semantic", "semantic_embedding"}:
-            pieces = _semantic_embedding_split(block.text, size)
+        elif strategy in _SEMANTIC_STRATEGIES:
+            if not str(block.text or "").strip():
+                pieces = []
+            else:
+                if not semantic_ready:
+                    semantic_provider, fallback_used, fallback_reason = (
+                        _resolve_semantic_provider(
+                            explicit_embedder, settings=settings
+                        )
+                    )
+                    semantic_metadata = _semantic_metadata(
+                        semantic_provider,
+                        fallback_used=fallback_used,
+                        fallback_reason=fallback_reason,
+                        threshold=threshold,
+                    )
+                    semantic_ready = True
+                pieces = _semantic_split_with_provider(
+                    block.text,
+                    size,
+                    provider=semantic_provider,
+                    threshold=threshold,
+                )
+                extra_metadata = dict(semantic_metadata)
         elif strategy == "parent_child":
             parent_pieces = _parent_child_pieces(
                 block.text,
@@ -677,6 +915,12 @@ def chunk_documents(
     strategy: str = "recursive",
     chunk_size: int | None = None,
     chunk_overlap: int | None = None,
+    embedder: Any = None,
+    embeddings: Any = None,
+    embedding_provider: Any = None,
+    embedding_function: Any = None,
+    settings: Optional[RagSettings] = None,
+    semantic_threshold: Optional[float] = None,
 ) -> List[Chunk]:
     chunks: List[Chunk] = []
     for document in documents:
@@ -686,6 +930,12 @@ def chunk_documents(
                 strategy=strategy,
                 chunk_size=chunk_size,
                 chunk_overlap=chunk_overlap,
+                embedder=embedder,
+                embeddings=embeddings,
+                embedding_provider=embedding_provider,
+                embedding_function=embedding_function,
+                settings=settings,
+                semantic_threshold=semantic_threshold,
             )
         )
     if len(chunks) > 10_000:

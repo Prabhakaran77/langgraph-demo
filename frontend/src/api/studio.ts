@@ -1173,6 +1173,7 @@ export interface StudioRerankSummary {
   source_backend: string
   fallback_used: boolean
   fallback_reason: string
+  fallback_reranker?: string
   proxy: boolean
   reordered: boolean
   dropped_unauthorized: number

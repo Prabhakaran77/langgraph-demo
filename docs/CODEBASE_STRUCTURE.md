@@ -94,14 +94,26 @@ flowchart TD
 
 1. `load_dotenv(override=True)`.
 2. `configure_langsmith()`.
-3. Reads `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.1-flash-lite`), `GEMINI_THINKING_LEVEL` (default `minimal`).
-4. Builds `ChatGoogleGenerativeAI` with `timeout=60`, `max_retries=2`, and optional `thinking_level`.
-5. Builds `OpenAIEmbeddings(model="gemini-embedding-2", base_url=Gemini OpenAI-compatible URL, check_embedding_ctx_length=False, encoding_format="float")`.
-6. Loads `faiss_index/` with `allow_dangerous_deserialization=True`.
-7. Creates `retriever` with `search_kwargs={"k": 4}` and `kb_tool = build_kb_tool(retriever)`.
-8. Builds `tools = [kb_tool, *DEFAULT_SUPPORT_TOOLS]`.
-9. Compiles `agent = build_agent(executor_llm=llm, planner_llm=llm, judge_llm=llm, tools=tools)`.
-10. Best-effort `register_prompt_version(...)`; failures are swallowed.
+3. No model, embedding, FAISS, tool, or graph object is constructed at import.
+   Runtime objects are resolved lazily through PEP 562 `__getattr__` (or the
+   helpers below) so tests can import the module without API keys.
+4. On first use, reads `GEMINI_API_KEY`, `GEMINI_MODEL` (default
+   `gemini-3.1-flash-lite`), `GEMINI_THINKING_LEVEL` (default `minimal`) and
+   builds `ChatGoogleGenerativeAI` with `timeout=60`, `max_retries=2`, and
+   optional `thinking_level`.
+5. On first use, builds runtime embeddings with `build_runtime_embeddings`
+   (`OpenAIEmbeddings` against the Gemini OpenAI-compatible endpoint).
+6. On first use, checks FAISS index freshness and loads `faiss_index/` with
+   `allow_dangerous_deserialization=True`.
+7. On first use, creates `retriever` with `search_kwargs={"k": 4}` and
+   `kb_tool = build_runtime_kb_tool(vectorstore, rerank_llm=llm)`.
+8. On first use, builds `tools = [kb_tool, *DEFAULT_SUPPORT_TOOLS]`.
+9. On first use, compiles `agent = build_agent(executor_llm=llm,
+   planner_llm=llm, judge_llm=llm, tools=tools)`.
+10. Best-effort `register_prompt_version(...)` when an agent is built; failures are swallowed.
+11. `_profile_tools(...)` uses a lazy vector-store proxy and avoids LLM creation
+    unless an LLM reranker is actually configured, so profile tool selection
+    works without credentials.
 
 **Important symbols:**
 

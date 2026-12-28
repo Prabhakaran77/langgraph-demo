@@ -808,7 +808,12 @@ project.
   evidence baseline.
 - The retrieval gold set is provisional and the answer fixture set is small; offline
   metrics are not production quality certification.
-- `semantic` chunking is listed in settings but not implemented.
+- `semantic`/`semantic_embedding` chunking uses the configured embedding provider;
+  calls with no configured provider use a labeled deterministic offline probe
+  (`semantic_fallback_used=true` in chunk metadata) rather than a quality model.
+- The neural cross-encoder reranker requires the optional `sentence-transformers`
+  dependency (`pip install '.[rerank]'`); without it (or if scoring fails), the
+  explicit lexical fallback is used and reported in rerank metadata.
 - Advanced/iterative RAG, OKF, BM25/hybrid, reranking, GraphRAG-style expansion, and
   CAG-style cache are implemented/tested but not enabled by default.
 - Web session locks, the rate limiter, and some platform stores are process-local;

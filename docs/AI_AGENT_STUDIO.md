@@ -336,12 +336,13 @@ scoping. Writes and retrieval/inspection calls are rate limited.
     block exceeds the size limit;
   - `sliding_window`: deterministic overlapping character windows with clean-boundary
     preference after 65% of the window;
-  - `semantic_embedding`: local deterministic sentence-embedding boundary probe using
-    the fake-hash embedding provider (offline similarity evidence, explicitly labeled
-    as not a semantic model);
+  - `semantic` and `semantic_embedding`: embedding-based sentence boundary splitting
+    using the configured embedding provider when explicitly configured; without one,
+    the deterministic offline hash probe is used and labeled in chunk metadata
+    (`semantic_fallback_used=true`, `semantic_fallback_reason`);
   - `parent_child`: parent context windows with child chunks and parent metadata.
-  Existing `semantic` remains fail-closed with its existing `not implemented` error
-  and is explained as unavailable rather than executed.
+  An injected or explicitly configured semantic provider failure is reported as an
+  error for that strategy rather than silently producing fake-hash chunks.
 - **Embedding lab** discovers real providers and models. Gemini availability is
   reported only after an actual embedding probe (a known model name is not
   enough), and live calls require `ALLOW_LIVE_PROVIDER_CALLS=1` plus

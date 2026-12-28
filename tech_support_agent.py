@@ -7,13 +7,19 @@ loop has been replaced by a planner/executor/evaluator/correction graph. Run:
 
 Set ``LANGCHAIN_TRACING_V2=true``, ``LANGCHAIN_API_KEY`` and
 ``LANGCHAIN_PROJECT`` to enable optional LangSmith tracing.
+
+Runtime objects (the chat model, embeddings, FAISS vector store, retriever,
+tools, bound model, and compiled graph) are created lazily on first use so
+importing this module (or importing helpers such as ``_profile_tools``) never
+requires provider credentials. Module attributes keep their original names for
+backwards compatibility, resolved through PEP 562 ``__getattr__``.
 """
 
 import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from dotenv import load_dotenv
 
@@ -50,6 +56,11 @@ from support_agent.tools import (
 )
 from support_agent.tracing import configure_langsmith, langsmith_status, run_config
 
+if TYPE_CHECKING:  # pragma: no cover - lazy exports resolved via __getattr__
+    agent: Any
+    llm: Any
+    llm_with_tools: Any
+
 # Re-exported for backwards compatibility with the original single-loop demo.
 __all__ = [
     "DEFAULT_SUPPORT_TOOLS",
@@ -73,115 +84,227 @@ configure_langsmith()
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = get_db_path()
 
-# Free-tier Gemini via its OpenAI-compatible embedding endpoint. The chat model
-# uses the native Google integration because Gemini 3 sends thought signatures
-# on tool calls.
+# Gemini chat model settings. Values are resolved when the model is created so
+# importing this module has no side effects and respects runtime env changes.
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 # Verified working with tool calling + structured output during implementation.
 # Override with GEMINI_MODEL if your account prefers another available model.
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
 GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip()
 
-from langchain_google_genai import ChatGoogleGenerativeAI
+_UNSET = object()
+_lazy_state: dict[str, Any] = {}
+_prompt_version_registered = False
 
-_llm_kwargs = {
-    "model": GEMINI_MODEL,
-    "api_key": GEMINI_API_KEY,
-    "timeout": 60,
-    "max_retries": 2,
-}
-# Some newer Gemini models reject "minimal"; set GEMINI_THINKING_LEVEL="" to omit.
-if GEMINI_THINKING_LEVEL:
-    _llm_kwargs["thinking_level"] = GEMINI_THINKING_LEVEL
 
-llm = ChatGoogleGenerativeAI(**_llm_kwargs)
+def _gemini_api_key() -> Optional[str]:
+    return os.getenv("GEMINI_API_KEY") or GEMINI_API_KEY
 
-from langchain_community.vectorstores import FAISS
 
-from support_agent.rag.faiss_index import (
-    DEFAULT_EMBEDDING_MODEL,
-    build_runtime_embeddings,
-    index_freshness,
-    refresh_faiss_index,
-)
+def _gemini_model() -> str:
+    return os.getenv("GEMINI_MODEL") or GEMINI_MODEL
 
-embeddings = build_runtime_embeddings(api_key=GEMINI_API_KEY)
-_INDEX_DIR = BASE_DIR / "faiss_index"
-_MANIFEST_PATH = BASE_DIR / "corpus" / "manifest.yaml"
-_INDEX_STALE, _INDEX_STALE_REASON = index_freshness(
-    _INDEX_DIR,
-    _MANIFEST_PATH,
-    embedding_model=str(
-        getattr(embeddings, "model", DEFAULT_EMBEDDING_MODEL)
-    ),
-)
-if _INDEX_STALE:
-    _AUTO_REFRESH = (
-        os.getenv("NEXUS_AUTO_REFRESH_KB") or ""
-    ).strip().lower() in {"1", "true", "yes", "on"}
-    if _AUTO_REFRESH:
-        refresh_faiss_index(
-            manifest_path=_MANIFEST_PATH,
-            index_dir=_INDEX_DIR,
-            embeddings=embeddings,
+
+def _gemini_thinking_level() -> str:
+    value = os.getenv("GEMINI_THINKING_LEVEL")
+    if value is None:
+        return GEMINI_THINKING_LEVEL
+    return value.strip()
+
+
+def _lazy_value(name: str, factory):
+    value = _lazy_state.get(name, _UNSET)
+    if value is _UNSET:
+        value = factory()
+        _lazy_state[name] = value
+    globals().setdefault(name, value)
+    return value
+
+
+def _create_llm() -> Any:
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
+    kwargs: dict[str, Any] = {
+        "model": _gemini_model(),
+        "api_key": _gemini_api_key(),
+        "timeout": 60,
+        "max_retries": 2,
+    }
+    # Some newer Gemini models reject "minimal"; set GEMINI_THINKING_LEVEL=""
+    # to omit it.
+    thinking_level = _gemini_thinking_level()
+    if thinking_level:
+        kwargs["thinking_level"] = thinking_level
+    return ChatGoogleGenerativeAI(**kwargs)
+
+
+def _get_llm() -> Any:
+    return _lazy_value("llm", _create_llm)
+
+
+def _create_embeddings() -> Any:
+    from support_agent.rag.faiss_index import build_runtime_embeddings
+
+    return build_runtime_embeddings(api_key=_gemini_api_key())
+
+
+def _get_embeddings() -> Any:
+    return _lazy_value("embeddings", _create_embeddings)
+
+
+def _create_vectorstore() -> Any:
+    from langchain_community.vectorstores import FAISS
+
+    from support_agent.rag.faiss_index import (
+        DEFAULT_EMBEDDING_MODEL,
+        index_freshness,
+        refresh_faiss_index,
+    )
+
+    embeddings = _get_embeddings()
+    index_dir = BASE_DIR / "faiss_index"
+    manifest_path = BASE_DIR / "corpus" / "manifest.yaml"
+    index_stale, index_stale_reason = index_freshness(
+        index_dir,
+        manifest_path,
+        embedding_model=str(
+            getattr(embeddings, "model", DEFAULT_EMBEDDING_MODEL)
+        ),
+    )
+    if index_stale:
+        auto_refresh = (
+            os.getenv("NEXUS_AUTO_REFRESH_KB") or ""
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        if auto_refresh:
+            refresh_faiss_index(
+                manifest_path=manifest_path,
+                index_dir=index_dir,
+                embeddings=embeddings,
+            )
+        else:
+            logging.getLogger(__name__).warning(
+                "Knowledge base index is stale: %s Run "
+                "`python build_knowledge_base.py` to refresh it.",
+                index_stale_reason,
+            )
+    vectorstore = FAISS.load_local(
+        str(index_dir),
+        embeddings,
+        allow_dangerous_deserialization=True,
+    )
+    vector_settings = RagSettings.from_env()
+    if vector_settings.database_url:
+        logging.getLogger(__name__).info(
+            "Upload vector storage: PostgreSQL + pgvector configured "
+            "(schema=%s, dimension=%s).",
+            vector_settings.schema,
+            vector_settings.embedding_dim,
         )
     else:
         logging.getLogger(__name__).warning(
-            "Knowledge base index is stale: %s Run "
-            "`python build_knowledge_base.py` to refresh it.",
-            _INDEX_STALE_REASON,
+            "Upload vector storage: DATABASE_URL is not configured. RAG Studio "
+            "upload vectors will be temporary process memory and pgvector "
+            "similarity search will be unavailable."
         )
-vectorstore = FAISS.load_local(
-    str(BASE_DIR / "faiss_index"),
-    embeddings,
-    allow_dangerous_deserialization=True,
-)
-_VECTOR_SETTINGS = RagSettings.from_env()
-if _VECTOR_SETTINGS.database_url:
-    logging.getLogger(__name__).info(
-        "Upload vector storage: PostgreSQL + pgvector configured "
-        "(schema=%s, dimension=%s).",
-        _VECTOR_SETTINGS.schema,
-        _VECTOR_SETTINGS.embedding_dim,
+    return vectorstore
+
+
+def _get_vectorstore() -> Any:
+    return _lazy_value("vectorstore", _create_vectorstore)
+
+
+def _create_retriever() -> Any:
+    return _get_vectorstore().as_retriever(search_kwargs={"k": 4})
+
+
+def _get_retriever() -> Any:
+    return _lazy_value("retriever", _create_retriever)
+
+
+def _create_kb_tool() -> Any:
+    # FAISS remains the default. Set RETRIEVAL_BACKEND=pgvector to opt in; a
+    # configured FAISS store remains the safe fallback when pgvector is unavailable.
+    return build_runtime_kb_tool(_get_vectorstore(), rerank_llm=_get_llm())
+
+
+def _get_kb_tool() -> Any:
+    return _lazy_value("kb_tool", _create_kb_tool)
+
+
+def _create_tools() -> list[Any]:
+    return [_get_kb_tool(), *DEFAULT_SUPPORT_TOOLS]
+
+
+def _get_tools() -> list[Any]:
+    return _lazy_value("tools", _create_tools)
+
+
+def _create_llm_with_tools() -> Any:
+    return _get_llm().bind_tools(_get_tools())
+
+
+def _get_llm_with_tools() -> Any:
+    return _lazy_value("llm_with_tools", _create_llm_with_tools)
+
+
+def _register_prompt_version() -> None:
+    global _prompt_version_registered
+    if _prompt_version_registered:
+        return
+    _prompt_version_registered = True
+    try:
+        register_prompt_version(
+            PROMPT_VERSION,
+            {
+                "model": _gemini_model(),
+                "evaluation_threshold": 80,
+                "max_correction_attempts": 2,
+                "max_tool_iterations": 6,
+                "retriever_k": 4,
+            },
+            notes="Initial autonomous planner/executor/evaluator/correction configuration.",
+        )
+    except Exception:
+        # Analytics storage must never prevent the agent from starting.
+        pass
+
+
+def _create_agent() -> Any:
+    _register_prompt_version()
+    llm_instance = _get_llm()
+    return build_agent(
+        executor_llm=llm_instance,
+        planner_llm=llm_instance,
+        judge_llm=llm_instance,
+        tools=_get_tools(),
     )
-else:
-    logging.getLogger(__name__).warning(
-        "Upload vector storage: DATABASE_URL is not configured. RAG Studio "
-        "upload vectors will be temporary process memory and pgvector "
-        "similarity search will be unavailable."
-    )
-retriever = vectorstore.as_retriever(search_kwargs={"k": 4})
-# FAISS remains the default. Set RETRIEVAL_BACKEND=pgvector to opt in; a
-# configured FAISS store remains the safe fallback when pgvector is unavailable.
-kb_tool = build_runtime_kb_tool(vectorstore, rerank_llm=llm)
 
-tools = [kb_tool, *DEFAULT_SUPPORT_TOOLS]
 
-# Kept for backwards compatibility with the original demo module.
-llm_with_tools = llm.bind_tools(tools)
+def _get_agent() -> Any:
+    return _lazy_value("agent", _create_agent)
 
-agent = build_agent(
-    executor_llm=llm,
-    planner_llm=llm,
-    judge_llm=llm,
-    tools=tools,
-)
 
-try:
-    register_prompt_version(
-        PROMPT_VERSION,
-        {
-            "model": GEMINI_MODEL,
-            "evaluation_threshold": 80,
-            "max_correction_attempts": 2,
-            "max_tool_iterations": 6,
-            "retriever_k": 4,
-        },
-        notes="Initial autonomous planner/executor/evaluator/correction configuration.",
-    )
-except Exception:
-    # Analytics storage must never prevent the agent from starting.
-    pass
+class _LazyVectorStore:
+    """Resolve the FAISS vector store only when retrieval actually uses it."""
+
+    def __init__(self, factory):
+        self._factory = factory
+        self._resolved: Any = None
+
+    def _resolve(self) -> Any:
+        if self._resolved is None:
+            self._resolved = self._factory()
+        return self._resolved
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._resolve(), name)
+
+    def __repr__(self) -> str:
+        state = "resolved" if self._resolved is not None else "uninitialized"
+        return f"<LazyVectorStore {state}>"
+
+
+_lazy_vectorstore = _LazyVectorStore(_get_vectorstore)
 
 
 def _configure_logging() -> None:
@@ -252,11 +375,13 @@ def local_access_from_env(environ: dict[str, str] | None = None) -> RetrievalAcc
 def build_demo_agent(**overrides):
     """Build the demo graph that intentionally fails one evaluation first."""
 
+    llm_instance = _get_llm()
+    _register_prompt_version()
     kwargs = dict(
-        executor_llm=llm,
-        planner_llm=llm,
-        judge_llm=llm,
-        tools=tools,
+        executor_llm=llm_instance,
+        planner_llm=llm_instance,
+        judge_llm=llm_instance,
+        tools=_get_tools(),
         demo_mode=True,
     )
     kwargs.update(overrides)
@@ -289,16 +414,20 @@ def build_web_agent(
     and model; without it the original VPN configuration is used unchanged.
     """
 
+    _register_prompt_version()
     if profile is None:
-        selected_kb_tool = kb_tool
+        selected_kb_tool = _get_kb_tool()
+        llm_instance = _get_llm()
         if kb_retriever is not None:
             selected_kb_tool = build_runtime_kb_tool(
-                vectorstore, extra_retriever=kb_retriever, rerank_llm=llm
+                _get_vectorstore(),
+                extra_retriever=kb_retriever,
+                rerank_llm=llm_instance,
             )
         return build_agent(
-            executor_llm=llm,
-            planner_llm=llm,
-            judge_llm=llm,
+            executor_llm=llm_instance,
+            planner_llm=llm_instance,
+            judge_llm=llm_instance,
             tools=[selected_kb_tool, *DEFAULT_SUPPORT_TOOLS, *extra_tools],
             checkpointer=checkpointer,
             approval_manager=approval_manager,
@@ -338,9 +467,11 @@ def build_llm_for_profile(profile: AgentProfile) -> Any:
             f"The provider {profile.provider!r} is not implemented in this "
             "deployment; only the Google Gemini chat integration is available."
         )
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
     kwargs: dict[str, Any] = {
-        "model": profile.model or GEMINI_MODEL,
-        "api_key": GEMINI_API_KEY,
+        "model": profile.model or _gemini_model(),
+        "api_key": _gemini_api_key(),
         "timeout": 60,
         "max_retries": 2,
     }
@@ -348,8 +479,9 @@ def build_llm_for_profile(profile: AgentProfile) -> Any:
         kwargs["temperature"] = float(profile.temperature)
     if profile.max_output_tokens is not None:
         kwargs["max_output_tokens"] = int(profile.max_output_tokens)
-    if GEMINI_THINKING_LEVEL:
-        kwargs["thinking_level"] = GEMINI_THINKING_LEVEL
+    thinking_level = _gemini_thinking_level()
+    if thinking_level:
+        kwargs["thinking_level"] = thinking_level
     return ChatGoogleGenerativeAI(**kwargs)
 
 
@@ -376,13 +508,22 @@ def _profile_tools(
                 )
             selected.append(build_kb_tool(kb_retriever, k=RagSettings.from_env().k))
         else:
+            settings = RagSettings.from_env()
+            configured_rerank_llm = rerank_llm
+            if (
+                configured_rerank_llm is None
+                and settings.rerank_enabled
+                and settings.rerank_strategy == "llm"
+            ):
+                configured_rerank_llm = _get_llm()
             selected.append(
                 build_runtime_kb_tool(
-                    vectorstore,
+                    _lazy_vectorstore,
+                    settings=settings,
                     extra_retriever=(
                         kb_retriever if "agent_documents" in sources else None
                     ),
-                    rerank_llm=rerank_llm or llm,
+                    rerank_llm=configured_rerank_llm,
                 )
             )
     if profile.use_tools:
@@ -401,7 +542,7 @@ def main() -> None:
     except AccessContextError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
-    runnable = agent
+    runnable = _get_agent()
     if demo_mode:
         runnable = build_demo_agent()
     print("Autonomous VPN support agent ready. Type 'quit' to exit.")
@@ -413,7 +554,7 @@ def main() -> None:
             "the production executor prompt. An invalid Gemini key does not "
             "skip that correction."
         )
-    print(f"Gemini model: {GEMINI_MODEL}")
+    print(f"Gemini model: {_gemini_model()}")
     print(
         "Retrieval access: "
         f"tenant={access.tenant_id} principal={access.principal_id} "
@@ -471,13 +612,38 @@ def main() -> None:
             session_id="cli",
             status=str(result.get("execution_status") or "unknown"),
             latency_ms=timer.elapsed_ms,
-            model=GEMINI_MODEL,
+            model=_gemini_model(),
             tool_calls=summarize_tool_records(turn_records)["calls"],
             score=(result.get("evaluation") or {}).get("score"),
             tokens=usage_totals(usage.usage_metadata),
             error=result.get("error") or None,
         )
         print("Agent:", response, "\n")
+
+
+_LAZY_FACTORIES = {
+    "agent": _get_agent,
+    "embeddings": _get_embeddings,
+    "kb_tool": _get_kb_tool,
+    "llm": _get_llm,
+    "llm_with_tools": _get_llm_with_tools,
+    "retriever": _get_retriever,
+    "tools": _get_tools,
+    "vectorstore": _get_vectorstore,
+}
+
+
+def __getattr__(name: str) -> Any:
+    factory = _LAZY_FACTORIES.get(name)
+    if factory is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = factory()
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_FACTORIES))
 
 
 if __name__ == "__main__":

@@ -16,7 +16,14 @@ export function scoreExplanation(result: StudioRetrievalResponse): string {
     return 'Hybrid scores come from reciprocal-rank fusion: each ranked list contributes 100 ÷ (60 + rank), capped at 1. A chunk ranked highly by both lists rises to the top.'
   }
   if (backend === 'reranked' || backend === 'decomposed') {
-    return 'Rerank score = 0.45 × content-word overlap + 0.25 × title overlap + 0.15 × section overlap + 0.15 × previous score. It is a lexical re-order, not a neural cross-encoder.'
+    const rerank = result.rerank
+    if (rerank?.fallback_used) {
+      return 'The requested reranker was unavailable or failed, so the deterministic lexical fallback ran. Fallback score = 0.45 × content-word overlap + 0.25 × title overlap + 0.15 × section overlap + 0.15 × previous score.'
+    }
+    if (rerank?.strategy === 'cross_encoder' && !rerank.proxy) {
+      return 'A neural cross-encoder scored each query–passage pair jointly. Scores are model outputs (higher is more relevant) and are only comparable within this run.'
+    }
+    return 'Rerank score = 0.45 × content-word overlap + 0.25 × title overlap + 0.15 × section overlap + 0.15 × previous score. This is the deterministic lexical proxy, not a neural cross-encoder.'
   }
   if (backend === 'advanced') {
     return 'Advanced pipeline scores combine query rewrite, decomposition, lexical rerank, and hybrid fusion (when a corpus exists). Scores are only comparable within this run.'

@@ -5,14 +5,18 @@ candidate is re-checked against the caller's access context before it is shown
 to a reranker, and the final ordering is re-validated before it is returned.
 
 The built-in lexical scorer is a deterministic cross-encoder proxy suitable for
-offline tests and benchmarks. Neural cross-encoder scorers and LLM chat models
-are injected so the default install needs no extra dependency.
+offline tests and benchmarks. ``RERANK_STRATEGY=cross_encoder`` can load the
+optional ``sentence-transformers`` CrossEncoder backend lazily; neural scorers
+and LLM chat models can also be injected directly. When the requested backend is
+unavailable or fails, the lexical fallback runs explicitly and is recorded in
+``result.rerank`` metadata.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import time
 from dataclasses import replace
@@ -41,10 +45,15 @@ from .settings import ConfigurationError, RagSettings
 
 RERANK_BACKEND = "reranked"
 _MAX_RERANK_K = 20
+DEFAULT_CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 
 class RerankError(RuntimeError):
     """Raised when a reranker produces malformed or unusable output."""
+
+
+class CrossEncoderUnavailable(RerankError):
+    """Raised when the optional neural cross-encoder backend is unavailable."""
 
 
 class Reranker(Protocol):
@@ -196,10 +205,16 @@ def _coerce_scorer_scores(
                 values.append(raw[str(index)])
             else:
                 raise RerankError("cross-encoder omitted a candidate score")
-    elif isinstance(raw, (list, tuple)):
-        values = list(raw)
-    else:
+    elif isinstance(raw, (str, bytes)):
         raise RerankError("cross-encoder scorer must return a sequence of scores")
+    else:
+        try:
+            materialized = raw.tolist() if callable(getattr(raw, "tolist", None)) else raw
+            values = list(materialized)
+        except TypeError as exc:
+            raise RerankError(
+                "cross-encoder scorer must return a sequence of scores"
+            ) from exc
     if len(values) != len(hits):
         raise RerankError("cross-encoder returned a score count mismatch")
     scores: List[float] = []
@@ -216,6 +231,72 @@ def _coerce_scorer_scores(
             raise RerankError("cross-encoder returned a non-finite score")
         scores.append(number)
     return scores
+
+
+class SentenceTransformersCrossEncoder:
+    """Lazy adapter around :class:`sentence_transformers.CrossEncoder`.
+
+    The optional ``sentence-transformers`` dependency and model are loaded on
+    first scoring call, never at import time. The adapter accepts the same
+    ``(query, passages)`` scoring shape used by :class:`CrossEncoderReranker`
+    and also exposes ``predict([(query, passage), ...])`` like the underlying
+    model.
+    """
+
+    def __init__(self, model_name: Optional[str] = None) -> None:
+        self.model_name = str(
+            model_name
+            or os.getenv("RERANK_CROSS_ENCODER_MODEL")
+            or DEFAULT_CROSS_ENCODER_MODEL
+        ).strip()
+        if not self.model_name:
+            raise ValueError("A cross-encoder model name is required")
+        self._model: Any = None
+
+    def _load(self) -> Any:
+        if self._model is None:
+            try:
+                from sentence_transformers import CrossEncoder
+            except Exception as exc:  # noqa: BLE001 - optional dependency
+                raise CrossEncoderUnavailable(
+                    "No neural cross-encoder backend is installed; install "
+                    "the optional 'sentence-transformers' package."
+                ) from exc
+            try:
+                self._model = CrossEncoder(self.model_name)
+            except Exception as exc:  # noqa: BLE001 - model load failure
+                raise CrossEncoderUnavailable(
+                    "The neural cross-encoder model "
+                    f"{self.model_name!r} could not be loaded "
+                    f"({type(exc).__name__})."
+                ) from exc
+        return self._model
+
+    def predict(self, pairs: Sequence[Tuple[str, str]]) -> Any:
+        return self._load().predict(list(pairs))
+
+    def score(self, query: str, passages: Sequence[str]) -> Any:
+        return self.predict([(query, str(passage)) for passage in passages])
+
+
+def create_default_cross_encoder(
+    model_name: Optional[str] = None,
+) -> SentenceTransformersCrossEncoder:
+    """Create the genuine neural cross-encoder adapter or fail explicitly.
+
+    Only the optional dependency import is checked here; model loading is
+    deferred until the first scoring call so builds and test collection stay
+    fast and offline.
+    """
+
+    try:
+        from sentence_transformers import CrossEncoder  # noqa: F401
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        raise CrossEncoderUnavailable(
+            "No neural cross-encoder backend is installed; install the "
+            "optional 'sentence-transformers' package (pip install '.[rerank]')."
+        ) from exc
+    return SentenceTransformersCrossEncoder(model_name=model_name)
 
 
 class CrossEncoderReranker:
@@ -251,9 +332,13 @@ class CrossEncoderReranker:
         self.scorer = scorer
         self.name = name
         self.fallback = fallback
+        self.model_name = str(
+            getattr(scorer, "model_name", "") or getattr(scorer, "model", "") or ""
+        )
         self.calls = 0
         self.last_fallback_used = False
         self.last_fallback_reason = ""
+        self.last_fallback_reranker = ""
 
     def _invoke_scorer(
         self, query: str, hits: Sequence[RetrievalHit]
@@ -283,6 +368,7 @@ class CrossEncoderReranker:
         top_n = ensure_k(top_n)
         self.last_fallback_used = False
         self.last_fallback_reason = ""
+        self.last_fallback_reranker = ""
         authorized = [hit for hit in hits if _authorized(hit, access)]
         if not authorized:
             return []
@@ -295,6 +381,7 @@ class CrossEncoderReranker:
             self.last_fallback_reason = (
                 f"cross-encoder scoring failed ({type(exc).__name__})"
             )
+            self.last_fallback_reranker = "lexical_fallback"
             fallback = self.fallback or LexicalCrossEncoderReranker(
                 name="lexical_fallback"
             )
@@ -645,9 +732,19 @@ def build_reranker(
     settings: RagSettings,
     *,
     cross_encoder: Any = None,
+    cross_encoder_model: Optional[str] = None,
     llm: Any = None,
 ) -> Reranker:
-    """Build the configured reranker, labeling any offline proxy fallback."""
+    """Build the configured reranker, labeling any explicit fallback.
+
+    ``RERANK_STRATEGY=cross_encoder`` uses the injected scorer when supplied,
+    otherwise it loads the neural ``sentence-transformers`` cross-encoder (the
+    model defaults to ``DEFAULT_CROSS_ENCODER_MODEL`` and can be overridden
+    with ``RERANK_CROSS_ENCODER_MODEL`` or ``cross_encoder_model``). If the
+    optional backend is not installed, the deterministic lexical proxy is used
+    and explicitly labeled in ``proxy``/``proxy_reason`` and in
+    ``result.rerank`` metadata as a fallback.
+    """
 
     strategy = settings.rerank_strategy
     if strategy == "llm":
@@ -676,15 +773,21 @@ def build_reranker(
                 "cross_encoder must be a scorer callable or an object with "
                 "rerank(), score(), or predict()"
             )
-        return LexicalCrossEncoderReranker(
-            name="cross_encoder_lexical_proxy",
-            configured_strategy="cross_encoder",
-            proxy=True,
-            proxy_reason=(
-                "No neural cross-encoder scorer was provided; using the "
-                "deterministic lexical cross-encoder proxy."
-            ),
-        )
+        try:
+            scorer = create_default_cross_encoder(
+                model_name=cross_encoder_model
+            )
+        except CrossEncoderUnavailable as exc:
+            return LexicalCrossEncoderReranker(
+                name="cross_encoder_lexical_proxy",
+                configured_strategy="cross_encoder",
+                proxy=True,
+                proxy_reason=(
+                    "No neural cross-encoder is available; using the "
+                    f"deterministic lexical cross-encoder proxy. ({exc})"
+                ),
+            )
+        return CrossEncoderReranker(scorer, name="cross_encoder")
     if strategy == "lexical":
         return LexicalCrossEncoderReranker(
             name="lexical", configured_strategy="lexical"
@@ -852,6 +955,13 @@ class RerankingRetriever:
         fallback_reason = rerank_fallback_reason or str(
             getattr(self.reranker, "proxy_reason", "") or ""
         )
+        fallback_reranker = str(
+            getattr(self.reranker, "last_fallback_reranker", "") or ""
+        )
+        if fallback_used and not fallback_reranker:
+            fallback_reranker = (
+                "lexical_fallback" if rerank_fallback else "lexical_proxy"
+            )
         effective_name = getattr(
             self.reranker, "name", type(self.reranker).__name__
         )
@@ -872,7 +982,8 @@ class RerankingRetriever:
             "source_backend": base_result.backend,
             "fallback_used": fallback_used,
             "fallback_reason": fallback_reason,
-            "proxy": explicit_proxy,
+            "fallback_reranker": fallback_reranker,
+            "proxy": bool(explicit_proxy or rerank_fallback),
             "reordered": final_keys != naive_keys,
             "dropped_unauthorized": dropped_unauthorized + rejected_unauthorized,
             "rejected_outputs": rejected_outputs,

@@ -366,6 +366,10 @@ def _public_retrieval(value: Any) -> Dict[str, Any]:
             "fallback_reason": protect_text(
                 rerank.get("fallback_reason"), None, max_chars=160, collapse=True
             ),
+            "fallback_reranker": protect_text(
+                rerank.get("fallback_reranker"), None, max_chars=60, collapse=True
+            ),
+            "proxy": bool(rerank.get("proxy")),
         }
     return retrieval
 

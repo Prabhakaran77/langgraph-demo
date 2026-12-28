@@ -329,8 +329,15 @@ def _corpus_hits_for(
     strategy: str, loaded_documents: Sequence[tuple[DocumentSpec, LoadedDocument]]
 ) -> List[RetrievalHit]:
     hits: List[RetrievalHit] = []
+    semantic_embedder = (
+        FakeEmbeddingProvider(dimensions=64)
+        if strategy in {"semantic", "semantic_embedding"}
+        else None
+    )
     for spec, loaded in loaded_documents:
-        chunks = chunk_document(loaded, strategy=strategy)
+        chunks = chunk_document(
+            loaded, strategy=strategy, embedder=semantic_embedder
+        )
         for chunk in chunks:
             hits.append(
                 RetrievalHit(
@@ -458,7 +465,15 @@ def benchmark_large_document_chunking() -> Dict[str, Any]:
     for strategy in STRATEGIES:
         started = time.perf_counter()
         try:
-            chunks = chunk_document(document, strategy=strategy)
+            chunks = chunk_document(
+                document,
+                strategy=strategy,
+                embedder=(
+                    FakeEmbeddingProvider(dimensions=64)
+                    if strategy in {"semantic", "semantic_embedding"}
+                    else None
+                ),
+            )
         except ChunkingError as exc:
             results[strategy] = {
                 "available": False,

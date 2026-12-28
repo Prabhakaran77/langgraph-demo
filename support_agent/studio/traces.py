@@ -1569,6 +1569,10 @@ class TraceRecorder:
                         "fallback_reason": str(
                             rerank.get("fallback_reason") or ""
                         )[:200],
+                        "fallback_reranker": str(
+                            rerank.get("fallback_reranker") or ""
+                        )[:60],
+                        "proxy": bool(rerank.get("proxy")),
                         "latency_ms": rerank.get("latency_ms"),
                         "before": _order_records(rerank.get("before")),
                         "after": _order_records(rerank.get("after")),

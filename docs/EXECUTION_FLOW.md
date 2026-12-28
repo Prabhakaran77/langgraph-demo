@@ -34,22 +34,34 @@ This loads `.env` from the current working directory (python-dotenv search behav
 - warns if tracing is enabled without a key;
 - never enables tracing implicitly.
 
-### 1.4 Gemini initialization
+### 1.4 Lazy runtime initialization
 
-`tech_support_agent.py` reads:
+Importing `tech_support_agent.py` does **not** construct the Gemini chat model,
+embeddings, FAISS store, tools, or compiled graph. Instead, factories are
+resolved on first attribute access through PEP 562 `__getattr__` (or when
+`main()` / `build_web_agent()` needs them), so tests and helpers such as
+`_profile_tools()` work without provider credentials. The original module
+attributes remain available unchanged: `llm`, `embeddings`, `vectorstore`,
+`retriever`, `kb_tool`, `tools`, `llm_with_tools`, and `agent`.
+
+### 1.5 Gemini initialization (on first use)
+
+`tech_support_agent.py` reads at call time:
 
 - `GEMINI_API_KEY` (required for actual model calls);
 - `GEMINI_MODEL` (default `gemini-3.1-flash-lite`);
 - `GEMINI_THINKING_LEVEL` (default `minimal`, empty omits it).
 
-It constructs `llm = ChatGoogleGenerativeAI(...)` with `timeout=60` and `max_retries=2`.
+It constructs `llm = ChatGoogleGenerativeAI(...)` with `timeout=60` and `max_retries=2`,
+cached for the process.
 
-### 1.5 Embedding initialization
+### 1.6 Embedding initialization (on first use)
 
-It constructs `OpenAIEmbeddings` pointed at the Gemini OpenAI-compatible endpoint:
+It constructs embeddings through `build_runtime_embeddings(api_key=GEMINI_API_KEY)`,
+which uses `OpenAIEmbeddings` pointed at the Gemini OpenAI-compatible endpoint:
 
 ```python
-embeddings = OpenAIEmbeddings(
+OpenAIEmbeddings(
     model="gemini-embedding-2",
     base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
     api_key=GEMINI_API_KEY,
@@ -58,7 +70,7 @@ embeddings = OpenAIEmbeddings(
 )
 ```
 
-### 1.6 FAISS loading
+### 1.7 FAISS loading (on first use)
 
 ```python
 vectorstore = FAISS.load_local(
@@ -68,18 +80,15 @@ vectorstore = FAISS.load_local(
 )
 ```
 
-If `faiss_index/` is missing or incompatible with the embedding model, this step raises and the process does not start.
+The runtime also checks index freshness and logs a warning (or refreshes when
+`NEXUS_AUTO_REFRESH_KB=1`). If `faiss_index/` is missing or incompatible with
+the embedding model, this step raises when the vector store is first needed.
 
-### 1.7 Retriever creation
+### 1.8 Retriever and tool registration (on first use)
 
 ```python
 retriever = vectorstore.as_retriever(search_kwargs={"k": 4})
-```
-
-### 1.8 Tool registration
-
-```python
-kb_tool = build_kb_tool(retriever)
+kb_tool = build_runtime_kb_tool(vectorstore, rerank_llm=llm)
 tools = [kb_tool, *DEFAULT_SUPPORT_TOOLS]
 ```
 
@@ -91,7 +100,7 @@ This yields:
 - `update_ticket`
 - `provision_vpn_user`
 
-### 1.9 LangGraph construction
+### 1.9 LangGraph construction (on first use)
 
 ```python
 agent = build_agent(
@@ -104,7 +113,8 @@ agent = build_agent(
 
 `build_agent()` creates structured-output chains, binds tools to the executor, defines the six nodes, wires START/END and conditional edges, and returns `builder.compile()`.
 
-`register_prompt_version(PROMPT_VERSION, config, notes)` is called in a `try/except`; analytics failure does not block startup.
+`register_prompt_version(PROMPT_VERSION, config, notes)` is called in a `try/except`
+when an agent is built; analytics failure does not block startup.
 
 ### 1.10 CLI setup
 
