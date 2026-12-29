@@ -64,8 +64,8 @@ const PIPELINE_STAGES: Array<{ id: string; label: string }> = [
   { id: 'vector', label: 'Final embedding vector' },
 ]
 const DEFAULT_SENTENCES = [
-  'What features does the product include?',
-  'Steps to set up the workspace.',
+  'How do I install the VPN client?',
+  'Steps to set up VPN software.',
   'What is the weather today?',
 ]
 
@@ -229,7 +229,7 @@ function OfflineHashingLab({ dimensions }: { dimensions: number[] }) {
       .sort((left, right) => left - right)
   }, [dimensions])
   const [text, setText] = useState(
-    'Install the desktop app, then review the saved settings.',
+    'Install the VPN client, then reset the saved profile.',
   )
   const [hashDimensions, setHashDimensions] = useState(
     options.includes(128) ? 128 : options[0],

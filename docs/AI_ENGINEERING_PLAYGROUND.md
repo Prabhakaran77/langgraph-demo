@@ -28,10 +28,11 @@ credentials. When `PlaygroundService(runtime=None, platform=None)` is created,
 all sixteen executable modules run with labelled local behaviour. The optional
 platform provider is used only for explicitly requested live model calls.
 
-The old `/api/studio/*` compatibility endpoints are retained for the chat
-inspector and backward compatibility with existing tests; the NEXUS Studio
-navigation no longer calls them. Every Studio module is served by
-`/api/playground/*`.
+RAG Studio remains on its original `/api/studio/rag` backend and
+`RagStudioView` frontend. Every other NEXUS Studio Playground module is served
+by `/api/playground/*`, and the Playground document pipeline never shares
+RAG Studio's storage or session. Other legacy `/api/studio/*` inspector
+endpoints remain for NEXUS Chat and existing regression tests.
 
 ## Architecture
 
@@ -67,7 +68,7 @@ state or requires another module to execute first.
 | 5 | LLM Evaluation & Optimization | `evaluation-optimization` | `labs/evaluation_optimization.py` | Implemented |
 | 6 | Memory & Knowledge Systems | `memory-knowledge` | `labs/memory_knowledge.py` | Implemented |
 | 7 | AI Infrastructure & Performance | `infrastructure-performance` | `labs/infrastructure_performance.py` | Implemented |
-| 8 | RAG Studio | `rag` | `tools/rag.py` | Implemented |
+| 8 | RAG Studio | `rag` | Original `RagStudioView` + `support_agent/studio/rag_lab.py` (`/api/studio/rag`) | Restored / independent |
 | 9 | Agent Workflow | `workflow` | `tools/workflow.py` | Implemented |
 | 10 | Tools Explorer | `tools` | `tools/tool_explorer.py` | Implemented |
 | 11 | LLM Explorer | `llm` | `tools/llm.py` | Implemented |
@@ -278,8 +279,10 @@ fingerprints or secrets are placed in job payloads.
   including execution history, errors, empty states, saved experiments, and a
   document/dataset manager on any module whose schema declares document or
   dataset inputs.
-- `DocumentManager` uploads files (PDF, DOCX, TXT, MD, HTML), shows processing
-  status/pipeline/chunks, deletes documents, and creates/deletes datasets.
+- `DocumentManager` (used by Playground modules) uploads files (PDF, DOCX,
+  TXT, MD, HTML), shows processing status/pipeline/chunks, deletes documents,
+  and creates/deletes datasets. It calls `/api/playground/documents` and never
+  uses RAG Studio's upload store or session APIs.
 - `LabVisualization` keeps the six lab-specific visualizers and adds a generic
   evidence-driven visualization for the ten tools (hits/scores, workflow
   decisions, LLM responses, guardrail findings, saved memory state, evaluation
@@ -343,5 +346,8 @@ labelled synthetic sample inputs. It is marked `offline-local-cpu`,
 - Deterministic rules (agent planning/drafting, summary memory, answer strategy
   transforms, routing) are labelled simulated; live provider calls are optional
   and only used when configured.
-- The legacy `/api/studio/*` service remains for NEXUS Chat's inspector and
-  existing regression tests; it is not used by the NEXUS Studio frontend.
+- RAG Studio keeps its original `RagStudioView` and `/api/studio/rag` backend.
+  Playground modules use `/api/playground/*` only. Both storages and session
+  lifecycles are independent, and regression tests verify clearing one does not
+  clear the other. Other legacy `/api/studio/*` inspector endpoints remain for
+  NEXUS Chat and existing regression tests.

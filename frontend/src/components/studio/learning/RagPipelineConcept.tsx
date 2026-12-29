@@ -42,7 +42,7 @@ function RagFlow({ active }: { active: number }) {
 }
 
 const SAMPLE_CANDIDATES = [
-  { title: 'Product setup guide', base: 0.71, rerank: 0.64 },
+  { title: 'VPN setup guide', base: 0.71, rerank: 0.64 },
   { title: 'Reset instructions', base: 0.68, rerank: 0.91 },
   { title: 'Access policy', base: 0.66, rerank: 0.58 },
   { title: 'Ticket resolution notes', base: 0.61, rerank: 0.79 },

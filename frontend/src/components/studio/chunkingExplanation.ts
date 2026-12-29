@@ -130,7 +130,7 @@ export function strategyExplanation(
           ? `Overlap ${overlapSize} is only applied when a large section has to be split recursively. Small sections stay whole.`
           : 'Overlap is 0, so split sections do not repeat text.',
       ],
-      example: `Example: with size ${windowSize}, a short "Overview" section becomes one chunk; a 5,000-character "Troubleshooting" section is recursively split into chunks of at most ${windowSize} characters.`,
+      example: `Example: with size ${windowSize}, a short "Reset VPN" section becomes one chunk; a 5,000-character "Troubleshooting" section is recursively split into chunks of at most ${windowSize} characters.`,
     }
   }
   if (strategy === 'structure') {
@@ -143,7 +143,7 @@ export function strategyExplanation(
           ? `Overlap ${overlapSize} is applied only inside a block that had to be split recursively. Whole blocks stay intact.`
           : 'Overlap is 0, so split blocks do not repeat text.',
       ],
-      example: `Example: with size ${windowSize}, a 600-character "Getting started" block becomes one chunk; a 4,000-character block is recursively split into chunks of at most ${windowSize} characters.`,
+      example: `Example: with size ${windowSize}, a 600-character "Reset VPN" block becomes one chunk; a 4,000-character block is recursively split into chunks of at most ${windowSize} characters.`,
     }
   }
   if (strategy === 'sliding_window') {

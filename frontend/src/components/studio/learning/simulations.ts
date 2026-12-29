@@ -78,7 +78,7 @@ export interface SamplePoint {
 }
 
 export const SAMPLE_POINTS: SamplePoint[] = [
-  { id: 'A', x: 18, y: 72, label: 'Product setup' },
+  { id: 'A', x: 18, y: 72, label: 'VPN setup' },
   { id: 'B', x: 28, y: 42, label: 'Reset profile' },
   { id: 'C', x: 43, y: 61, label: 'Access policy' },
   { id: 'D', x: 62, y: 34, label: 'MFA prompt' },

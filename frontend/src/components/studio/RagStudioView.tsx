@@ -641,7 +641,7 @@ function RagWorkspace({
                         type="text"
                         value={uploadFilename}
                         onChange={(event) => setUploadFilename(event.target.value)}
-                        placeholder="hr-policy.md"
+                        placeholder="vpn-guide.md"
                         maxLength={160}
                       />
                     </label>
@@ -652,7 +652,7 @@ function RagWorkspace({
                         value={uploadContent}
                         onChange={(event) => setUploadContent(event.target.value)}
                         placeholder={
-                          '# Product Guide\n\nDescribe your product or policy here...'
+                          '# VPN Guide\n\nConnect through the corporate gateway...'
                         }
                       />
                     </label>

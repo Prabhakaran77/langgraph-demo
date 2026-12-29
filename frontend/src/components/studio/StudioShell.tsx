@@ -20,10 +20,10 @@ import {
   MemoryKnowledgeLabView,
   MemoryStateModuleView,
   RagEngineeringLabView,
-  RagStudioModuleView,
   SecurityGuardrailsModuleView,
   ToolsExplorerModuleView,
 } from './LabWorkbench'
+import RagStudioView from './RagStudioView'
 import StudioNav from './StudioNav'
 
 const MODULE_VIEWS: Record<StudioModuleId, ComponentType> = {
@@ -34,7 +34,7 @@ const MODULE_VIEWS: Record<StudioModuleId, ComponentType> = {
   'evaluation-optimization': EvaluationOptimizationLabView,
   'memory-knowledge': MemoryKnowledgeLabView,
   'infrastructure-performance': InfrastructurePerformanceLabView,
-  rag: RagStudioModuleView,
+  rag: RagStudioView,
   workflow: AgentWorkflowModuleView,
   tools: ToolsExplorerModuleView,
   llm: LlmExplorerModuleView,

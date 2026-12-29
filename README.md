@@ -422,7 +422,9 @@ clearly labelled synthetic sample when you select no documents.
   **AI Infrastructure & Performance**) and ten studio tools (**RAG Studio**,
   **Agent Workflow**, **Tools Explorer**, **LLM Explorer**, **Memory & State**,
   **Security & Guardrails**, **Evaluation Lab**, **Execution Tracing**,
-  **Infrastructure**, **Cost & Performance**).
+  **Infrastructure**, **Cost & Performance**). The original **RAG Studio**
+  remains on `/api/studio/rag`; Playground RAG Engineering and the Playground
+  document pipeline use `/api/playground/*` independently.
 - **Shared eight-step workflow** for every module:
   **Learn → Configure → Execute → Visualize → Compare → Evaluate → Debug → Save**.
 - **User-controlled inputs and documents:** upload PDF, DOCX, TXT, MD, or HTML
