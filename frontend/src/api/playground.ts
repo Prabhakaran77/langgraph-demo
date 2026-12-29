@@ -107,6 +107,7 @@ export interface PlaygroundLabMeta {
   tagline: string
   description: string
   icon: string
+  category?: string
   step_labels: string[]
   learn: PlaygroundLearn
   config_fields: PlaygroundConfigField[]
@@ -214,6 +215,12 @@ export interface PlaygroundRun {
   durable?: boolean
   evaluation_score?: number | null
   evaluation_passed?: boolean | null
+  lineage?: {
+    documents?: Array<Record<string, unknown>>
+    dataset?: Record<string, unknown> | null
+    source?: string
+    captured_at?: string
+  }
   result?: PlaygroundResult
 }
 
@@ -446,6 +453,8 @@ export interface PlaygroundDashboard {
     cancelled_runs: number
     active_runs: number
     success_rate: number
+    documents?: number
+    datasets?: number
   }
   status_counts: Record<PlaygroundRunStatus, number>
   labs: PlaygroundDashboardLab[]
@@ -720,6 +729,243 @@ export async function recordPlaygroundProgress(
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(input),
+    }),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Independent documents and datasets
+// ---------------------------------------------------------------------------
+
+export interface PlaygroundPipelineStage {
+  stage: string
+  status: string
+  duration_ms?: number
+  detail: string
+}
+
+export interface PlaygroundDocument {
+  id: string
+  filename: string
+  title: string
+  source_type: string
+  status: string
+  error: string
+  size_bytes: number
+  checksum: string
+  version: number
+  chunk_count: number
+  chunk_strategy: string
+  chunk_size: number
+  chunk_overlap: number
+  embedding_model: string
+  embedding_dimensions: number
+  indexed: boolean
+  metadata: Record<string, unknown>
+  pipeline: PlaygroundPipelineStage[]
+  synthetic: boolean
+  created_at: string
+  updated_at: string
+  text_preview?: string
+  text_truncated?: boolean
+  chunks?: Array<{
+    chunk_id: string
+    document_id: string
+    ordinal: number
+    section: string
+    page: number | null
+    content: string
+    char_count: number
+    token_estimate: number
+    indexed: boolean
+  }>
+}
+
+export interface PlaygroundDocumentsResponse {
+  documents: PlaygroundDocument[]
+  count: number
+  supported_extensions: string[]
+  built_in_samples: Array<{
+    id: string
+    title: string
+    synthetic: boolean
+  }>
+}
+
+export interface PlaygroundDocumentUploadInput {
+  filename: string
+  content?: string
+  content_base64?: string
+  chunk_strategy?: string
+  chunk_size?: number
+  chunk_overlap?: number
+  process_embeddings?: boolean
+}
+
+export interface PlaygroundDocumentQueryResponse {
+  document_id: string
+  query: string
+  strategy: string
+  top_k: number
+  hit_count: number
+  hits: Array<Record<string, unknown>>
+}
+
+export interface PlaygroundDataset {
+  id: string
+  name: string
+  description: string
+  kind: string
+  version: number
+  item_count: number
+  items: Array<{
+    id: string
+    dataset_id: string
+    ordinal: number
+    input: string
+    expected: string
+    context: string
+    expected_terms?: string[]
+    metadata: Record<string, unknown>
+  }>
+  document_ids: string[]
+  created_at: string
+  updated_at: string
+}
+
+export interface PlaygroundDatasetsResponse {
+  datasets: PlaygroundDataset[]
+  count: number
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(
+      ...bytes.subarray(i, Math.min(bytes.length, i + chunkSize)),
+    )
+  }
+  return btoa(binary)
+}
+
+export async function readFileForUpload(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer()
+  return bytesToBase64(new Uint8Array(buffer))
+}
+
+export async function listPlaygroundDocuments(): Promise<PlaygroundDocumentsResponse> {
+  return readJson(await fetch('/api/playground/documents'))
+}
+
+export async function uploadPlaygroundDocument(
+  input: PlaygroundDocumentUploadInput,
+): Promise<{ document: PlaygroundDocument }> {
+  return readJson(
+    await fetch('/api/playground/documents', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    }),
+  )
+}
+
+export async function getPlaygroundDocument(
+  documentId: string,
+  includeChunks = true,
+): Promise<{ document: PlaygroundDocument }> {
+  const query = includeChunks ? '' : '?include_chunks=false'
+  return readJson(
+    await fetch(`/api/playground/documents/${encode(documentId)}${query}`),
+  )
+}
+
+export async function deletePlaygroundDocument(
+  documentId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return readJson(
+    await fetch(`/api/playground/documents/${encode(documentId)}`, {
+      method: 'DELETE',
+    }),
+  )
+}
+
+export async function reprocessPlaygroundDocument(
+  documentId: string,
+  input: {
+    chunk_strategy?: string
+    chunk_size?: number
+    chunk_overlap?: number
+    process_embeddings?: boolean
+  } = {},
+): Promise<{ document: PlaygroundDocument }> {
+  return readJson(
+    await fetch(`/api/playground/documents/${encode(documentId)}/reprocess`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    }),
+  )
+}
+
+export async function queryPlaygroundDocument(
+  documentId: string,
+  input: { query: string; strategy?: string; top_k?: number },
+): Promise<PlaygroundDocumentQueryResponse> {
+  return readJson(
+    await fetch(`/api/playground/documents/${encode(documentId)}/query`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    }),
+  )
+}
+
+export async function listPlaygroundDatasets(): Promise<PlaygroundDatasetsResponse> {
+  return readJson(await fetch('/api/playground/datasets'))
+}
+
+export async function createPlaygroundDataset(input: {
+  name: string
+  description?: string
+  kind?: string
+  items?: unknown
+  document_ids?: string[]
+}): Promise<{ dataset: PlaygroundDataset }> {
+  return readJson(
+    await fetch('/api/playground/datasets', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    }),
+  )
+}
+
+export async function getPlaygroundDataset(
+  datasetId: string,
+): Promise<{ dataset: PlaygroundDataset }> {
+  return readJson(await fetch(`/api/playground/datasets/${encode(datasetId)}`))
+}
+
+export async function attachPlaygroundDatasetDocuments(
+  datasetId: string,
+  documentIds: string[],
+): Promise<{ dataset: PlaygroundDataset }> {
+  return readJson(
+    await fetch(`/api/playground/datasets/${encode(datasetId)}/documents`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ document_ids: documentIds }),
+    }),
+  )
+}
+
+export async function deletePlaygroundDataset(
+  datasetId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return readJson(
+    await fetch(`/api/playground/datasets/${encode(datasetId)}`, {
+      method: 'DELETE',
     }),
   )
 }

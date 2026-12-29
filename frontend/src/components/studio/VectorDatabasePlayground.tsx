@@ -70,7 +70,7 @@ const SQL_EXAMPLES: Array<{ label: string; sql: string }> = [
   },
   {
     label: 'Find text',
-    sql: "SELECT chunk_id, document_name, page, section, content\nFROM upload_vectors\nWHERE content ILIKE '%vpn%'\nLIMIT 10",
+    sql: "SELECT chunk_id, document_name, page, section, content\nFROM upload_vectors\nWHERE content ILIKE '%policy%'\nLIMIT 10",
   },
   {
     label: 'Experiment records',
@@ -249,7 +249,7 @@ export default function VectorDatabasePlayground({
   const experimentRecords = experiments.data?.experiments ?? []
   const allRecords = [...uploadRecords, ...experimentRecords]
 
-  const [searchQuery, setSearchQuery] = useState('How do I reset the VPN client?')
+  const [searchQuery, setSearchQuery] = useState('How do I reset my workspace settings?')
   const [searchTopK, setSearchTopK] = useState('5')
   const [searchMetric, setSearchMetric] = useState('cosine')
   const [searchDocument, setSearchDocument] = useState(

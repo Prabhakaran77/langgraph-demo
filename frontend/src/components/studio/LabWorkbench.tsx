@@ -11,12 +11,16 @@ import {
   executePlaygroundLab,
   getPlaygroundLab,
   getPlaygroundRun,
+  listPlaygroundDatasets,
+  listPlaygroundDocuments,
   recordPlaygroundProgress,
   updatePlaygroundExperiment,
 } from '../../api/playground'
 import type {
   PlaygroundComparison,
   PlaygroundConfigField,
+  PlaygroundDataset,
+  PlaygroundDocument,
   PlaygroundExecuteResponse,
   PlaygroundExperiment,
   PlaygroundLabDetail,
@@ -28,6 +32,7 @@ import type {
 import { asRecord, formatMetricValue, PLAYGROUND_STEPS } from '../../lib/playground'
 import { humanizeKey } from '../../lib/studio'
 import Icon from '../Icon'
+import DocumentManager from './DocumentManager'
 import LabVisualization, { VisualizationMeta } from './LabVisualization'
 import { ComparisonPanel } from './PlaygroundCompare'
 import {
@@ -69,12 +74,85 @@ function ConfigFieldInput({
   field,
   value,
   onChange,
+  documents = [],
+  datasets = [],
 }: {
   field: PlaygroundConfigField
   value: unknown
   onChange: (value: unknown) => void
+  documents?: PlaygroundDocument[]
+  datasets?: PlaygroundDataset[]
 }) {
   const fieldId = `pg-field-${field.key}`
+  if (field.type === 'documents') {
+    const selected = Array.isArray(value) ? value.map((item) => String(item)) : []
+    return (
+      <div className="studio__field pg-field" id={fieldId}>
+        <span>{field.label}</span>
+        {documents.length ? (
+          <div className="pg-select-list">
+            {documents.map((document) => {
+              const checked = selected.includes(document.id)
+              return (
+                <label
+                  key={document.id}
+                  className={
+                    checked
+                      ? 'pg-select-item pg-select-item--selected'
+                      : 'pg-select-item'
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => {
+                      const next = checked
+                        ? selected.filter((id) => id !== document.id)
+                        : [...selected, document.id]
+                      onChange(next)
+                    }}
+                  />
+                  <span>
+                    <strong>{document.title || document.filename}</strong>
+                    <small>
+                      {document.source_type} · {document.chunk_count} chunk(s) ·{' '}
+                      {document.status}
+                    </small>
+                  </span>
+                </label>
+              )
+            })}
+          </div>
+        ) : (
+          <small className="pg-field__help">
+            No uploaded documents yet. Upload one in the Documents panel below,
+            or leave empty to use the labelled synthetic sample.
+          </small>
+        )}
+        {field.help ? <small className="pg-field__help">{field.help}</small> : null}
+      </div>
+    )
+  }
+  if (field.type === 'dataset') {
+    return (
+      <label className="studio__field pg-field" htmlFor={fieldId}>
+        <span>{field.label}</span>
+        <select
+          id={fieldId}
+          value={String(value ?? '')}
+          onChange={(event) => onChange(event.target.value)}
+        >
+          <option value="">None (paste cases or use sample)</option>
+          {datasets.map((dataset) => (
+            <option key={dataset.id} value={dataset.id}>
+              {dataset.name} ({dataset.item_count ?? dataset.items?.length ?? 0} case(s))
+            </option>
+          ))}
+        </select>
+        {field.help ? <small className="pg-field__help">{field.help}</small> : null}
+      </label>
+    )
+  }
   if (field.type === 'toggle') {
     return (
       <label className="pg-toggle" htmlFor={fieldId}>
@@ -240,6 +318,8 @@ export default function LabWorkbench({ labId }: { labId: string }) {
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [fallbackReason, setFallbackReason] = useState('')
+  const [documents, setDocuments] = useState<PlaygroundDocument[]>([])
+  const [datasets, setDatasets] = useState<PlaygroundDataset[]>([])
 
   const [compareMode, setCompareMode] = useState<'runs' | 'experiments'>(
     'runs',
@@ -261,6 +341,30 @@ export default function LabWorkbench({ labId }: { labId: string }) {
   )
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+
+  const loadInputs = useCallback(() => {
+    Promise.all([listPlaygroundDocuments(), listPlaygroundDatasets()])
+      .then(([documentResponse, datasetResponse]) => {
+        setDocuments(documentResponse.documents)
+        setDatasets(datasetResponse.datasets)
+      })
+      .catch(() => {
+        // Document management is optional; individual labs still work with
+        // their clearly labelled synthetic samples or pasted inputs.
+      })
+  }, [])
+
+  useEffect(() => {
+    loadInputs()
+  }, [loadInputs, labId])
+
+  const supportsDocuments = useMemo(
+    () =>
+      (lab?.config_fields ?? []).some(
+        (item) => item.type === 'documents' || item.type === 'dataset',
+      ),
+    [lab],
+  )
 
   const defaultConfig = useMemo(
     () => ({ ...(lab?.default_config ?? {}) }),
@@ -636,7 +740,7 @@ export default function LabWorkbench({ labId }: { labId: string }) {
 
   const header = (
     <StudioViewHeader
-      eyebrow="AI Engineering Lab"
+      eyebrow={lab?.category === 'studio_tool' ? 'NEXUS Studio Tool' : 'AI Engineering Lab'}
       title={lab?.label ?? fallbackTitle}
       description={
         lab?.tagline ??
@@ -748,6 +852,17 @@ export default function LabWorkbench({ labId }: { labId: string }) {
               ))}
             </div>
           </section>
+          {supportsDocuments ? (
+            <DocumentManager
+              documents={documents}
+              datasets={datasets}
+              onReload={loadInputs}
+              onNotice={(message, error) => {
+                if (error) setActionError(message)
+                else setNotice(message)
+              }}
+            />
+          ) : null}
           <section className="pg-panel">
             <div className="pg-panel__head">
               <h3>Configuration</h3>
@@ -768,6 +883,8 @@ export default function LabWorkbench({ labId }: { labId: string }) {
                   key={field.key}
                   field={field}
                   value={config[field.key] ?? field.default}
+                  documents={documents}
+                  datasets={datasets}
                   onChange={(value) =>
                     setConfigOverrides((previous) => ({
                       ...previous,
@@ -969,6 +1086,43 @@ export default function LabWorkbench({ labId }: { labId: string }) {
                 <PrimaryMetricCard metric={selectedResult.primary_metric} />
               </div>
               <VisualizationMeta result={selectedResult} />
+              <div className="pg-badge-row">
+                <span className="pg-muted">Inputs used:</span>
+                {(selectedRun.lineage?.documents ?? []).map((raw, index) => {
+                  const document = asRecord(raw)
+                  return (
+                    <StudioPill key={`${String(document.id ?? index)}`}>
+                      {String(
+                        document.title ||
+                          document.filename ||
+                          document.id ||
+                          'document',
+                      )}
+                      {document.version !== undefined
+                        ? ` v${String(document.version)}`
+                        : ''}
+                    </StudioPill>
+                  )
+                })}
+                {selectedRun.lineage?.dataset ? (
+                  <StudioPill>
+                    dataset{' '}
+                    {String(
+                      asRecord(selectedRun.lineage.dataset).name ??
+                        asRecord(selectedRun.lineage.dataset).id ??
+                        'selected',
+                    )}
+                  </StudioPill>
+                ) : null}
+                {!selectedRun.lineage?.documents?.length &&
+                !selectedRun.lineage?.dataset ? (
+                  <StudioPill>
+                    {asRecord(selectedResult.result).synthetic === true
+                      ? 'Labelled synthetic sample'
+                      : 'Direct inputs / no documents'}
+                  </StudioPill>
+                ) : null}
+              </div>
               <LabVisualization labId={labId} result={selectedResult} />
             </section>
           ) : selectedRun && activeSelected ? (
@@ -1469,4 +1623,44 @@ export function MemoryKnowledgeLabView() {
 
 export function InfrastructurePerformanceLabView() {
   return <LabWorkbench labId="infrastructure-performance" />
+}
+
+export function RagStudioModuleView() {
+  return <LabWorkbench labId="rag" />
+}
+
+export function AgentWorkflowModuleView() {
+  return <LabWorkbench labId="workflow" />
+}
+
+export function ToolsExplorerModuleView() {
+  return <LabWorkbench labId="tools" />
+}
+
+export function LlmExplorerModuleView() {
+  return <LabWorkbench labId="llm" />
+}
+
+export function MemoryStateModuleView() {
+  return <LabWorkbench labId="memory" />
+}
+
+export function SecurityGuardrailsModuleView() {
+  return <LabWorkbench labId="security" />
+}
+
+export function EvaluationLabModuleView() {
+  return <LabWorkbench labId="evaluation" />
+}
+
+export function ExecutionTracingModuleView() {
+  return <LabWorkbench labId="tracing" />
+}
+
+export function InfrastructureModuleView() {
+  return <LabWorkbench labId="infrastructure" />
+}
+
+export function CostPerformanceModuleView() {
+  return <LabWorkbench labId="analytics" />
 }

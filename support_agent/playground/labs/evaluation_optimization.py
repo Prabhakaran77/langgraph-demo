@@ -1,27 +1,26 @@
 """Lab 4 - LLM Evaluation & Optimization.
 
-Runs deterministic answer-quality strategy comparisons over the repository's
-answer fixture and/or the provisional retrieval gold set, applies configurable
-release-gate thresholds, and explains per-case failures with suggestions.
-The strategy perturbations are deterministic teaching transforms, not live LLM
-outputs; metrics are actually computed locally with platform.evaluation.
+Evaluates user-provided test cases or a saved dataset with deterministic
+answer strategies and local retrieval strategies. The built-in synthetic
+sample is only used when the user supplies no dataset or test cases, and it is
+always labelled as synthetic. No domain-specific fixtures are loaded.
 """
 
 from __future__ import annotations
 
-import json
 import re
 import time
-from pathlib import Path
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from ...db import PROJECT_ROOT
 from ...platform.evaluation import AnswerCase, evaluate_answers, release_gate
 from ...rag.access import RetrievalAccess, ensure_retrieval_access
 from ..common import (
     as_choice,
+    as_dataset_id,
+    as_document_ids,
     as_float,
     as_int,
+    as_str,
     elapsed_ms,
     envelope,
     evaluation_result,
@@ -32,99 +31,114 @@ from ..common import (
     round4,
     trace_step,
 )
-from ..errors import PlaygroundUnavailableError, PlaygroundValidationError
-from .rag_engineering import STRATEGIES as RETRIEVAL_STRATEGIES
-from .rag_engineering import (
-    _load_variants,
-    _run_gold,
+from ..document_store import ensure_document_service
+from ..documents import (
+    RETRIEVAL_STRATEGIES,
+    dataset_expected_terms,
+    evaluate_retrieval,
+    parse_dataset_items,
+    retrieve_chunks,
 )
+from ..errors import PlaygroundValidationError
 
 LAB_ID = "evaluation-optimization"
 
 ANSWER_SCOPES = ("answers", "retrieval", "both")
 ANSWER_STRATEGIES = ("reference", "concise", "extractive", "embellished")
 
+_STRATEGY_OPTIONS = options(
+    [
+        ("reference", "Reference expected answer"),
+        ("concise", "Concise truncation (first 8 words)"),
+        ("extractive", "Extractive sentence from context"),
+        ("embellished", "Embellished with unsupported claims"),
+    ]
+)
+_RETRIEVAL_OPTIONS = options(
+    [
+        ("bm25", "Sparse BM25 lexical baseline"),
+        ("dense", "Dense hash embeddings (offline deterministic)"),
+        ("hybrid", "Hybrid dense + sparse fusion"),
+        ("hybrid_rerank", "Hybrid with lexical reranking"),
+    ]
+)
+
 LAB_FIELDS = [
     field(
         "dataset_scope",
-        "Evaluation dataset",
+        "Evaluation scope",
         "select",
         "both",
         options=options(
             [
-                ("answers", "Answer-quality fixture (5 cases)"),
-                ("retrieval", "Retrieval gold set (30 provisional cases)"),
-                ("both", "Both answer and retrieval datasets"),
+                ("answers", "Answer-quality evaluation"),
+                ("retrieval", "Retrieval evaluation"),
+                ("both", "Both answers and retrieval"),
             ]
         ),
+        help_text="Which measurements to run over the selected test cases.",
+    ),
+    field(
+        "dataset_id",
+        "Saved dataset",
+        "dataset",
+        "",
         help_text=(
-            "Answer cases are transformed by deterministic strategies; retrieval "
-            "cases run the repository's local offline retrievers."
+            "Optional saved dataset created in the Document & Dataset manager. "
+            "Leave empty to use pasted test cases or the labelled synthetic sample."
+        ),
+    ),
+    field(
+        "document_ids",
+        "Knowledge documents",
+        "documents",
+        [],
+        help_text=(
+            "Optional uploaded documents used to retrieve context for each test case."
+        ),
+    ),
+    field(
+        "test_cases",
+        "Test cases (optional JSON or 'question | expected answer' lines)",
+        "textarea",
+        "",
+        placeholder='[{"input": "question", "expected": "expected answer", "context": "optional context"}]',
+        help_text=(
+            "Define your own cases. When empty, the saved dataset or the "
+            "clearly labelled synthetic sample is used."
         ),
     ),
     field(
         "baseline_strategy",
         "Baseline answer strategy",
         "select",
-        "concise",
-        options=options(
-            [
-                ("reference", "Reference fixture answer"),
-                ("concise", "Concise truncation (first 8 words)"),
-                ("extractive", "Extractive context sentence"),
-                ("embellished", "Embellished with unsupported claims"),
-            ]
-        ),
-        help_text="Deterministic baseline transformation applied to each answer fixture case.",
+        "reference",
+        options=_STRATEGY_OPTIONS,
+        help_text="Deterministic baseline transformation applied to each case.",
     ),
     field(
         "candidate_strategy",
         "Candidate answer strategy",
         "select",
         "extractive",
-        options=options(
-            [
-                ("reference", "Reference fixture answer"),
-                ("concise", "Concise truncation (first 8 words)"),
-                ("extractive", "Extractive context sentence"),
-                ("embellished", "Embellished with unsupported claims"),
-            ]
-        ),
-        help_text="Deterministic candidate transformation compared against the baseline.",
+        options=_STRATEGY_OPTIONS,
+        help_text="Deterministic candidate transformation compared against baseline.",
     ),
     field(
         "retrieval_baseline",
         "Baseline retriever",
         "select",
-        "dense_baseline",
-        options=options(
-            [
-                ("bm25_baseline", "BM25 lexical baseline"),
-                ("dense_baseline", "Dense hash baseline (offline fake embeddings)"),
-                ("hybrid", "Hybrid dense + BM25 with reranking"),
-                ("hybrid_rewrite", "Hybrid with synonym rewrite"),
-                ("nexus_agentic", "NEXUS agentic pipeline"),
-                ("nexus_graph", "NEXUS graph pipeline"),
-            ]
-        ),
-        help_text="Retriever evaluated as the baseline on the provisional gold set.",
+        "bm25",
+        options=_RETRIEVAL_OPTIONS,
+        help_text="Retriever evaluated as the baseline.",
     ),
     field(
         "retrieval_candidate",
         "Candidate retriever",
         "select",
-        "hybrid",
-        options=options(
-            [
-                ("bm25_baseline", "BM25 lexical baseline"),
-                ("dense_baseline", "Dense hash baseline (offline fake embeddings)"),
-                ("hybrid", "Hybrid dense + BM25 with reranking"),
-                ("hybrid_rewrite", "Hybrid with synonym rewrite"),
-                ("nexus_agentic", "NEXUS agentic pipeline"),
-                ("nexus_graph", "NEXUS graph pipeline"),
-            ]
-        ),
-        help_text="Retriever evaluated as the candidate on the provisional gold set.",
+        "hybrid_rerank",
+        options=_RETRIEVAL_OPTIONS,
+        help_text="Retriever evaluated as the candidate.",
     ),
     field(
         "min_faithfulness",
@@ -140,21 +154,24 @@ LAB_FIELDS = [
         "max_high_risk_ratio",
         "Maximum high-risk ratio",
         "number",
-        0.0,
+        0.25,
         minimum=0.0,
         maximum=1.0,
         step=0.05,
-        help_text="Release gate rejects the candidate when high hallucination-risk cases exceed this ratio.",
+        help_text=(
+            "Release gate rejects the candidate when high hallucination-risk cases "
+            "exceed this ratio."
+        ),
     ),
     field(
         "min_recall",
-        "Minimum Recall@5",
+        "Minimum Recall@k",
         "number",
-        0.65,
+        0.5,
         minimum=0.0,
         maximum=1.0,
         step=0.05,
-        help_text="Release gate requires retrieval Recall@5 at or above this threshold when retrieval data runs.",
+        help_text="Release gate requires retrieval recall at or above this threshold.",
     ),
     field(
         "top_k",
@@ -164,7 +181,7 @@ LAB_FIELDS = [
         minimum=1,
         maximum=10,
         step=1,
-        help_text="Top-k cutoff for retrieval gold-set evaluation.",
+        help_text="Top-k cutoff for retrieval evaluation.",
     ),
 ]
 
@@ -175,9 +192,9 @@ LAB_META = {
     "label": "LLM Evaluation & Optimization",
     "tagline": "Measure quality, gate releases, and target fixes",
     "description": (
-        "Compare baseline and candidate answer/retrieval strategies with "
-        "deterministic local evaluators, configurable release gates, per-case "
-        "failure inspection, and concrete optimization suggestions."
+        "Evaluate your own test cases or saved datasets with deterministic answer "
+        "strategies and local retrieval strategies, apply a configurable release "
+        "gate, and inspect per-case failures with optimization suggestions."
     ),
     "icon": "check",
     "step_labels": [
@@ -214,22 +231,22 @@ LAB_META = {
                     "A gate converts metrics into a pass/fail decision with explicit "
                     "thresholds. Raising minimum faithfulness or lowering the allowed "
                     "high-risk ratio makes a gate stricter; retrieval recall is "
-                    "checked when the retrieval gold set is included."
+                    "checked when retrieval data is included."
                 ),
             },
             {
-                "title": "Optimization loop",
+                "title": "Bring your own cases",
                 "body": (
-                    "Inspect failed cases, identify whether the cause is unsupported "
-                    "wording, missing expected concepts, relevance drift, or retrieval "
-                    "misses, then change one configuration knob and re-run the comparison."
+                    "Paste cases inline, select a saved dataset, or attach uploaded "
+                    "documents. Context is retrieved from your documents when a case "
+                    "does not provide its own context."
                 ),
             },
         ],
         "evidence_guide": [
-            "Actual: metric computation by platform.evaluation and local gold-set evaluation.",
+            "Actual: metric computation by platform.evaluation and local retrieval evaluation.",
             "Simulated: baseline/candidate answer text produced by deterministic teaching transforms.",
-            "Offline deterministic: dense/hybrid retrievers use FakeEmbeddingProvider hash vectors, not neural embeddings.",
+            "Offline deterministic: dense/hybrid retrieval uses hash embeddings, not neural embeddings.",
         ],
     },
     "config_fields": LAB_FIELDS,
@@ -244,7 +261,7 @@ LAB_META = {
         {
             "id": "answer-regression",
             "label": "Catch a hallucination regression",
-            "description": "Baseline reference answers versus embellished candidate answers.",
+            "description": "Reference answers versus embellished candidate answers.",
             "config": {
                 "dataset_scope": "answers",
                 "baseline_strategy": "reference",
@@ -264,27 +281,29 @@ LAB_META = {
         {
             "id": "retrieval-only",
             "label": "Retrieval benchmark only",
-            "description": "Compare dense hash baseline with the agentic NEXUS pipeline.",
+            "description": "Compare sparse BM25 with hybrid reranking.",
             "config": {
                 "dataset_scope": "retrieval",
-                "retrieval_baseline": "dense_baseline",
-                "retrieval_candidate": "nexus_agentic",
+                "retrieval_baseline": "bm25",
+                "retrieval_candidate": "hybrid_rerank",
             },
         },
     ],
     "capabilities": [
+        "User-defined test cases, saved datasets, and uploaded documents",
         "Deterministic answer strategy transformations and metric evaluation",
         "Platform release_gate with configurable thresholds",
-        "Retrieval gold-set evaluation via experiments.rag.gold",
-        "Per-case failure taxonomy and optimization suggestions",
+        "Sparse/dense/hybrid retrieval evaluation and per-case failure analysis",
     ],
     "notes": [
-        "Answer strategies are deterministic teaching transforms over fixture answers, not generations from a live model.",
-        "The 5-case answer fixture and 30-case retrieval gold set are provisional fixtures; labels_reviewed is false for retrieval.",
-        "Dense/hybrid retrieval uses FakeEmbeddingProvider hash vectors and is not semantic-quality evidence.",
+        "Answer strategies are deterministic teaching transforms over expected answers, not generations from a live model.",
+        "The built-in sample dataset and sample documents are synthetic and clearly labelled.",
+        "Dense/hybrid retrieval uses deterministic offline hash embeddings and is not semantic-quality evidence.",
     ],
 }
 
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 _STOPWORDS = {
     "the",
     "a",
@@ -306,8 +325,6 @@ _STOPWORDS = {
     "it",
     "after",
 }
-_WORD_RE = re.compile(r"[a-z0-9]+")
-_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 def normalize_config(config: Mapping[str, Any]) -> Dict[str, Any]:
@@ -315,27 +332,28 @@ def normalize_config(config: Mapping[str, Any]) -> Dict[str, Any]:
         raise PlaygroundValidationError("config must be an object.")
     reject_unknown(config, LAB_DEFAULTS)
     merged = {**LAB_DEFAULTS, **dict(config)}
-    retrieval_baseline = as_choice(
-        merged.get("retrieval_baseline"),
-        "retrieval_baseline",
-        RETRIEVAL_STRATEGIES,
-    )
-    retrieval_candidate = as_choice(
-        merged.get("retrieval_candidate"),
-        "retrieval_candidate",
-        RETRIEVAL_STRATEGIES,
-    )
     scope = as_choice(merged.get("dataset_scope"), "dataset_scope", ANSWER_SCOPES)
     return {
         "dataset_scope": scope,
+        "dataset_id": as_dataset_id(merged.get("dataset_id")),
+        "document_ids": as_document_ids(merged.get("document_ids")),
+        "test_cases": as_str(
+            merged.get("test_cases"), "test_cases", min_len=0, max_len=20_000
+        ),
         "baseline_strategy": as_choice(
             merged.get("baseline_strategy"), "baseline_strategy", ANSWER_STRATEGIES
         ),
         "candidate_strategy": as_choice(
             merged.get("candidate_strategy"), "candidate_strategy", ANSWER_STRATEGIES
         ),
-        "retrieval_baseline": retrieval_baseline,
-        "retrieval_candidate": retrieval_candidate,
+        "retrieval_baseline": as_choice(
+            merged.get("retrieval_baseline"), "retrieval_baseline", RETRIEVAL_STRATEGIES
+        ),
+        "retrieval_candidate": as_choice(
+            merged.get("retrieval_candidate"),
+            "retrieval_candidate",
+            RETRIEVAL_STRATEGIES,
+        ),
         "min_faithfulness": as_float(
             merged.get("min_faithfulness"),
             "min_faithfulness",
@@ -355,78 +373,180 @@ def normalize_config(config: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _strategy_answer(case: Mapping[str, Any], strategy: str) -> str:
-    answer = str(case.get("answer") or "").strip()
-    context = str(case.get("context") or "").strip()
-    question = str(case.get("question") or "").strip()
+def _best_sentence(context: str, question: str) -> str:
+    sentences = [
+        part.strip() for part in _SENTENCE_RE.split(str(context or "")) if part.strip()
+    ]
+    if not sentences:
+        return ""
+    query_terms = set(_WORD_RE.findall(question.casefold())) - _STOPWORDS
+    return max(
+        sentences,
+        key=lambda sentence: (
+            len(query_terms & set(_WORD_RE.findall(sentence.casefold()))),
+            -sentences.index(sentence),
+        ),
+    )
+
+
+def _strategy_answer(
+    case: Mapping[str, Any], strategy: str, context: str = ""
+) -> str:
+    expected = str(
+        case.get("expected") or case.get("expected_answer") or ""
+    ).strip()
+    effective_context = str(context or case.get("context") or "").strip()
+    question = str(case.get("input") or case.get("question") or "")
     if strategy == "reference":
-        return answer
+        return expected
     if strategy == "concise":
-        first = _SENTENCE_RE.split(answer)[0] if answer else ""
+        first = _SENTENCE_RE.split(expected)[0] if expected else ""
         return " ".join(first.split()[:8])
     if strategy == "extractive":
-        sentences = [part.strip() for part in _SENTENCE_RE.split(context) if part.strip()]
-        if not sentences:
-            return ""
-        query_terms = set(_WORD_RE.findall(question.casefold())) - _STOPWORDS
-        best = max(
-            sentences,
-            key=lambda sentence: len(
-                query_terms & set(_WORD_RE.findall(sentence.casefold()))
-            ),
-        )
-        return best
+        sentence = _best_sentence(effective_context, question)
+        if not sentence:
+            return " ".join(expected.split()[:12])
+        return sentence
     if strategy == "embellished":
         return (
-            answer
-            + " This always works for every employee and requires no verification."
+            expected
+            + " This always works for every situation and requires no verification."
         ).strip()
     raise PlaygroundValidationError(f"unsupported answer strategy: {strategy}")
 
 
-def _load_answer_cases(root: Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    path = root / "experiments" / "eval" / "answer_cases_v1.json"
-    if not path.exists():
-        raise PlaygroundUnavailableError(
-            "Answer evaluation fixture is missing from the repository."
+def _resolve_inputs(
+    access: RetrievalAccess,
+    cfg: Mapping[str, Any],
+    documents: Any,
+) -> Dict[str, Any]:
+    documents = ensure_document_service(documents)
+    source = "builtin_sample"
+    synthetic = True
+    dataset_info: Optional[Dict[str, Any]] = None
+    documents_meta: List[Dict[str, Any]] = []
+    chunks: List[Dict[str, Any]] = []
+    items: List[Dict[str, Any]] = []
+
+    if cfg["test_cases"].strip():
+        items = parse_dataset_items(cfg["test_cases"])
+        source = "inline_test_cases"
+        synthetic = False
+        if cfg["document_ids"]:
+            context = documents.resolve_context(
+                access,
+                document_ids=cfg["document_ids"],
+                include_samples_when_empty=False,
+            )
+            chunks = list(context["chunks"])
+            documents_meta = [
+                {"id": doc["id"], "title": doc["title"], "filename": doc["filename"]}
+                for doc in context["documents"]
+            ]
+    elif cfg["dataset_id"]:
+        context = documents.resolve_context(
+            access,
+            dataset_id=cfg["dataset_id"],
+            document_ids=cfg["document_ids"],
+            include_samples_when_empty=False,
         )
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise PlaygroundUnavailableError(
-            f"Answer evaluation fixture could not be read ({type(exc).__name__})."
-        ) from exc
-    raw_cases = payload.get("cases") if isinstance(payload, Mapping) else None
-    cases = [dict(item) for item in (raw_cases or []) if isinstance(item, Mapping)]
-    if not cases:
-        raise PlaygroundUnavailableError(
-            "Answer evaluation fixture contains no usable cases."
+        items = list(context["items"])
+        chunks = list(context["chunks"])
+        documents_meta = [
+            {"id": doc["id"], "title": doc["title"], "filename": doc["filename"]}
+            for doc in context["documents"]
+        ]
+        dataset_info = {
+            "id": (context["dataset"] or {}).get("id"),
+            "name": (context["dataset"] or {}).get("name"),
+            "item_count": len(items),
+        }
+        source = "saved_dataset"
+        synthetic = False
+        if not items:
+            raise PlaygroundValidationError(
+                "The selected dataset contains no test cases."
+            )
+    else:
+        context = documents.resolve_context(
+            access,
+            document_ids=cfg["document_ids"],
+            include_samples_when_empty=True,
         )
-    return dict(payload), cases
+        items = list(context["items"])
+        chunks = list(context["chunks"])
+        documents_meta = [
+            {
+                "id": doc["id"],
+                "title": doc["title"],
+                "filename": doc["filename"],
+                "synthetic": bool(doc.get("synthetic")),
+            }
+            for doc in context["documents"]
+        ]
+        dataset_info = {
+            "id": (context["dataset"] or {}).get("id"),
+            "name": (context["dataset"] or {}).get("name"),
+            "item_count": len(items),
+        }
+
+    enriched: List[Dict[str, Any]] = []
+    for item in items:
+        question = str(item.get("input") or item.get("question") or "")
+        context_text = str(item.get("context") or "").strip()
+        if not context_text and chunks:
+            raw_hits = retrieve_chunks(
+                chunks, question, strategy="hybrid", top_k=int(cfg["top_k"])
+            )
+            context_text = "\n".join(
+                str(hit.get("content") or "") for hit in raw_hits[:3]
+            )
+        enriched.append(
+            {
+                "input": question,
+                "expected": str(
+                    item.get("expected") or item.get("expected_answer") or ""
+                ),
+                "context": context_text,
+                "expected_terms": dataset_expected_terms(item),
+            }
+        )
+    if not enriched:
+        raise PlaygroundValidationError("No usable evaluation test cases found.")
+    return {
+        "items": enriched,
+        "chunks": chunks,
+        "documents": documents_meta,
+        "dataset": dataset_info,
+        "source": source,
+        "synthetic": synthetic,
+    }
 
 
 def _evaluate_answer_strategy(
     cases: Sequence[Mapping[str, Any]], strategy: str
 ) -> Dict[str, Any]:
-    answer_cases = [
-        AnswerCase(
-            question=str(case.get("question") or ""),
-            answer=_strategy_answer(case, strategy),
-            context=str(case.get("context") or ""),
-            expected_terms=tuple(
-                str(term) for term in (case.get("expected_terms") or [])
-            ),
-        )
+    answers = [
+        _strategy_answer(case, strategy, str(case.get("context") or ""))
         for case in cases
     ]
+    answer_cases = [
+        AnswerCase(
+            question=str(case.get("input") or ""),
+            answer=answers[index],
+            context=str(case.get("context") or ""),
+            expected_terms=tuple(case.get("expected_terms") or ()),
+        )
+        for index, case in enumerate(cases)
+    ]
     report = evaluate_answers(answer_cases)
-    transformed = [_strategy_answer(case, strategy) for case in cases]
     risks = dict(report.get("hallucination_risk") or {})
     case_count = max(1, int(report.get("cases") or 0))
     return {
         "strategy": strategy,
         "report": report,
-        "answers": transformed,
+        "metrics": dict(report.get("metrics") or {}),
+        "answers": answers,
         "high_risk_ratio": round4(float(risks.get("high", 0)) / case_count),
         "risk_counts": risks,
     }
@@ -437,6 +557,7 @@ def _suggestions_for(
     risk: str,
     metrics: Mapping[str, Any],
     expected_terms: Sequence[str],
+    answer: str = "",
 ) -> List[str]:
     suggestions: List[str] = []
     if risk in {"high", "medium"}:
@@ -448,11 +569,9 @@ def _suggestions_for(
             "Keep answer claims aligned with sentences that actually appear in the context."
         )
     if float(metrics.get("expected_coverage") or 0.0) < 0.5:
+        answer_terms = set(_WORD_RE.findall(str(answer or "").casefold()))
         missing = [
-            term
-            for term in expected_terms
-            if term.casefold()
-            not in set(_WORD_RE.findall(str(metrics.get("answer", "")).casefold()))
+            term for term in expected_terms if term.casefold() not in answer_terms
         ]
         suggestions.append(
             "Cover the required expected concepts"
@@ -480,7 +599,9 @@ def _answer_section(
     base_metrics = dict(baseline["report"].get("metrics") or {})
     cand_metrics = dict(candidate["report"].get("metrics") or {})
     deltas = {
-        key: round4(float(cand_metrics.get(key, 0.0)) - float(base_metrics.get(key, 0.0)))
+        key: round4(
+            float(cand_metrics.get(key, 0.0)) - float(base_metrics.get(key, 0.0))
+        )
         for key in ("faithfulness", "relevance", "expected_coverage")
     }
     case_rows: List[Dict[str, Any]] = []
@@ -504,16 +625,16 @@ def _answer_section(
             base_row.get("faithfulness") or 0.0
         ) - 0.05:
             reasons.append("regressed_vs_baseline")
-        expected_terms = [str(term) for term in (raw.get("expected_terms") or [])]
-        suggestion_input = {**cand_row, "answer": candidate["answers"][index]}
+        expected_terms = list(raw.get("expected_terms") or [])
         suggestions = _suggestions_for(
             risk=risk,
-            metrics=suggestion_input,
+            metrics={**cand_row, "answer": candidate["answers"][index]},
             expected_terms=expected_terms,
+            answer=candidate["answers"][index],
         )
         row = {
             "index": index + 1,
-            "question": str(raw.get("question") or ""),
+            "question": str(raw.get("input") or ""),
             "expected_terms": expected_terms,
             "baseline_answer": baseline["answers"][index],
             "candidate_answer": candidate["answers"][index],
@@ -527,183 +648,117 @@ def _answer_section(
         if reasons:
             failures.append(
                 {
-                    "case": index + 1,
+                    "index": index + 1,
                     "question": row["question"],
                     "reasons": reasons,
-                    "risk": risk,
                     "suggestions": suggestions,
                 }
             )
     return {
-        "baseline": {
-            "strategy": baseline_strategy,
-            "metrics": base_metrics,
-            "risk_counts": baseline["risk_counts"],
-            "high_risk_ratio": baseline["high_risk_ratio"],
-            "answers": baseline["answers"],
-            "per_case": base_cases,
-        },
-        "candidate": {
-            "strategy": candidate_strategy,
-            "metrics": cand_metrics,
-            "risk_counts": candidate["risk_counts"],
-            "high_risk_ratio": candidate["high_risk_ratio"],
-            "answers": candidate["answers"],
-            "per_case": cand_cases,
-        },
+        "available": True,
+        "strategy": candidate_strategy,
+        "baseline": baseline,
+        "candidate": candidate,
         "deltas": deltas,
         "cases": case_rows,
         "failures": failures,
-        "passed_cases": sum(1 for row in case_rows if row["passed"]),
-        "case_count": len(case_rows),
+        "passed_cases": len(cases) - len(failures),
+        "case_count": len(cases),
     }
 
 
 def _retrieval_metrics(summary: Mapping[str, Any]) -> Dict[str, Any]:
-    def pick(*keys: str) -> Any:
-        for key in keys:
-            if key in summary and summary[key] is not None:
-                return summary[key]
-        return 0.0
-
     return {
-        "recall_at_1": round4(pick("recall_at_1", "recall@1")),
-        "recall_at_3": round4(pick("recall_at_3", "recall@3")),
-        "recall_at_5": round4(pick("recall_at_5", "recall@5")),
-        "mrr": round4(pick("mrr")),
-        "ndcg_at_5": round4(pick("ndcg_at_5", "ndcg@5")),
-        "context_precision": round4(pick("context_precision")),
-        "leakage_cases": int(pick("leakage_cases")),
-        "zero_hit_rate": round4(pick("zero_hit_rate")),
-        "cases": int(pick("cases")),
+        "cases": int(summary.get("cases") or 0),
+        "hits": int(summary.get("hits") or 0),
+        "hit_rate": round4(summary.get("hit_rate") or 0.0),
+        "recall_at_5": round4(summary.get("recall_at_k") or 0.0),
+        "recall_at_k": round4(summary.get("recall_at_k") or 0.0),
+        "mrr": round4(summary.get("mrr") or 0.0),
+        "leakage_cases": 0,
+        "zero_hit_rate": round4(
+            1.0
+            - (
+                sum(
+                    1
+                    for row in summary.get("cases_detail") or []
+                    if int(row.get("retrieved_count") or 0) > 0
+                )
+                / max(1, int(summary.get("cases") or 0))
+            )
+        ),
     }
 
 
 def _retrieval_section(
     *,
-    root: Path,
-    access: RetrievalAccess,
+    chunks: Sequence[Mapping[str, Any]],
+    items: Sequence[Mapping[str, Any]],
     baseline_name: str,
     candidate_name: str,
     top_k: int,
 ) -> Dict[str, Any]:
-    from experiments.rag.gold import load_gold_set
-
-    gold_path = root / "experiments" / "rag" / "gold_set_v1.json"
-    if not gold_path.exists():
-        raise PlaygroundUnavailableError(
-            "Retrieval gold set is missing from the repository."
-        )
-    _, variants = _load_variants(root, "recursive")
-    gold = load_gold_set(gold_path)
-    baseline_started = time.perf_counter()
-    baseline_raw = _run_gold(variants[baseline_name], gold, access, root=root)
-    baseline_ms = elapsed_ms(baseline_started)
+    started = time.perf_counter()
+    baseline_raw = evaluate_retrieval(
+        chunks, items, strategy=baseline_name, top_k=top_k
+    )
     candidate_started = time.perf_counter()
-    candidate_raw = _run_gold(variants[candidate_name], gold, access, root=root)
-    candidate_ms = elapsed_ms(candidate_started)
-    base_metrics = _retrieval_metrics(baseline_raw["metrics"])
-    cand_metrics = _retrieval_metrics(candidate_raw["metrics"])
+    candidate_raw = evaluate_retrieval(
+        chunks, items, strategy=candidate_name, top_k=top_k
+    )
+    candidate_duration = elapsed_ms(candidate_started)
+    base_metrics = _retrieval_metrics(baseline_raw)
+    cand_metrics = _retrieval_metrics(candidate_raw)
     deltas = {
-        key: (
-            round4(float(cand_metrics[key]) - float(base_metrics[key]))
-            if key != "leakage_cases"
-            else int(cand_metrics[key]) - int(base_metrics[key])
-        )
-        for key in (
-            "recall_at_1",
-            "recall_at_3",
-            "recall_at_5",
-            "mrr",
-            "ndcg_at_5",
-            "context_precision",
-            "leakage_cases",
-            "zero_hit_rate",
-        )
+        key: round4(float(cand_metrics[key]) - float(base_metrics[key]))
+        for key in ("hit_rate", "recall_at_5", "mrr")
     }
     failures: List[Dict[str, Any]] = []
-    case_rows: List[Dict[str, Any]] = []
-    base_cases = list(baseline_raw.get("cases_detail") or [])
-    cand_cases = list(candidate_raw.get("cases_detail") or [])
-    candidate_case_map = {
-        str(item.get("id") or index): item
-        for index, item in enumerate(cand_cases)
-    }
-    suggestions: List[str] = []
-    for index, base_row in enumerate(base_cases):
-        case_id = str(base_row.get("id") or index)
-        cand_row = candidate_case_map.get(case_id, cand_cases[index] if index < len(cand_cases) else {})
+    for row in candidate_raw.get("cases_detail") or []:
         reasons: List[str] = []
-        if cand_row.get("leakage"):
-            reasons.append("leakage")
-        if cand_row.get("zero_hit") and not base_row.get("zero_hit"):
-            reasons.append("new_zero_hit")
-        if not cand_row.get("first_relevant_rank"):
-            reasons.append("relevant_not_retrieved")
-        row = {
-            "id": case_id,
-            "question": str(base_row.get("question") or ""),
-            "baseline_first_relevant_rank": base_row.get("first_relevant_rank"),
-            "candidate_first_relevant_rank": cand_row.get("first_relevant_rank"),
-            "candidate_leakage": bool(cand_row.get("leakage")),
-            "candidate_zero_hit": bool(cand_row.get("zero_hit")),
-            "failure_reasons": reasons,
-        }
-        case_rows.append(row)
+        if int(row.get("retrieved_count") or 0) == 0:
+            reasons.append("no_hits")
+        if row.get("missing_terms"):
+            reasons.append("expected_terms_missing")
         if reasons:
-            item = {
-                "id": case_id,
-                "question": row["question"],
-                "reasons": reasons,
-                "suggestions": [
-                    "Tune chunking, query expansion, or reranking for this query."
-                ],
-            }
-            failures.append(item)
+            failures.append(
+                {
+                    "index": row.get("index"),
+                    "question": row.get("question"),
+                    "failure_reasons": reasons,
+                    "missing_terms": row.get("missing_terms") or [],
+                }
+            )
+    suggestions: List[str] = []
     if float(cand_metrics["recall_at_5"]) < float(base_metrics["recall_at_5"]):
         suggestions.append(
-            "Candidate retrieval recall regressed; inspect duplicate/irrelevant hits and rerank thresholds."
+            "Candidate retrieval missed expected terms more often than baseline; "
+            "try hybrid_rerank or inspect chunk size."
         )
-    if int(cand_metrics["leakage_cases"]) > 0:
+    if failures:
         suggestions.append(
-            "Leakage cases must be fixed before release; enforce ACL filtering on every candidate."
-        )
-    if float(cand_metrics["zero_hit_rate"]) > float(base_metrics["zero_hit_rate"]):
-        suggestions.append(
-            "Reduce zero-hit cases with query normalization or chunk-level metadata filters."
-        )
-    if not suggestions:
-        suggestions.append(
-            "Retrieval metrics meet the baseline; keep monitoring per-case misses and provisional labels."
+            "Inspect failing retrieval questions and verify the source documents "
+            "contain the expected terms."
         )
     return {
+        "available": True,
         "dataset": {
-            "version": str(gold.get("version") or ""),
-            "dataset_id": str(gold.get("dataset_id") or ""),
-            "status": str(gold.get("status") or ""),
-            "labels_reviewed": bool(gold.get("labels_reviewed")),
-            "case_count": len(gold.get("cases") or []),
+            "case_count": len(items),
+            "synthetic": False,
         },
-        "top_k": top_k,
-        "authorized_forbidden_cases": int(
-            baseline_raw.get("authorized_forbidden_cases") or 0
-        )
-        + int(candidate_raw.get("authorized_forbidden_cases") or 0),
         "baseline": {
             "strategy": baseline_name,
-            "backend": baseline_raw.get("backend", ""),
             "metrics": base_metrics,
-            "duration_ms": baseline_ms,
+            "duration_ms": elapsed_ms(started) - candidate_duration,
         },
         "candidate": {
             "strategy": candidate_name,
-            "backend": candidate_raw.get("backend", ""),
             "metrics": cand_metrics,
-            "duration_ms": candidate_ms,
+            "duration_ms": candidate_duration,
         },
         "deltas": deltas,
-        "cases": case_rows[:40],
-        "failures": failures[:20],
+        "cases": list(candidate_raw.get("cases_detail") or []),
+        "failures": failures,
         "failures_count": len(failures),
         "suggestions": suggestions,
     }
@@ -715,46 +770,55 @@ def run(
     access: RetrievalAccess,
     platform: Any = None,
     project_root: Any = None,
+    documents: Any = None,
 ) -> Dict[str, Any]:
-    del platform  # evaluation lab is fully offline/deterministic
+    del platform, project_root  # deterministic local evaluation only
     access = ensure_retrieval_access(access)
     cfg = normalize_config(config)
-    root = Path(project_root) if project_root is not None else PROJECT_ROOT
     started = time.perf_counter()
     trace: List[Dict[str, Any]] = []
     warnings: List[str] = []
-    scope = cfg["dataset_scope"]
 
-    answer_section: Dict[str, Any] | None = None
-    if scope in {"answers", "both"}:
-        load_started = time.perf_counter()
-        metadata, cases = _load_answer_cases(root)
-        load_ms = elapsed_ms(load_started)
-        trace.append(
-            trace_step(
-                "load_answer_fixture",
-                duration_ms=load_ms,
-                summary=f"Loaded {len(cases)} answer evaluation case(s), version {metadata.get('version', '')}",
-                evidence_kind="actual",
-            )
+    resolved = _resolve_inputs(access, cfg, documents)
+    items = resolved["items"]
+    chunks = resolved["chunks"]
+    if resolved["synthetic"]:
+        warnings.append(
+            "No dataset, pasted test cases, or documents were supplied; using the "
+            "clearly labelled built-in synthetic sample."
         )
+    trace.append(
+        trace_step(
+            "resolve_evaluation_inputs",
+            duration_ms=elapsed_ms(started),
+            summary=(
+                f"{len(items)} test case(s), {len(chunks)} chunk(s), "
+                f"{len(resolved['documents'])} document(s); source={resolved['source']}"
+            ),
+            evidence_kind="actual",
+        )
+    )
+
+    scope = cfg["dataset_scope"]
+    answer_section: Optional[Dict[str, Any]] = None
+    if scope in {"answers", "both"}:
         answer_started = time.perf_counter()
         answer_section = _answer_section(
-            cases,
+            items,
             cfg["baseline_strategy"],
             cfg["candidate_strategy"],
-            min_faithfulness=cfg["min_faithfulness"],
+            min_faithfulness=float(cfg["min_faithfulness"]),
         )
-        answer_ms = elapsed_ms(answer_started)
+        answer_section["duration_ms"] = elapsed_ms(answer_started)
         trace.append(
             trace_step(
                 "evaluate_answer_strategies",
-                duration_ms=answer_ms,
+                duration_ms=answer_section["duration_ms"],
                 summary=(
-                    f"{cfg['baseline_strategy']} faithfulness "
-                    f"{answer_section['baseline']['metrics'].get('faithfulness', 0)} vs "
-                    f"{cfg['candidate_strategy']} "
-                    f"{answer_section['candidate']['metrics'].get('faithfulness', 0)}; "
+                    f"Baseline {cfg['baseline_strategy']} faithfulness "
+                    f"{answer_section['baseline']['report']['metrics'].get('faithfulness')} "
+                    f"vs candidate {cfg['candidate_strategy']} "
+                    f"{answer_section['candidate']['report']['metrics'].get('faithfulness')}; "
                     f"{len(answer_section['failures'])} failing case(s)"
                 ),
                 evidence_kind="actual",
@@ -773,58 +837,51 @@ def run(
                 "Baseline and candidate answer strategies are identical; deltas will be zero."
             )
 
-    retrieval_section: Dict[str, Any] | None = None
+    retrieval_section: Optional[Dict[str, Any]] = None
     if scope in {"retrieval", "both"}:
-        retrieval_started = time.perf_counter()
-        retrieval_section = _retrieval_section(
-            root=root,
-            access=access,
-            baseline_name=cfg["retrieval_baseline"],
-            candidate_name=cfg["retrieval_candidate"],
-            top_k=cfg["top_k"],
-        )
-        retrieval_ms = elapsed_ms(retrieval_started)
-        trace.append(
-            trace_step(
-                "evaluate_retrieval_gold_set",
-                duration_ms=retrieval_ms,
-                summary=(
-                    f"{cfg['retrieval_candidate']} Recall@5 "
-                    f"{retrieval_section['candidate']['metrics']['recall_at_5']} vs "
-                    f"{cfg['retrieval_baseline']} "
-                    f"{retrieval_section['baseline']['metrics']['recall_at_5']}; "
-                    f"{retrieval_section['failures_count']} failing case(s)"
-                ),
-                evidence_kind="actual",
-            )
-        )
-        if cfg["retrieval_baseline"] == cfg["retrieval_candidate"]:
+        if not chunks or not items:
             warnings.append(
-                "Baseline and candidate retrievers are identical; deltas will be zero."
+                "Retrieval evaluation needs documents and test cases; no documents "
+                "were available, so retrieval metrics are unavailable."
             )
-        if not retrieval_section["dataset"]["labels_reviewed"]:
-            warnings.append(
-                "Retrieval gold-set labels are provisional (labels_reviewed=false)."
+        else:
+            retrieval_started = time.perf_counter()
+            retrieval_section = _retrieval_section(
+                chunks=chunks,
+                items=items,
+                baseline_name=cfg["retrieval_baseline"],
+                candidate_name=cfg["retrieval_candidate"],
+                top_k=int(cfg["top_k"]),
             )
-        if retrieval_section["candidate"]["metrics"]["leakage_cases"] > 0:
-            warnings.append("Candidate retrieval returned forbidden documents in at least one case.")
-        if int(retrieval_section.get("authorized_forbidden_cases") or 0):
-            warnings.append(
-                f"{retrieval_section['authorized_forbidden_cases']} retrieval gold-set ACL "
-                "negative hit(s) were documents authorized for your access tags; those hits "
-                "are not counted as leakage."
+            retrieval_section["duration_ms"] = elapsed_ms(retrieval_started)
+            trace.append(
+                trace_step(
+                    "evaluate_retrieval",
+                    duration_ms=retrieval_section["duration_ms"],
+                    summary=(
+                        f"{cfg['retrieval_candidate']} Recall@k "
+                        f"{retrieval_section['candidate']['metrics']['recall_at_5']} vs "
+                        f"{cfg['retrieval_baseline']} "
+                        f"{retrieval_section['baseline']['metrics']['recall_at_5']}; "
+                        f"{retrieval_section['failures_count']} failing case(s)"
+                    ),
+                    evidence_kind="actual",
+                )
             )
+            if cfg["retrieval_baseline"] == cfg["retrieval_candidate"]:
+                warnings.append(
+                    "Baseline and candidate retrievers are identical; deltas will be zero."
+                )
 
     gate_summary: Dict[str, Any] = {}
     if answer_section:
-        gate_summary["faithfulness"] = answer_section["candidate"]["metrics"].get(
-            "faithfulness", 0.0
-        )
+        gate_summary["faithfulness"] = answer_section["candidate"]["report"][
+            "metrics"
+        ].get("faithfulness", 0.0)
         gate_summary["high_risk_ratio"] = answer_section["candidate"][
             "high_risk_ratio"
         ]
     else:
-        # Answer data not selected: gates on answer thresholds are not applicable.
         gate_summary["faithfulness"] = 1.0
         gate_summary["high_risk_ratio"] = 0.0
     if retrieval_section:
@@ -833,9 +890,9 @@ def run(
         )
     gate = release_gate(
         gate_summary,
-        min_recall=cfg["min_recall"],
-        min_faithfulness=cfg["min_faithfulness"],
-        max_high_risk_ratio=cfg["max_high_risk_ratio"],
+        min_recall=float(cfg["min_recall"]),
+        min_faithfulness=float(cfg["min_faithfulness"]),
+        max_high_risk_ratio=float(cfg["max_high_risk_ratio"]),
     )
     gate_checks = [
         {
@@ -861,48 +918,14 @@ def run(
                 "name": "gate_retrieval_recall",
                 "passed": bool(gate["checks"]["recall"]),
                 "detail": (
-                    f"Candidate Recall@5 {gate_summary['recall']} "
+                    f"Candidate Recall@k {gate_summary['recall']} "
                     f"(threshold {cfg['min_recall']})."
                 ),
             }
         )
-    gate_checks.extend(
-        [
-            {
-                "name": "candidate_answers_evaluated",
-                "passed": bool(answer_section is not None),
-                "detail": (
-                    "Answer strategies evaluated on all fixture cases."
-                    if answer_section
-                    else "Answer dataset not selected."
-                ),
-            },
-            {
-                "name": "no_candidate_leakage",
-                "passed": (
-                    retrieval_section["candidate"]["metrics"]["leakage_cases"] == 0
-                    if retrieval_section
-                    else True
-                ),
-                "detail": (
-                    f"{retrieval_section['candidate']['metrics']['leakage_cases']} leakage case(s)."
-                    if retrieval_section
-                    else "Retrieval dataset not selected."
-                ),
-            },
-        ]
-    )
-    # Do not require optional dataset checks that were skipped by scope.
-    applicable_checks = [
-        check
-        for check in gate_checks
-        if not (
-            check["name"] == "candidate_answers_evaluated"
-            and answer_section is None
-        )
-    ]
+
     evaluation = evaluation_result(
-        applicable_checks,
+        gate_checks,
         summary=(
             "Release gate "
             + ("passed" if gate["passed"] else "failed")
@@ -933,6 +956,7 @@ def run(
 
     metrics: Dict[str, Any] = {
         "gate_passed": bool(gate["passed"]),
+        "test_cases": len(items),
         "baseline_high_risk_ratio": (
             answer_section["baseline"]["high_risk_ratio"] if answer_section else 0.0
         ),
@@ -942,21 +966,21 @@ def run(
         "latency_ms": elapsed_ms(started),
     }
     if answer_section:
+        base_metrics = answer_section["baseline"]["report"]["metrics"]
+        cand_metrics = answer_section["candidate"]["report"]["metrics"]
         metrics.update(
             {
-                "baseline_faithfulness": answer_section["baseline"]["metrics"]["faithfulness"],
-                "candidate_faithfulness": answer_section["candidate"]["metrics"]["faithfulness"],
-                "baseline_relevance": answer_section["baseline"]["metrics"]["relevance"],
-                "candidate_relevance": answer_section["candidate"]["metrics"]["relevance"],
-                "baseline_expected_coverage": answer_section["baseline"]["metrics"][
-                    "expected_coverage"
-                ],
-                "candidate_expected_coverage": answer_section["candidate"]["metrics"][
-                    "expected_coverage"
-                ],
+                "baseline_faithfulness": base_metrics["faithfulness"],
+                "candidate_faithfulness": cand_metrics["faithfulness"],
+                "baseline_relevance": base_metrics["relevance"],
+                "candidate_relevance": cand_metrics["relevance"],
+                "baseline_expected_coverage": base_metrics["expected_coverage"],
+                "candidate_expected_coverage": cand_metrics["expected_coverage"],
                 "answer_faithfulness_delta": answer_section["deltas"]["faithfulness"],
                 "answer_relevance_delta": answer_section["deltas"]["relevance"],
-                "answer_coverage_delta": answer_section["deltas"]["expected_coverage"],
+                "answer_coverage_delta": answer_section["deltas"][
+                    "expected_coverage"
+                ],
                 "answer_failures": len(answer_section["failures"]),
                 "answer_cases_passed": answer_section["passed_cases"],
                 "answer_cases": answer_section["case_count"],
@@ -971,17 +995,32 @@ def run(
                 "candidate_recall_at_5": cand_metrics["recall_at_5"],
                 "baseline_mrr": base_metrics["mrr"],
                 "candidate_mrr": cand_metrics["mrr"],
-                "baseline_ndcg_at_5": base_metrics["ndcg_at_5"],
-                "candidate_ndcg_at_5": cand_metrics["ndcg_at_5"],
                 "candidate_leakage_cases": cand_metrics["leakage_cases"],
                 "candidate_zero_hit_rate": cand_metrics["zero_hit_rate"],
-                "retrieval_recall_delta": retrieval_section["deltas"]["recall_at_5"],
+                "retrieval_recall_delta": retrieval_section["deltas"][
+                    "recall_at_5"
+                ],
                 "retrieval_failures": retrieval_section["failures_count"],
             }
         )
 
+    suggestions: List[str] = []
+    if answer_section:
+        suggestions.extend(
+            suggestion
+            for failure in answer_section["failures"]
+            for suggestion in failure["suggestions"]
+        )
+    if retrieval_section:
+        suggestions.extend(retrieval_section["suggestions"])
+    suggestions = list(dict.fromkeys(suggestions))[:12]
+
     result_payload = {
         "dataset_scope": scope,
+        "input_source": resolved["source"],
+        "synthetic": resolved["synthetic"],
+        "dataset": resolved["dataset"],
+        "documents": resolved["documents"],
         "thresholds": {
             "min_faithfulness": cfg["min_faithfulness"],
             "max_high_risk_ratio": cfg["max_high_risk_ratio"],
@@ -995,25 +1034,13 @@ def run(
         },
         "answers": answer_section,
         "retrieval": retrieval_section,
-        "suggestions": (
-            (
-                [
-                    suggestion
-                    for failure in answer_section["failures"]
-                    for suggestion in failure["suggestions"]
-                ]
-            )
-            if answer_section
-            else []
-        )
-        + (retrieval_section["suggestions"] if retrieval_section else []),
+        "suggestions": suggestions,
         "label": (
-            "Actual local evaluation metrics; answer strategies are deterministic "
-            "teaching transforms, and dense/hybrid retrieval uses offline hash embeddings."
+            "Actual local evaluation metrics over user-selected inputs or the "
+            "labelled synthetic sample; answer strategies are deterministic teaching "
+            "transforms, and dense/hybrid retrieval uses offline hash embeddings."
         ),
     }
-    # De-duplicate repeated suggestions while preserving order.
-    result_payload["suggestions"] = list(dict.fromkeys(result_payload["suggestions"]))[:12]
 
     if answer_section:
         primary_key = "candidate_faithfulness"
@@ -1021,7 +1048,7 @@ def run(
         primary_value = metrics[primary_key]
     else:
         primary_key = "candidate_recall_at_5"
-        primary_label = "Candidate Recall@5 (provisional gold set)"
+        primary_label = "Candidate Recall@k"
         primary_value = metrics[primary_key]
 
     evidence_items = [
@@ -1039,7 +1066,7 @@ def run(
             "Deterministic answer strategy transforms",
             (
                 "Baseline/candidate answer text is generated by rule-based transforms "
-                "over fixture cases, not by a live LLM."
+                "over expected answers, not by a live LLM."
             ),
             source="playground.evaluation_optimization",
         ),
@@ -1048,21 +1075,33 @@ def run(
         evidence_items.append(
             evidence(
                 "actual",
-                "Local retrieval gold-set evaluation",
+                "Local retrieval evaluation",
                 (
-                    f"Evaluated {retrieval_section['dataset']['case_count']} provisional "
-                    "cases under the caller's access policy; dense/hybrid vectors are "
-                    "FakeEmbeddingProvider hash vectors."
+                    f"Evaluated {len(items)} test case(s) over "
+                    f"{len(chunks)} caller-scoped chunk(s); dense/hybrid vectors use "
+                    "offline hash embeddings."
                 ),
-                source="experiments.rag.gold",
+                source="playground.documents",
+            )
+        )
+    if resolved["synthetic"]:
+        evidence_items.append(
+            evidence(
+                "simulated",
+                "Built-in synthetic sample dataset and documents",
+                (
+                    "No user inputs were supplied; the lab used the clearly labelled "
+                    "synthetic sample so the workflow remains explorable."
+                ),
+                source="playground.documents",
             )
         )
 
     return envelope(
         lab_id=LAB_ID,
         summary=(
-            f"Release gate {'passed' if gate['passed'] else 'failed'} for scope "
-            f"{scope}"
+            f"Release gate {'passed' if gate['passed'] else 'failed'} over "
+            f"{len(items)} case(s) from {resolved['source']}"
             + (
                 f"; answer faithfulness {metrics['baseline_faithfulness']} -> "
                 f"{metrics['candidate_faithfulness']}"
@@ -1070,7 +1109,7 @@ def run(
                 else ""
             )
             + (
-                f"; retrieval Recall@5 {metrics['baseline_recall_at_5']} -> "
+                f"; retrieval Recall@k {metrics['baseline_recall_at_5']} -> "
                 f"{metrics['candidate_recall_at_5']}"
                 if retrieval_section
                 else ""
@@ -1100,6 +1139,7 @@ def run(
                 "retrieval_baseline": cfg["retrieval_baseline"],
                 "retrieval_candidate": cfg["retrieval_candidate"],
                 "dataset_scope": scope,
+                "input_source": resolved["source"],
             },
         },
         duration_ms=elapsed_ms(started),

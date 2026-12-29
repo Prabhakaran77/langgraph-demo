@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS playground_runs (
     job_id             TEXT NOT NULL DEFAULT '',
     trigger            TEXT NOT NULL DEFAULT 'manual',
     duration_ms        REAL NOT NULL DEFAULT 0,
+    lineage            TEXT NOT NULL DEFAULT '{}',
     created_at         TEXT NOT NULL,
     started_at         TEXT NOT NULL DEFAULT '',
     finished_at        TEXT NOT NULL DEFAULT ''
@@ -112,6 +113,17 @@ class PlaygroundStore:
                 return
             with db_connection(self.db_path) as conn:
                 conn.executescript(SCHEMA)
+                columns = {
+                    str(row[1])
+                    for row in conn.execute(
+                        "PRAGMA table_info(playground_runs)"
+                    ).fetchall()
+                }
+                if "lineage" not in columns:
+                    conn.execute(
+                        "ALTER TABLE playground_runs "
+                        "ADD COLUMN lineage TEXT NOT NULL DEFAULT '{}'"
+                    )
             self._ready = True
 
     # -- experiments -------------------------------------------------------
@@ -287,6 +299,7 @@ class PlaygroundStore:
             "job_id": str(row["job_id"] or ""),
             "trigger": str(row["trigger"] or "manual"),
             "duration_ms": float(row["duration_ms"] or 0.0),
+            "lineage": _loads(row["lineage"], {}),
             "created_at": str(row["created_at"]),
             "started_at": str(row["started_at"] or ""),
             "finished_at": str(row["finished_at"] or ""),
@@ -310,6 +323,7 @@ class PlaygroundStore:
         name: str = "",
         trigger: str = "manual",
         status: str = "queued",
+        lineage: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         self._ensure()
@@ -332,6 +346,7 @@ class PlaygroundStore:
             "job_id": "",
             "trigger": trigger,
             "duration_ms": 0.0,
+            "lineage": _dump(dict(lineage or {}), label="lineage"),
             "created_at": timestamp,
             "started_at": "",
             "finished_at": "",
@@ -341,8 +356,8 @@ class PlaygroundStore:
                 "INSERT INTO playground_runs "
                 "(id, access_fingerprint, lab_id, experiment_id, name, config, "
                 "status, result, summary, metrics, primary_metric, error, job_id, "
-                "trigger, duration_ms, created_at, started_at, finished_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, '', '', '{}', '{}', '', '', ?, 0, ?, '', '')",
+                "trigger, duration_ms, lineage, created_at, started_at, finished_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, '', '', '{}', '{}', '', '', ?, 0, ?, ?, '', '')",
                 (
                     record["id"],
                     record["access_fingerprint"],
@@ -352,6 +367,7 @@ class PlaygroundStore:
                     record["config"],
                     record["status"],
                     record["trigger"],
+                    record["lineage"],
                     record["created_at"],
                 ),
             )

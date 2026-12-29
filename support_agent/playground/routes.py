@@ -58,6 +58,45 @@ class ProgressRequest(BaseModel):
     merge: bool = False
 
 
+class DocumentUploadRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=200)
+    content: Optional[str] = None
+    content_base64: Optional[str] = None
+    chunk_strategy: str = Field(default="recursive", max_length=40)
+    chunk_size: Optional[int] = Field(default=None, ge=100, le=8000)
+    chunk_overlap: Optional[int] = Field(default=None, ge=0, le=8000)
+    process_embeddings: bool = True
+
+
+class DocumentBatchUploadRequest(BaseModel):
+    documents: List[DocumentUploadRequest] = Field(min_length=1, max_length=20)
+
+
+class DocumentReprocessRequest(BaseModel):
+    chunk_strategy: Optional[str] = Field(default=None, max_length=40)
+    chunk_size: Optional[int] = Field(default=None, ge=100, le=8000)
+    chunk_overlap: Optional[int] = Field(default=None, ge=0, le=8000)
+    process_embeddings: bool = True
+
+
+class DocumentQueryRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    strategy: str = Field(default="hybrid", max_length=40)
+    top_k: int = Field(default=5, ge=1, le=50)
+
+
+class DatasetCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    kind: str = Field(default="qa", max_length=40)
+    items: Any = None
+    document_ids: List[str] = Field(default_factory=list)
+
+
+class DatasetAttachDocumentsRequest(BaseModel):
+    document_ids: List[str] = Field(min_length=1)
+
+
 def register_playground_routes(
     app: FastAPI,
     service: PlaygroundService,
@@ -95,6 +134,11 @@ def register_playground_routes(
     def playground_labs(http_request: Request) -> Dict[str, Any]:
         context(http_request)
         return service.list_labs()
+
+    @router.get("/modules")
+    def playground_modules(http_request: Request) -> Dict[str, Any]:
+        context(http_request)
+        return service.list_modules()
 
     @router.get("/labs/{lab_id}")
     def playground_lab(lab_id: str, http_request: Request) -> Dict[str, Any]:
@@ -244,5 +288,125 @@ def register_playground_routes(
             payload.steps,
             merge=payload.merge,
         )
+
+
+    # -- independent documents and datasets -------------------------------
+    @router.get("/documents")
+    def playground_documents(http_request: Request) -> Dict[str, Any]:
+        return service.list_documents(context(http_request))
+
+    @router.post("/documents")
+    def playground_upload_document(
+        payload: DocumentUploadRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.upload_document(
+            access,
+            filename=payload.filename,
+            content=payload.content,
+            content_base64=payload.content_base64,
+            chunk_strategy=payload.chunk_strategy,
+            chunk_size=payload.chunk_size,
+            chunk_overlap=payload.chunk_overlap,
+            process_embeddings=payload.process_embeddings,
+        )
+
+    @router.post("/documents/batch")
+    def playground_upload_documents_batch(
+        payload: DocumentBatchUploadRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.upload_documents_batch(
+            access, [item.model_dump() for item in payload.documents]
+        )
+
+    @router.get("/documents/{document_id}")
+    def playground_document(
+        document_id: str,
+        http_request: Request,
+        include_chunks: bool = Query(default=True),
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.get_document(
+            access, document_id, include_chunks=include_chunks
+        )
+
+    @router.delete("/documents/{document_id}")
+    def playground_delete_document(
+        document_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        return service.delete_document(context(http_request), document_id)
+
+    @router.post("/documents/{document_id}/reprocess")
+    def playground_reprocess_document(
+        document_id: str,
+        payload: DocumentReprocessRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.reprocess_document(
+            access,
+            document_id,
+            chunk_strategy=payload.chunk_strategy,
+            chunk_size=payload.chunk_size,
+            chunk_overlap=payload.chunk_overlap,
+            process_embeddings=payload.process_embeddings,
+        )
+
+    @router.post("/documents/{document_id}/query")
+    def playground_query_document(
+        document_id: str,
+        payload: DocumentQueryRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.query_document(
+            access,
+            document_id,
+            query=payload.query,
+            strategy=payload.strategy,
+            top_k=payload.top_k,
+        )
+
+    @router.get("/datasets")
+    def playground_datasets(http_request: Request) -> Dict[str, Any]:
+        return service.list_datasets(context(http_request))
+
+    @router.post("/datasets")
+    def playground_create_dataset(
+        payload: DatasetCreateRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.create_dataset(
+            access,
+            name=payload.name,
+            description=payload.description,
+            kind=payload.kind,
+            items=payload.items,
+            document_ids=payload.document_ids,
+        )
+
+    @router.get("/datasets/{dataset_id}")
+    def playground_dataset(
+        dataset_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        return service.get_dataset(context(http_request), dataset_id)
+
+    @router.post("/datasets/{dataset_id}/documents")
+    def playground_attach_dataset_documents(
+        dataset_id: str,
+        payload: DatasetAttachDocumentsRequest,
+        http_request: Request,
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.attach_dataset_documents(
+            access, dataset_id, payload.document_ids
+        )
+
+    @router.delete("/datasets/{dataset_id}")
+    def playground_delete_dataset(
+        dataset_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        return service.delete_dataset(context(http_request), dataset_id)
 
     app.include_router(router)

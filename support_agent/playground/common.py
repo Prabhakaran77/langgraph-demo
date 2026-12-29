@@ -427,6 +427,44 @@ def as_choice(
     return cleaned
 
 
+def as_document_ids(value: Any, name: str = "document_ids") -> List[str]:
+    """Normalize a list (or comma-separated string) of document ids."""
+
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        raw: Sequence[Any] = [part for part in value.split(",") if part.strip()]
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        raise PlaygroundValidationError(f"{name} must be a list of document ids.")
+    cleaned: List[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise PlaygroundValidationError(f"{name} must contain strings.")
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > 160:
+            raise PlaygroundValidationError(f"{name} contains a value that is too long.")
+        if text not in cleaned:
+            cleaned.append(text)
+    if len(cleaned) > 20:
+        raise PlaygroundValidationError(f"{name} can contain at most 20 ids.")
+    return cleaned
+
+
+def as_dataset_id(value: Any, name: str = "dataset_id") -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise PlaygroundValidationError(f"{name} must be a string.")
+    cleaned = value.strip()
+    if len(cleaned) > 160:
+        raise PlaygroundValidationError(f"{name} is too long.")
+    return cleaned
+
+
 def options(values: Sequence[tuple[str, str]]) -> List[Dict[str, str]]:
     return [{"value": value, "label": label} for value, label in values]
 
@@ -456,3 +494,33 @@ def timed(trace: List[Dict[str, Any]], name: str, fn: Callable[[], Any], *, summ
         )
     )
     return value
+
+
+def inspect_guardrail(platform: Any, text: str) -> Dict[str, Any]:
+    """Run the generic guardrail pipeline locally or from the platform."""
+
+    from ..platform.guardrails import GuardrailPipeline
+
+    pipeline = getattr(platform, "guardrails", None) if platform is not None else None
+    source = "platform.GuardrailPipeline"
+    if pipeline is None:
+        pipeline = GuardrailPipeline()
+        source = "local.GuardrailPipeline"
+    result = pipeline.inspect(str(text or ""))
+    public = result.public() if hasattr(result, "public") else {}
+    redacted_text = str(getattr(result, "redacted_text", "") or "")
+    return {
+        "allowed": bool(public.get("allowed", getattr(result, "allowed", True))),
+        "risk": str(public.get("risk", getattr(result, "risk", "none"))),
+        "reasons": [
+            str(item)
+            for item in (public.get("reasons") or getattr(result, "reasons", ()))
+        ],
+        "pii_redacted": bool(public.get("redacted")),
+        "safe_task": (
+            redacted_text
+            if public.get("redacted") and redacted_text
+            else str(text or "")
+        ),
+        "source": source,
+    }

@@ -19,6 +19,7 @@ from .common import (
     now_iso,
     round4,
 )
+from .document_store import DocumentService, DocumentStore
 from .errors import (
     PlaygroundConflictError,
     PlaygroundError,
@@ -243,7 +244,9 @@ def _benchmark_summary_main(root: Path) -> Dict[str, Any]:
             "warm": _cache_row(embedding_cache.get("warm")),
         },
         "indexing": {
-            "active_document_ids": list(indexing.get("active_document_ids") or []),
+            "active_document_count": len(
+                list(indexing.get("active_document_ids") or [])
+            ),
             "chunk_count": indexing.get("chunk_count"),
             "document_count": indexing.get("document_count"),
             "strategy": indexing.get("strategy"),
@@ -447,8 +450,173 @@ class PlaygroundService:
         if resolved_db is None:
             resolved_db = get_db_path()
         self.store = store or PlaygroundStore(resolved_db)
+        document_db = getattr(self.store, "db_path", None) or resolved_db
+        self.documents = DocumentService(DocumentStore(document_db))
+        self.documents.run_store = self.store
         if self.jobs is not None:
             self.register_jobs()
+
+    # -- documents and datasets ------------------------------------------
+    def list_documents(self, access: RetrievalAccess) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.list_documents(access)
+
+    def get_document(
+        self,
+        access: RetrievalAccess,
+        document_id: str,
+        *,
+        include_chunks: bool = True,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.get_document(
+            access, document_id, include_chunks=include_chunks
+        )
+
+    def upload_document(
+        self,
+        access: RetrievalAccess,
+        *,
+        filename: Any,
+        content: Optional[str] = None,
+        content_base64: Optional[str] = None,
+        chunk_strategy: str = "recursive",
+        chunk_size: Optional[int] = None,
+        chunk_overlap: Optional[int] = None,
+        process_embeddings: bool = True,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        document = self.documents.upload_document(
+            access,
+            filename=filename,
+            content=content,
+            content_base64=content_base64,
+            chunk_strategy=chunk_strategy,
+            chunk_size=int(chunk_size) if chunk_size is not None else 800,
+            chunk_overlap=int(chunk_overlap)
+            if chunk_overlap is not None
+            else 120,
+            process_embeddings=process_embeddings,
+        )
+        return {"document": document}
+
+    def upload_documents_batch(
+        self, access: RetrievalAccess, documents: Sequence[Mapping[str, Any]]
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.upload_batch(access, documents)
+
+    def delete_document(
+        self, access: RetrievalAccess, document_id: str
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.delete_document(access, document_id)
+
+    def reprocess_document(
+        self,
+        access: RetrievalAccess,
+        document_id: str,
+        *,
+        chunk_strategy: Optional[str] = None,
+        chunk_size: Optional[int] = None,
+        chunk_overlap: Optional[int] = None,
+        process_embeddings: bool = True,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.reprocess_document(
+            access,
+            document_id,
+            chunk_strategy=chunk_strategy,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            process_embeddings=process_embeddings,
+        )
+
+    def query_document(
+        self,
+        access: RetrievalAccess,
+        document_id: str,
+        *,
+        query: str,
+        strategy: str = "hybrid",
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        from .documents import (
+            normalize_retrieval_strategy,
+            retrieve_chunks,
+            serialize_chunk,
+        )
+
+        access = ensure_retrieval_access(access)
+        document = self.documents.store.get_document(
+            access, document_id, include_chunks=False
+        )
+        if document is None:
+            raise PlaygroundNotFoundError("Document not found.")
+        if not str(query or "").strip():
+            raise PlaygroundValidationError("query is required.")
+        normalized = normalize_retrieval_strategy(strategy)
+        chunks = self.documents.store.chunks_for_documents(access, [document_id])
+        for chunk in chunks:
+            chunk["document_title"] = document["title"] or document["filename"]
+        hits = retrieve_chunks(
+            chunks, query, strategy=normalized, top_k=top_k
+        )
+        return {
+            "document_id": document_id,
+            "query": query,
+            "strategy": normalized,
+            "top_k": top_k,
+            "hits": [serialize_chunk(hit) for hit in hits],
+            "hit_count": len(hits),
+        }
+
+    def list_datasets(self, access: RetrievalAccess) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.list_datasets(access)
+
+    def get_dataset(
+        self, access: RetrievalAccess, dataset_id: str
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.get_dataset(access, dataset_id)
+
+    def create_dataset(
+        self,
+        access: RetrievalAccess,
+        *,
+        name: Any,
+        description: str = "",
+        kind: str = "qa",
+        items: Any = None,
+        document_ids: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.create_dataset(
+            access,
+            name=name,
+            description=description,
+            kind=kind,
+            items=items,
+            document_ids=list(document_ids or []),
+        )
+
+    def attach_dataset_documents(
+        self,
+        access: RetrievalAccess,
+        dataset_id: str,
+        document_ids: Sequence[str],
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.attach_documents(
+            access, dataset_id, document_ids
+        )
+
+    def delete_dataset(
+        self, access: RetrievalAccess, dataset_id: str
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self.documents.delete_dataset(access, dataset_id)
 
     # -- metadata ----------------------------------------------------------
     def _meta(self, lab_id: str) -> Dict[str, Any]:
@@ -467,6 +635,37 @@ class PlaygroundService:
             "count": len(labs),
             "async_jobs_available": self.jobs is not None,
         }
+
+
+    def list_modules(self) -> Dict[str, Any]:
+        """Return the 17 NEXUS Studio navigation entries in order."""
+
+        modules: List[Dict[str, Any]] = [
+            {
+                "id": "dashboard",
+                "label": "AI Engineering Dashboard",
+                "description": "Experiments, runs, progress, and benchmarks",
+                "icon": "grid",
+                "category": "dashboard",
+                "executable": False,
+                "endpoint": "/api/playground/dashboard",
+            }
+        ]
+        for lab_id in LAB_ORDER:
+            meta = self._meta(lab_id)
+            modules.append(
+                {
+                    "id": lab_id,
+                    "label": meta.get("label", lab_id),
+                    "description": meta.get("tagline", ""),
+                    "tagline": meta.get("tagline", ""),
+                    "icon": meta.get("icon", ""),
+                    "category": meta.get("category", "core"),
+                    "executable": True,
+                    "endpoint": f"/api/playground/labs/{lab_id}/execute",
+                }
+            )
+        return {"modules": modules, "count": len(modules)}
 
     def lab_detail(self, access: RetrievalAccess, lab_id: str) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
@@ -499,6 +698,7 @@ class PlaygroundService:
             access=access,
             platform=self.platform,
             project_root=self.project_root,
+            documents=self.documents,
         )
         if not isinstance(result, dict):
             raise PlaygroundUnavailableError("Lab returned an invalid result payload.")
@@ -673,6 +873,30 @@ class PlaygroundService:
         )
         return {"experiment": duplicate}
 
+
+    def _lineage_for_config(
+        self, access: RetrievalAccess, config: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        """Capture selected document/dataset versions before execution."""
+
+        document_ids = config.get("document_ids")
+        if not isinstance(document_ids, (list, tuple)):
+            document_ids = []
+        ids = [str(item) for item in document_ids if str(item)]
+        dataset_id = str(config.get("dataset_id") or "")
+        if not ids and not dataset_id:
+            return {
+                "documents": [],
+                "dataset": None,
+                "source": "builtin_sample_or_input",
+                "captured_at": now_iso(),
+            }
+        snapshot = self.documents.lineage(
+            access, document_ids=ids, dataset_id=dataset_id
+        )
+        snapshot["source"] = "user"
+        return snapshot
+
     # -- execution ---------------------------------------------------------
     def _compact_job(self, job: Any) -> Dict[str, Any]:
         return {
@@ -720,6 +944,7 @@ class PlaygroundService:
             name,
             default=(experiment["name"] if experiment else ""),
         )
+        lineage = self._lineage_for_config(access, normalized)
         run = self.store.create_run(
             access,
             lab_id=lab_id,
@@ -728,6 +953,7 @@ class PlaygroundService:
             name=run_name,
             trigger=trigger if trigger in {"manual", "experiment"} else "manual",
             status="queued",
+            lineage=lineage,
         )
         run_id = run["id"]
 
@@ -1296,6 +1522,8 @@ class PlaygroundService:
         )
         progress = self.get_progress(access)
         benchmarks = benchmark_reports(self.project_root)
+        document_total = self.documents.store.document_count(access)
+        dataset_total = self.documents.store.dataset_count(access)
 
         status_counts = counts.get("status_counts", {})
         total_runs = int(counts.get("total_runs") or 0)
@@ -1383,6 +1611,8 @@ class PlaygroundService:
                 "cancelled_runs": cancelled_count,
                 "active_runs": active_count,
                 "success_rate": success_rate,
+                "documents": document_total,
+                "datasets": dataset_total,
             },
             "status_counts": {
                 status: int(status_counts.get(status) or 0)

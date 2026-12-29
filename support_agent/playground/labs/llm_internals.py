@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ..common import (
     as_choice,
+    as_document_ids,
     as_float,
     as_int,
     as_str,
@@ -32,6 +33,7 @@ from ..common import (
     tokenize_text,
     trace_step,
 )
+from ..document_store import ensure_document_service
 from ..errors import PlaygroundValidationError
 
 LAB_ID = "llm-internals"
@@ -84,8 +86,8 @@ BACKEND_OPTIONS = options(
 )
 
 DEFAULT_PROMPT = (
-    "Explain why retrieval augmented generation helps a VPN support assistant "
-    "answer questions with grounded evidence."
+    "Explain how tokenization, sampling controls, and the KV cache affect an "
+    "LLM response."
 )
 
 LAB_FIELDS = [
@@ -96,6 +98,16 @@ LAB_FIELDS = [
         DEFAULT_PROMPT,
         help_text="Text that will be tokenized and used as the generation prompt.",
         placeholder="Write a prompt to inspect...",
+    ),
+    field(
+        "document_ids",
+        "Optional source documents",
+        "documents",
+        [],
+        help_text=(
+            "Optionally tokenize and experiment on your uploaded documents instead "
+            "of the prompt above. Leave empty to use the prompt text."
+        ),
     ),
     field(
         "backend",
@@ -288,20 +300,19 @@ LAB_META = {
 }
 
 _CORPUS = (
-    "The VPN client requires the Company Portal and MFA approval before connecting. "
-    "If the MFA prompt does not arrive, verify the authenticator device and use the "
-    "self-service reset page. Restart the laptop after installation and reconnect the "
-    "VPN tunnel. Support tickets include the issue summary and employee name. Finance "
-    "VPN access requires the finance ACL group. Split tunnel routes public websites "
-    "directly and sends internal wiki traffic through the VPN tunnel. "
-    "Retrieval augmented generation retrieves relevant context before generating an "
-    "answer with grounded citations. Tokenization splits text into token ids. "
-    "Temperature reshapes the next token probability distribution. Top-k and top-p "
-    "sampling truncate the next token distribution. A KV cache stores attention keys "
-    "and values for previous tokens during inference. Grouped query attention shares "
-    "key and value heads to reduce memory. Evaluation measures faithfulness, relevance, "
-    "and retrieval recall before release. A support assistant should cite evidence and "
-    "admit when the retrieved context does not answer the question."
+    "Tokenization splits text into vocabulary ids before a model processes it. "
+    "A prompt is turned into input tokens that consume context window space. "
+    "Temperature reshapes the next token probability distribution. Top-k keeps "
+    "the highest scoring candidate tokens. Top-p keeps the smallest set of "
+    "tokens whose cumulative probability reaches the threshold. A KV cache stores "
+    "attention keys and values for previous tokens during autoregressive "
+    "inference. Grouped query attention shares key and value heads across groups "
+    "of query heads to reduce memory. Retrieval augmented generation retrieves "
+    "relevant documents before generating an answer. Evaluation compares answer "
+    "faithfulness, relevance, and expected coverage. Latency measures elapsed time "
+    "for a request. Throughput measures completed requests per second. Caching "
+    "reuses identical computations to avoid repeated work. Documents can belong "
+    "to any domain such as product documentation, policy manuals, or research notes."
 )
 
 _TOKEN_UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9'_-]*|[.,!?;:]")
@@ -332,6 +343,7 @@ def normalize_config(config: Mapping[str, Any]) -> Dict[str, Any]:
         "prompt": as_str(
             merged.get("prompt"), "prompt", min_len=1, max_len=4000
         ),
+        "document_ids": as_document_ids(merged.get("document_ids")),
         "backend": as_choice(merged.get("backend"), "backend", BACKENDS),
         "model_profile": as_choice(
             merged.get("model_profile"), "model_profile", tuple(MODEL_PROFILES)
@@ -573,16 +585,43 @@ def run(
     access: Any,
     platform: Any = None,
     project_root: Any = None,
+    documents: Any = None,
 ) -> Dict[str, Any]:
-    del access, project_root  # lab does not read caller documents
+    del project_root
     cfg = normalize_config(config)
+    effective_prompt = cfg["prompt"]
+    source_documents: List[Dict[str, Any]] = []
+    if cfg["document_ids"]:
+        documents = ensure_document_service(documents)
+        context = documents.resolve_context(
+            access,
+            document_ids=cfg["document_ids"],
+            include_samples_when_empty=False,
+        )
+        doc_texts = [str(doc.get("text") or "") for doc in context["documents"]]
+        combined = "\n\n".join(text for text in doc_texts if text.strip())
+        if not combined.strip():
+            raise PlaygroundValidationError(
+                "The selected document contains no readable text."
+            )
+        effective_prompt = combined[:200_000]
+        source_documents = [
+            {
+                "id": doc["id"],
+                "filename": doc["filename"],
+                "title": doc["title"],
+                "version": doc.get("version"),
+                "source_type": doc.get("source_type"),
+            }
+            for doc in context["documents"]
+        ]
     total_started = time.perf_counter()
     trace: List[Dict[str, Any]] = []
     warnings: List[str] = []
     debug_details: Dict[str, Any] = {}
 
     token_started = time.perf_counter()
-    tokenization = tokenize_text(cfg["prompt"])
+    tokenization = tokenize_text(effective_prompt)
     token_ms = elapsed_ms(token_started)
     trace.append(
         trace_step(
@@ -591,7 +630,7 @@ def run(
             summary=(
                 f"{tokenization['count']} tokens via {tokenization['encoding']}"
             ),
-            input_summary={"characters": len(cfg["prompt"])},
+            input_summary={"characters": len(effective_prompt)},
             output_summary={
                 "token_count": tokenization["count"],
                 "encoding": tokenization["encoding"],
@@ -608,7 +647,7 @@ def run(
     # Probability visualization is always the toy simulator and labelled so.
     sim_started = time.perf_counter()
     simulation = _simulate_generation(
-        cfg["prompt"],
+        effective_prompt,
         max_tokens=max_tokens,
         temperature=float(cfg["temperature"]),
         top_k=int(cfg["top_k"]),
@@ -646,7 +685,7 @@ def run(
         provider_result, reason = _call_provider(
             platform,
             model=requested_backend,
-            prompt=cfg["prompt"],
+            prompt=effective_prompt[:4000],
             max_tokens=max_tokens,
             temperature=float(cfg["temperature"]),
         )
@@ -802,7 +841,7 @@ def run(
             "Local toy n-gram generation (not an LLM)",
             (
                 "Generated with a deterministic bigram simulator over a small "
-                "support/ML corpus to teach decoding controls."
+                "generic AI-engineering corpus to teach decoding controls."
                 + (f" Provider fallback: {fallback_reason}" if fallback_reason else "")
             ),
             source="playground.llm_internals",
@@ -834,6 +873,8 @@ def run(
     duration_ms = elapsed_ms(total_started)
     result = {
         "requested_backend": requested_backend,
+        "source_documents": source_documents,
+        "input_source": "user_document" if source_documents else "prompt",
         "effective_backend": effective_backend,
         "tokenization": {
             "encoding": tokenization["encoding"],
@@ -841,9 +882,9 @@ def run(
             "count": tokenization["count"],
             "tokens": tokenization["tokens"][:512],
             "truncated": len(tokenization["tokens"]) > 512,
-            "characters": len(cfg["prompt"]),
+            "characters": len(effective_prompt),
             "characters_per_token": round4(
-                len(cfg["prompt"]) / max(1, prompt_tokens)
+                len(effective_prompt) / max(1, prompt_tokens)
             ),
         },
         "sampling": {
@@ -892,7 +933,7 @@ def run(
     }
     metrics = {
         "prompt_tokens": prompt_tokens,
-        "prompt_characters": len(cfg["prompt"]),
+        "prompt_characters": len(effective_prompt),
         "output_tokens": output_tokens,
         "total_tokens": total_tokens,
         "simulated_steps": len(simulation["units"]),

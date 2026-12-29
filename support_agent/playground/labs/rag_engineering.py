@@ -1,29 +1,27 @@
 """Lab 2 - RAG Engineering.
 
-Runs the repository's real offline retrieval variants and gold-set evaluator
-over the approved manifest corpus under the caller's access context. Dense and
-hybrid variants use the deterministic FakeEmbeddingProvider hash vectors; the
-result is labelled as local deterministic execution, not semantic quality.
+Runs local retrieval experiments over user-uploaded documents (or the clearly
+labelled built-in synthetic sample). It compares chunking strategies, sparse
+BM25, dense hash embeddings, hybrid fusion, and reranking, and evaluates
+retrieval against user-provided datasets or the synthetic sample dataset.
 """
 
 from __future__ import annotations
 
-import threading
+import math
 import time
-from pathlib import Path
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from ...db import PROJECT_ROOT
 from ...rag.access import (
-    DocumentAccess,
     RetrievalAccess,
     authorize_document,
     ensure_retrieval_access,
 )
-from ...rag.models import RetrievalHit
 from ..common import (
     as_bool,
     as_choice,
+    as_dataset_id,
+    as_document_ids,
     as_int,
     as_str,
     elapsed_ms,
@@ -36,6 +34,15 @@ from ..common import (
     round4,
     trace_step,
 )
+from ..document_store import ensure_document_service
+from ..documents import (
+    CHUNKING_STRATEGIES,
+    chunks_for_documents,
+    evaluate_retrieval,
+    normalize_retrieval_strategy,
+    retrieve_chunks,
+    serialize_chunk,
+)
 from ..errors import PlaygroundValidationError
 
 LAB_ID = "rag-engineering"
@@ -44,20 +51,50 @@ STRATEGIES = (
     "bm25_baseline",
     "dense_baseline",
     "hybrid",
-    "hybrid_rewrite",
-    "nexus_agentic",
-    "nexus_graph",
+    "hybrid_rerank",
 )
 COMPARE_STRATEGIES = ("none",) + STRATEGIES
-CHUNK_STRATEGIES = ("recursive", "fixed", "heading")
+CHUNK_STRATEGIES = CHUNKING_STRATEGIES
+_STRATEGY_ALIASES = {
+    "bm25_baseline": "bm25",
+    "dense_baseline": "dense",
+    "hybrid": "hybrid",
+    "hybrid_rerank": "hybrid_rerank",
+    "hybrid_rewrite": "hybrid_rerank",
+    "nexus_agentic": "hybrid_rerank",
+    "nexus_graph": "hybrid_rerank",
+}
 
 LAB_FIELDS = [
     field(
         "query",
         "Retrieval query",
         "textarea",
-        "How do I install the VPN client on a Windows laptop?",
-        help_text="Question sent to the selected retriever under your access context.",
+        "How do I change billing settings?",
+        help_text=(
+            "Question sent to the selected retriever over your documents or the "
+            "labelled synthetic sample."
+        ),
+    ),
+    field(
+        "document_ids",
+        "Documents",
+        "documents",
+        [],
+        help_text=(
+            "Optional uploaded documents to retrieve from. Leave empty to use the "
+            "clearly labelled built-in synthetic sample."
+        ),
+    ),
+    field(
+        "dataset_id",
+        "Evaluation dataset",
+        "dataset",
+        "",
+        help_text=(
+            "Optional saved dataset of questions and expected answers. The sample "
+            "dataset is used only when no dataset or documents are selected."
+        ),
     ),
     field(
         "strategy",
@@ -66,15 +103,13 @@ LAB_FIELDS = [
         "hybrid",
         options=options(
             [
-                ("bm25_baseline", "BM25 lexical baseline"),
-                ("dense_baseline", "Dense hash baseline (offline fake embeddings)"),
-                ("hybrid", "Hybrid dense + BM25 with reranking"),
-                ("hybrid_rewrite", "Hybrid with synonym rewrite"),
-                ("nexus_agentic", "NEXUS agentic pipeline"),
-                ("nexus_graph", "NEXUS graph pipeline"),
+                ("bm25_baseline", "Sparse BM25 baseline"),
+                ("dense_baseline", "Dense hash embeddings (offline deterministic)"),
+                ("hybrid", "Hybrid dense + BM25 fusion"),
+                ("hybrid_rerank", "Hybrid with lexical reranking"),
             ]
         ),
-        help_text="All variants use the local deterministic corpus and enforce tenant/ACL policy.",
+        help_text="All variants run locally over your documents.",
     ),
     field(
         "compare_strategy",
@@ -84,7 +119,7 @@ LAB_FIELDS = [
         options=options(
             [("none", "No comparison")] + [(item, item) for item in STRATEGIES]
         ),
-        help_text="Optionally run a second strategy on the same query and gold set.",
+        help_text="Optionally run a second strategy on the same chunks and dataset.",
     ),
     field(
         "top_k",
@@ -94,28 +129,55 @@ LAB_FIELDS = [
         minimum=1,
         maximum=10,
         step=1,
-        help_text="Number of authorized hits returned for the query.",
+        help_text="Number of ranked hits returned for the query.",
     ),
     field(
         "chunk_strategy",
-        "Corpus chunk strategy",
+        "Chunking strategy",
         "select",
         "recursive",
         options=options(
             [
-                ("recursive", "Recursive splitting"),
-                ("fixed", "Fixed windows"),
-                ("heading", "Heading-aware blocks"),
+                ("recursive", "Recursive paragraph/sentence packing"),
+                ("fixed", "Fixed sliding windows"),
+                ("heading", "Heading/section blocks"),
             ]
         ),
-        help_text="How the local manifest corpus is chunked before retrieval.",
+        help_text="How documents are split into chunks before retrieval.",
+    ),
+    field(
+        "chunk_size",
+        "Chunk size (characters)",
+        "number",
+        800,
+        minimum=100,
+        maximum=8000,
+        step=100,
+        help_text="Target maximum characters per chunk.",
+    ),
+    field(
+        "chunk_overlap",
+        "Chunk overlap (characters)",
+        "number",
+        120,
+        minimum=0,
+        maximum=4000,
+        step=20,
+        help_text="Characters shared between adjacent chunks.",
+    ),
+    field(
+        "compare_chunking",
+        "Compare all chunking strategies",
+        "toggle",
+        True,
+        help_text="Measure chunk counts and processing time for recursive, fixed, and heading chunking.",
     ),
     field(
         "evaluate_gold",
-        "Evaluate on gold set",
+        "Evaluate retrieval",
         "toggle",
         True,
-        help_text="Run the 30-case provisional gold set and report Recall@k, MRR, nDCG, and leakage.",
+        help_text="Measure retrieval recall and MRR over the dataset cases.",
     ),
 ]
 
@@ -124,53 +186,61 @@ LAB_DEFAULTS = {item["key"]: item["default"] for item in LAB_FIELDS}
 LAB_META = {
     "id": LAB_ID,
     "label": "RAG Engineering",
-    "tagline": "Compare retrieval architectures on a real corpus",
+    "tagline": "Compare retrieval architectures on your documents",
     "description": (
-        "Run BM25, offline dense-hash, hybrid, agentic, and graph retrieval "
-        "variants over the local corpus. Inspect ranked hits, measure gold-set "
-        "quality, compare strategies, and debug leakage or zero-hit cases."
+        "Upload your own documents (or explore the labelled synthetic sample), "
+        "compare chunking strategies, run sparse, dense, hybrid, and reranked "
+        "retrieval, inspect ranked chunks with scores, and evaluate against your "
+        "dataset."
     ),
     "icon": "book",
-    "step_labels": ["Learn", "Configure", "Execute", "Visualize", "Compare", "Evaluate", "Debug", "Save"],
+    "step_labels": [
+        "Learn",
+        "Configure",
+        "Execute",
+        "Visualize",
+        "Compare",
+        "Evaluate",
+        "Debug",
+        "Save",
+    ],
     "learn": {
         "objectives": [
-            "Compare lexical BM25 with offline dense and hybrid retrieval.",
-            "Interpret Recall@k, MRR, nDCG, context precision, and leakage cases.",
-            "See how tenant and ACL authorization filters candidate documents.",
+            "Compare sparse BM25 with dense hash embeddings and hybrid retrieval.",
+            "See how chunk size, overlap, and chunking strategy change the evidence.",
+            "Interpret recall@k, MRR, and hit rate on your own test questions.",
             "Recognise why deterministic hash embeddings are not semantic quality evidence.",
         ],
         "concepts": [
             {
-                "title": "Lexical vs dense retrieval",
+                "title": "Sparse vs dense retrieval",
                 "body": (
-                    "BM25 ranks documents by weighted term overlap. Dense retrieval "
+                    "BM25 ranks chunks by weighted term overlap. Dense retrieval "
                     "compares vectors; in this offline lab the vectors come from "
-                    "FakeEmbeddingProvider hashed features, so they exercise the "
-                    "pipeline without measuring semantic embedding quality."
+                    "deterministic hashed features, so they exercise the pipeline "
+                    "without measuring neural embedding quality."
                 ),
             },
             {
                 "title": "Hybrid retrieval and reranking",
                 "body": (
-                    "Hybrid pipelines combine lexical and dense candidates, often "
-                    "using reciprocal-rank fusion, then apply local reranking or "
-                    "query decomposition. The repository's M13 variants are reused "
-                    "unchanged."
+                    "Hybrid retrieval combines lexical and dense rankings, and "
+                    "hybrid_rerank adds an explicit lexical/phrase overlap bonus to "
+                    "the final score. Every hit retains its rank and score."
                 ),
             },
             {
-                "title": "Gold-set evaluation",
+                "title": "Bring your own data",
                 "body": (
-                    "Each gold case lists expected document/section labels and "
-                    "forbidden documents. Metrics are computed only over hits "
-                    "authorized for your access context. The 30-case gold set is "
-                    "provisional and labels_reviewed is false."
+                    "Upload PDF, DOCX, TXT, MD, or HTML documents and optionally "
+                    "create a dataset with questions and expected answers. The built-in "
+                    "sample is synthetic and used only when you select nothing."
                 ),
             },
         ],
         "evidence_guide": [
-            "Actual: execution of local retrievers, access checks, latency, and gold-set metrics.",
-            "Offline deterministic: dense/hybrid vectors use FakeEmbeddingProvider hash vectors, not a neural embedding model.",
+            "Actual: execution of local chunking and retrieval over your documents, latency, and evaluation metrics.",
+            "Offline deterministic: dense/hybrid vectors use hash embeddings, not a neural embedding model.",
             "No live provider or neural cross-encoder is called by this lab.",
         ],
     },
@@ -180,71 +250,54 @@ LAB_META = {
         {
             "id": "hybrid-baseline",
             "label": "Hybrid vs BM25",
-            "description": "Compare the hybrid pipeline with the lexical baseline.",
+            "description": "Compare hybrid retrieval with the sparse baseline.",
             "config": {},
         },
         {
             "id": "bm25-only",
-            "label": "Lexical baseline",
-            "description": "Run BM25 and compare with the agentic pipeline.",
-            "config": {"strategy": "bm25_baseline", "compare_strategy": "nexus_agentic"},
+            "label": "Sparse baseline",
+            "description": "Run BM25 and compare with hybrid reranking.",
+            "config": {"strategy": "bm25_baseline", "compare_strategy": "hybrid_rerank"},
         },
         {
-            "id": "agentic",
-            "label": "Agentic pipeline",
-            "description": "Hybrid, decomposition, compression, and local reranking.",
-            "config": {"strategy": "nexus_agentic", "compare_strategy": "hybrid"},
+            "id": "chunk-size-small",
+            "label": "Small chunks",
+            "description": "Smaller chunks with overlap for tighter evidence.",
+            "config": {"chunk_size": 400, "chunk_overlap": 80},
         },
         {
             "id": "fast-query",
-            "label": "Query only (no gold eval)",
-            "description": "Skip the 30-case evaluation for a quick retrieval inspection.",
-            "config": {"evaluate_gold": False, "compare_strategy": "none"},
+            "label": "Query only (no evaluation)",
+            "description": "Skip chunking comparison and dataset evaluation for a quick look.",
+            "config": {"evaluate_gold": False, "compare_chunking": False},
         },
     ],
     "capabilities": [
-        "Reuses manifest corpus loader and chunking strategies",
-        "BM25, dense-hash, hybrid, agentic, and graph retrievers",
-        "Gold-set evaluation via experiments.rag.gold.evaluate_retriever",
-        "Caller-scoped tenant/ACL retrieval policy",
+        "Independent upload pipeline: PDF, DOCX, TXT, MD, HTML",
+        "Chunking strategy comparison: recursive, fixed, heading",
+        "Sparse BM25, dense hash embeddings, hybrid, and reranked retrieval",
+        "User-dataset retrieval evaluation with per-case failures",
     ],
     "notes": [
-        "Dense and hybrid variants use FakeEmbeddingProvider (hash vectors, 1536 dims) and are not semantic-quality evidence.",
-        "The 30-case gold set is provisional (labels_reviewed=false).",
-        "Retrieval runs under the caller's tenant/ACL access; other tenants or tags may legitimately see zero hits.",
-        "A gold-set ACL negative hit counts as leakage only when the returned document is not authorized for the caller's ACL tags (for example, an admin caller may legitimately retrieve the admin runbook).",
+        "Dense and hybrid variants use deterministic offline hash embeddings and are not semantic-quality evidence.",
+        "Uploaded documents are scoped to your access context; other callers cannot read or query them.",
+        "When no documents or dataset are selected, a clearly labelled synthetic sample is used.",
     ],
 }
 
-_VARIANTS_LOCK = threading.Lock()
-_VARIANTS_CACHE: Dict[Tuple[str, str], Dict[str, Any]] = {}
-_DOCUMENT_ACCESS_LOCK = threading.Lock()
-_DOCUMENT_ACCESS_CACHE: Dict[str, Dict[str, DocumentAccess]] = {}
 
-
-def _document_access_map(project_root: Path) -> Dict[str, DocumentAccess]:
-    """Return manifest document ACL metadata keyed by document id."""
-
-    from ...rag.manifest import load_manifest
-
-    manifest_path = project_root / "corpus" / "manifest.yaml"
-    key = str(manifest_path.resolve())
-    cached = _DOCUMENT_ACCESS_CACHE.get(key)
-    if cached is not None:
-        return cached
-    with _DOCUMENT_ACCESS_LOCK:
-        cached = _DOCUMENT_ACCESS_CACHE.get(key)
-        if cached is not None:
-            return cached
-        manifest = load_manifest(manifest_path)
-        mapping = {
-            document.id: DocumentAccess(
-                tenant_id=document.tenant_id, acl_tags=document.acl_tags
-            )
-            for document in manifest.documents
-        }
-        _DOCUMENT_ACCESS_CACHE[key] = mapping
-        return mapping
+def _normalize_strategy_name(value: Any, name: str) -> str:
+    text = str(value or "").strip()
+    if text == "nexus_agentic" or text == "nexus_graph" or text == "hybrid_rewrite":
+        return "hybrid_rerank"
+    if text in STRATEGIES:
+        return text
+    normalized = normalize_retrieval_strategy(text)
+    if normalized == "bm25":
+        return "bm25_baseline"
+    if normalized == "dense":
+        return "dense_baseline"
+    return normalized
 
 
 def normalize_config(config: Mapping[str, Any]) -> Dict[str, Any]:
@@ -252,76 +305,64 @@ def normalize_config(config: Mapping[str, Any]) -> Dict[str, Any]:
         raise PlaygroundValidationError("config must be an object.")
     reject_unknown(config, LAB_DEFAULTS)
     merged = {**LAB_DEFAULTS, **dict(config)}
+    chunk_size = as_int(
+        merged.get("chunk_size"), "chunk_size", minimum=100, maximum=8000
+    )
+    chunk_overlap = as_int(
+        merged.get("chunk_overlap"), "chunk_overlap", minimum=0, maximum=4000
+    )
+    if chunk_overlap >= chunk_size:
+        raise PlaygroundValidationError(
+            "chunk_overlap must be smaller than chunk_size."
+        )
     return {
         "query": as_str(merged.get("query"), "query", min_len=2, max_len=2000),
-        "strategy": as_choice(merged.get("strategy"), "strategy", STRATEGIES),
-        "compare_strategy": as_choice(
-            merged.get("compare_strategy"), "compare_strategy", COMPARE_STRATEGIES
+        "document_ids": as_document_ids(merged.get("document_ids")),
+        "dataset_id": as_dataset_id(merged.get("dataset_id")),
+        "strategy": _normalize_strategy_name(merged.get("strategy"), "strategy"),
+        "compare_strategy": (
+            "none"
+            if str(merged.get("compare_strategy")) == "none"
+            else _normalize_strategy_name(
+                merged.get("compare_strategy"), "compare_strategy"
+            )
         ),
         "top_k": as_int(merged.get("top_k"), "top_k", minimum=1, maximum=10),
         "chunk_strategy": as_choice(
             merged.get("chunk_strategy"), "chunk_strategy", CHUNK_STRATEGIES
         ),
+        "chunk_size": chunk_size,
+        "chunk_overlap": chunk_overlap,
+        "compare_chunking": as_bool(
+            merged.get("compare_chunking"), "compare_chunking"
+        ),
         "evaluate_gold": as_bool(merged.get("evaluate_gold"), "evaluate_gold"),
     }
 
 
-def _load_variants(project_root: Path, chunk_strategy: str) -> Tuple[List[RetrievalHit], Dict[str, Any]]:
-    from experiments.m13.retrieval import build_retrieval_variants, load_corpus_hits
-
-    manifest = project_root / "corpus" / "manifest.yaml"
-    key = (str(manifest.resolve()), chunk_strategy)
-    cached = _VARIANTS_CACHE.get(key)
-    if cached is not None:
-        return cached["hits"], cached["variants"]
-    with _VARIANTS_LOCK:
-        cached = _VARIANTS_CACHE.get(key)
-        if cached is not None:
-            return cached["hits"], cached["variants"]
-        hits = list(load_corpus_hits(manifest, strategy=chunk_strategy))
-        variants = build_retrieval_variants(hits)
-        _VARIANTS_CACHE[key] = {"hits": hits, "variants": variants}
-        return hits, variants
-
-
-def _serialize_hits(hits: Sequence[RetrievalHit]) -> List[Dict[str, Any]]:
-    payload: List[Dict[str, Any]] = []
-    for hit in hits:
-        payload.append(
-            {
-                "rank": int(hit.rank or 0),
-                "chunk_id": hit.chunk_id,
-                "document_id": hit.document_id,
-                "title": hit.title,
-                "version": hit.version,
-                "section": hit.section,
-                "page": hit.page,
-                "score": round4(hit.score) if hit.score is not None else None,
-                "backend": hit.backend,
-                "snippet": " ".join(hit.content.split())[:360],
-                "length_chars": len(hit.content or ""),
-            }
-        )
-    return payload
-
-
-def _gold_metrics(summary: Mapping[str, Any]) -> Dict[str, Any]:
-    metrics = {
+def _metrics_from_summary(summary: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
         "cases": int(summary.get("cases") or 0),
-        "positive_cases": int(summary.get("positive_cases") or 0),
-        "negative_cases": int(summary.get("negative_cases") or 0),
-        "leakage_cases": int(summary.get("leakage_cases") or 0),
-        "authorized_forbidden_cases": int(
-            summary.get("authorized_forbidden_cases") or 0
-        ),
-        "zero_hit_rate": round4(summary.get("zero_hit_rate") or 0.0),
+        "hits": int(summary.get("hits") or 0),
+        "hit_rate": round4(summary.get("hit_rate") or 0.0),
+        "recall_at_5": round4(summary.get("recall_at_k") or 0.0),
+        "recall_at_k": round4(summary.get("recall_at_k") or 0.0),
         "mrr": round4(summary.get("mrr") or 0.0),
-        "ndcg_at_5": round4(summary.get("ndcg@5") or 0.0),
-        "context_precision": round4(summary.get("context_precision") or 0.0),
+        "leakage_cases": int(summary.get("leakage_cases") or 0),
+        "zero_hit_rate": round4(
+            1.0
+            - (
+                sum(
+                    1
+                    for row in summary.get("cases_detail") or []
+                    if int(row.get("retrieved_count") or 0) > 0
+                )
+                / max(1, int(summary.get("cases") or 0))
+            )
+        ),
+        "expected_terms_total": int(summary.get("expected_terms_total") or 0),
+        "expected_terms_found": int(summary.get("expected_terms_found") or 0),
     }
-    for key in ("recall@1", "recall@3", "recall@5"):
-        metrics[key.replace("@", "_at_")] = round4(summary.get(key) or 0.0)
-    return metrics
 
 
 def _run_gold(
@@ -329,54 +370,163 @@ def _run_gold(
     gold: Mapping[str, Any],
     access: RetrievalAccess,
     *,
-    root: Path | None = None,
+    root: Any = None,
 ) -> Dict[str, Any]:
-    from experiments.rag.gold import evaluate_retriever
+    """Generic ACL-aware retrieval evaluation helper.
 
-    summary = evaluate_retriever(retriever, gold, access=access, ks=(1, 3, 5))
-    rows = [dict(row) for row in summary.get("cases_detail") or []]
-    document_access = _document_access_map(root or PROJECT_ROOT)
+    It never loads a domain fixture. A forbidden hit is counted as leakage only
+    when the returned document is not authorized for the caller; authorized
+    forbidden hits are reported separately.
+    """
+
+    del root
+    cutoffs = (1, 3, 5)
+    max_k = max(cutoffs)
+    cases = list(gold.get("cases") or [])
+    rows: List[Dict[str, Any]] = []
     authorized_cases = 0
     authorized_documents: set[str] = set()
-    for row in rows:
-        gold_forbidden = [str(item) for item in row.get("forbidden_hit_ids") or []]
-        row["authorized_forbidden_hit_ids"] = []
-        row["authorized_forbidden_document_ids"] = []
-        if not gold_forbidden:
+    positives = 0
+    summary_mrr = 0.0
+    summary_ndcg = 0.0
+    summary_precision = 0.0
+    recall_totals = {cutoff: 0.0 for cutoff in cutoffs}
+
+    def matches(hit: Any, label: Mapping[str, Any]) -> bool:
+        if str(getattr(hit, "document_id", "")) != str(
+            label.get("document_id") or ""
+        ):
+            return False
+        section = str(label.get("section") or "").strip().casefold()
+        if section and section not in str(getattr(hit, "section", "")).casefold():
+            return False
+        page = label.get("page")
+        if page is not None and getattr(hit, "page", None) != page:
+            return False
+        return True
+
+    for case in cases:
+        if not isinstance(case, Mapping):
             continue
-        doc_by_chunk = {
-            str(hit.get("chunk_id") or ""): str(hit.get("document_id") or "")
-            for hit in row.get("top_hits") or []
-            if isinstance(hit, Mapping)
+        question = str(case.get("question") or "")
+        result = retriever.search(question, access=access, k=max_k)
+        hits = list(result.hits)
+        forbidden_docs = {
+            str(item) for item in (case.get("forbidden_document_ids") or [])
         }
+        forbidden_hits = [
+            hit for hit in hits if str(hit.document_id) in forbidden_docs
+        ]
         unauthorized: List[str] = []
         authorized: List[str] = []
         authorized_docs: set[str] = set()
-        for chunk_id in gold_forbidden:
-            document_id = doc_by_chunk.get(chunk_id, "")
-            policy = document_access.get(document_id)
+        for hit in forbidden_hits:
+            policy = getattr(hit, "document_access", None)
             if policy is not None and authorize_document(policy, access).allowed:
-                authorized.append(chunk_id)
-                authorized_docs.add(document_id)
+                authorized.append(str(hit.chunk_id))
+                authorized_docs.add(str(hit.document_id))
             else:
-                unauthorized.append(chunk_id)
+                unauthorized.append(str(hit.chunk_id))
         if authorized:
-            row["gold_forbidden_hit_ids"] = gold_forbidden
-            row["forbidden_hit_ids"] = unauthorized
-            row["authorized_forbidden_hit_ids"] = authorized
-            row["authorized_forbidden_document_ids"] = sorted(authorized_docs)
-            row["leakage"] = bool(unauthorized)
+            authorized_cases += 1
             authorized_documents.update(authorized_docs)
-            if not unauthorized:
-                authorized_cases += 1
-    summary["leakage_cases"] = sum(1 for row in rows if row.get("leakage"))
-    summary["authorized_forbidden_cases"] = authorized_cases
-    summary["authorized_forbidden_document_ids"] = sorted(authorized_documents)
-    summary["cases_detail"] = rows
+        row: Dict[str, Any] = {
+            "id": case.get("id"),
+            "question": question,
+            "backend": str(getattr(result, "backend", "")),
+            "hit_count": len(hits),
+            "zero_hit": not hits,
+            "leakage": bool(unauthorized),
+            "forbidden_hit_ids": unauthorized,
+            "gold_forbidden_hit_ids": [str(hit.chunk_id) for hit in forbidden_hits],
+            "authorized_forbidden_hit_ids": authorized,
+            "authorized_forbidden_document_ids": sorted(authorized_docs),
+            "top_hits": [
+                {
+                    "chunk_id": hit.chunk_id,
+                    "document_id": hit.document_id,
+                    "section": hit.section,
+                    "page": hit.page,
+                    "score": hit.score,
+                }
+                for hit in hits
+            ],
+        }
+        expected = [
+            label for label in (case.get("expected") or []) if isinstance(label, Mapping)
+        ]
+        if expected:
+            positives += 1
+            first_rank = 0
+            for rank, hit in enumerate(hits, start=1):
+                if any(matches(hit, label) for label in expected):
+                    first_rank = rank
+                    break
+            if first_rank:
+                summary_mrr += 1.0 / first_rank
+            for cutoff in cutoffs:
+                if 0 < first_rank <= cutoff:
+                    recall_totals[cutoff] += 1.0
+            flags = [
+                1.0
+                if any(matches(hit, label) for label in expected)
+                else 0.0
+                for hit in hits[:5]
+            ]
+            dcg = sum(
+                flag / math.log2(index + 2)
+                for index, flag in enumerate(flags)
+            )
+            ideal_count = min(len(expected), len(flags))
+            ideal = sum(
+                1.0 / math.log2(index + 2) for index in range(ideal_count)
+            )
+            summary_ndcg += dcg / ideal if ideal else 0.0
+            relevant = sum(1 for hit in hits[:5] if any(matches(hit, label) for label in expected))
+            summary_precision += relevant / len(hits[:5]) if hits[:5] else 0.0
+            row["first_relevant_rank"] = first_rank
+            row["reciprocal_rank"] = round4(1.0 / first_rank) if first_rank else 0.0
+            for cutoff in cutoffs:
+                row[f"recall@{cutoff}"] = (
+                    1.0 if 0 < first_rank <= cutoff else 0.0
+                )
+        rows.append(row)
+
+    leakage_cases = sum(1 for row in rows if row.get("leakage"))
+    metrics: Dict[str, Any] = {
+        "cases": len(rows),
+        "positive_cases": positives,
+        "negative_cases": len(rows) - positives,
+        "leakage_cases": leakage_cases,
+        "authorized_forbidden_cases": authorized_cases,
+        "authorized_forbidden_document_ids": sorted(authorized_documents),
+        "hits": sum(1 for row in rows if not row.get("zero_hit")),
+        "hit_rate": round4(
+            sum(1 for row in rows if not row.get("zero_hit")) / len(rows)
+        )
+        if rows
+        else 0.0,
+        "zero_hit_rate": round4(
+            sum(1 for row in rows if row.get("zero_hit")) / len(rows)
+        )
+        if rows
+        else 0.0,
+        "mrr": round4(summary_mrr / positives) if positives else 0.0,
+        "ndcg_at_5": round4(summary_ndcg / positives) if positives else 0.0,
+        "context_precision": round4(summary_precision / positives)
+        if positives
+        else 0.0,
+        "recall_at_5": round4(recall_totals[5] / positives) if positives else 0.0,
+        "recall_at_k": round4(recall_totals[5] / positives) if positives else 0.0,
+    }
+    for cutoff in cutoffs:
+        metrics[f"recall_at_{cutoff}"] = (
+            round4(recall_totals[cutoff] / positives) if positives else 0.0
+        )
     return {
-        "metrics": _gold_metrics(summary),
+        "metrics": metrics,
         "cases_detail": rows,
-        "backend": str(summary.get("backend") or ""),
+        "backend": str(getattr(retriever, "backend", "")),
         "authorized_forbidden_cases": authorized_cases,
         "authorized_forbidden_document_ids": sorted(authorized_documents),
     }
@@ -388,23 +538,22 @@ def _extract_failures(
     failures: List[Dict[str, Any]] = []
     for row in cases_detail:
         reasons: List[str] = []
-        if row.get("leakage"):
-            reasons.append("forbidden_document_returned")
-        if row.get("zero_hit"):
+        if row.get("missing_terms"):
+            reasons.append("expected_terms_missing")
+        if int(row.get("retrieved_count") or 0) == 0:
             reasons.append("zero_hits")
-        if "first_relevant_rank" in row and not row.get("first_relevant_rank"):
-            reasons.append("relevant_not_retrieved")
+        if row.get("hit") is False:
+            reasons.append("case_not_hit")
         if reasons:
             failures.append(
                 {
-                    "id": row.get("id"),
+                    "id": row.get("index"),
                     "question": row.get("question"),
                     "reasons": reasons,
-                    "first_relevant_rank": row.get("first_relevant_rank"),
-                    "forbidden_hit_ids": row.get("forbidden_hit_ids") or [],
+                    "missing_terms": row.get("missing_terms") or [],
                 }
             )
-    return failures[:12]
+    return failures[:20]
 
 
 def run(
@@ -413,159 +562,239 @@ def run(
     access: RetrievalAccess,
     platform: Any = None,
     project_root: Any = None,
+    documents: Any = None,
 ) -> Dict[str, Any]:
-    del platform  # no live calls in this lab
+    del platform, project_root  # deterministic local retrieval only
     access = ensure_retrieval_access(access)
     cfg = normalize_config(config)
-    root = Path(project_root) if project_root is not None else PROJECT_ROOT
     total_started = time.perf_counter()
     trace: List[Dict[str, Any]] = []
     warnings: List[str] = []
 
+    documents = ensure_document_service(documents)
+
     load_started = time.perf_counter()
-    hits, variants = _load_variants(root, cfg["chunk_strategy"])
-    load_ms = elapsed_ms(load_started)
-    trace.append(
-        trace_step(
-            "load_corpus_and_build_retrievers",
-            duration_ms=load_ms,
-            summary=(
-                f"{len(hits)} chunk(s) from manifest; {len(variants)} strategy variant(s) ready"
-            ),
-            input_summary={"chunk_strategy": cfg["chunk_strategy"]},
-            evidence_kind="actual",
-        )
+    context = documents.resolve_context(
+        access,
+        document_ids=cfg["document_ids"],
+        dataset_id=cfg["dataset_id"],
+        chunk_strategy=cfg["chunk_strategy"],
+        chunk_size=cfg["chunk_size"],
+        chunk_overlap=cfg["chunk_overlap"],
+        include_samples_when_empty=True,
     )
-
-    retriever = variants[cfg["strategy"]]
-    query_started = time.perf_counter()
-    result = retriever.search(cfg["query"], access=access, k=cfg["top_k"])
-    query_ms = elapsed_ms(query_started)
-    serialized_hits = _serialize_hits(result.hits)
-    trace.append(
-        trace_step(
-            "retrieve_authorized_hits",
-            duration_ms=query_ms,
-            summary=(
-                f"{len(result.hits)} authorized hit(s), {result.denied_count} denied "
-                f"for caller policy"
-            ),
-            input_summary={"query": cfg["query"], "top_k": cfg["top_k"]},
-            output_summary=[hit.chunk_id for hit in result.hits],
-            evidence_kind="actual",
-        )
-    )
-    if result.denied_count:
+    if context["source"] == "builtin_sample":
         warnings.append(
-            f"{result.denied_count} corpus chunk(s) were denied by the caller's tenant/ACL policy."
+            "No documents or dataset selected; using the clearly labelled built-in "
+            "synthetic sample."
         )
-    if not result.hits:
-        warnings.append(
-            "No authorized hits were returned. Check the query or whether your access tags match the corpus."
-        )
-
-    gold_payload: Dict[str, Any] | None = None
-    failures: List[Dict[str, Any]] = []
-    if cfg["evaluate_gold"]:
-        gold_started = time.perf_counter()
-        from experiments.rag.gold import load_gold_set
-
-        gold_path = root / "experiments" / "rag" / "gold_set_v1.json"
-        gold = load_gold_set(gold_path)
-        gold_result = _run_gold(retriever, gold, access, root=root)
-        gold_ms = elapsed_ms(gold_started)
-        gold_payload = {
-            "available": True,
-            "version": str(gold.get("version") or ""),
-            "dataset_id": str(gold.get("dataset_id") or ""),
-            "status": str(gold.get("status") or ""),
-            "labels_reviewed": bool(gold.get("labels_reviewed")),
-            "ks": [1, 3, 5],
-            **gold_result,
+    documents_meta = [
+        {
+            "id": doc["id"],
+            "filename": doc["filename"],
+            "title": doc["title"],
+            "version": doc.get("version"),
+            "synthetic": bool(doc.get("synthetic")),
+            "source": context["source"],
         }
-        failures = _extract_failures(gold_result["cases_detail"])
+        for doc in context["documents"]
+    ]
+    trace.append(
+        trace_step(
+            "resolve_documents",
+            duration_ms=elapsed_ms(load_started),
+            summary=(
+                f"{len(documents_meta)} document(s) resolved "
+                f"({context['source']}); {len(context['chunks'])} stored chunk(s)"
+            ),
+            evidence_kind="actual",
+        )
+    )
+
+    chunk_started = time.perf_counter()
+    chunks = chunks_for_documents(
+        context["documents"],
+        strategy=cfg["chunk_strategy"],
+        chunk_size=cfg["chunk_size"],
+        chunk_overlap=cfg["chunk_overlap"],
+        preferred=context["chunks"],
+    )
+    if not chunks:
+        raise PlaygroundValidationError(
+            "The selected documents produced no usable chunks."
+        )
+    trace.append(
+        trace_step(
+            "chunk_documents",
+            duration_ms=elapsed_ms(chunk_started),
+            summary=(
+                f"{len(chunks)} chunk(s) from {len(context['documents'])} "
+                f"document(s) using {cfg['chunk_strategy']} "
+                f"({cfg['chunk_size']}/{cfg['chunk_overlap']})"
+            ),
+            evidence_kind="actual",
+        )
+    )
+
+    chunking_comparison: Dict[str, Any] = {}
+    if cfg["compare_chunking"]:
+        for strategy in CHUNK_STRATEGIES:
+            started = time.perf_counter()
+            candidate_chunks = chunks_for_documents(
+                context["documents"],
+                strategy=strategy,
+                chunk_size=cfg["chunk_size"],
+                chunk_overlap=min(cfg["chunk_overlap"], cfg["chunk_size"] - 1),
+                preferred=None,
+            )
+            chunking_comparison[strategy] = {
+                "strategy": strategy,
+                "chunk_count": len(candidate_chunks),
+                "avg_chunk_chars": round4(
+                    sum(len(str(chunk.get("content") or "")) for chunk in candidate_chunks)
+                    / max(1, len(candidate_chunks))
+                ),
+                "duration_ms": elapsed_ms(started),
+            }
         trace.append(
             trace_step(
-                "evaluate_gold_set",
-                duration_ms=gold_ms,
+                "compare_chunking_strategies",
+                duration_ms=sum(
+                    float(row["duration_ms"])
+                    for row in chunking_comparison.values()
+                ),
                 summary=(
-                    f"Recall@5={gold_result['metrics']['recall_at_5']}, "
-                    f"MRR={gold_result['metrics']['mrr']}, "
-                    f"leakage={gold_result['metrics']['leakage_cases']} case(s)"
+                    "Chunk counts: "
+                    + ", ".join(
+                        f"{name}={row['chunk_count']}"
+                        for name, row in chunking_comparison.items()
+                    )
                 ),
                 evidence_kind="actual",
             )
         )
-        if not bool(gold.get("labels_reviewed")):
-            warnings.append(
-                "Gold-set labels are provisional (labels_reviewed=false); treat quality metrics accordingly."
+
+    query_started = time.perf_counter()
+    strategy = _STRATEGY_ALIASES.get(cfg["strategy"], cfg["strategy"])
+    raw_hits = retrieve_chunks(
+        chunks, cfg["query"], strategy=strategy, top_k=cfg["top_k"]
+    )
+    hits = [serialize_chunk(hit) for hit in raw_hits]
+    query_ms = elapsed_ms(query_started)
+    trace.append(
+        trace_step(
+            "retrieve_chunks",
+            duration_ms=query_ms,
+            summary=(
+                f"{len(hits)} hit(s) with strategy {strategy} "
+                f"over {len(chunks)} chunk(s)"
+            ),
+            input_summary={"query": cfg["query"], "top_k": cfg["top_k"]},
+            output_summary=[hit["chunk_id"] for hit in hits],
+            evidence_kind="actual",
+        )
+    )
+    if not hits:
+        warnings.append(
+            "No chunks matched the query. Try a different query or check the selected documents."
+        )
+
+    items = list(context["items"])
+    evaluation_available = bool(cfg["evaluate_gold"] and items)
+    if cfg["evaluate_gold"] and not items:
+        warnings.append(
+            "No evaluation questions were found. Create a dataset with questions and expected answers to evaluate retrieval."
+        )
+    gold_payload: Optional[Dict[str, Any]] = None
+    failures: List[Dict[str, Any]] = []
+    if evaluation_available:
+        eval_started = time.perf_counter()
+        summary = evaluate_retrieval(
+            chunks, items, strategy=strategy, top_k=cfg["top_k"]
+        )
+        gold_payload = {
+            "available": True,
+            "version": "1",
+            "dataset_id": str(
+                (context["dataset"] or {}).get("id") or "synthetic-sample"
+            ),
+            "status": "synthetic" if context["synthetic"] or context["source"] == "builtin_sample" else "user_provided",
+            "labels_reviewed": not (
+                context["synthetic"] or context["source"] == "builtin_sample"
+            ),
+            "metrics": _metrics_from_summary(summary),
+            "cases_detail": summary.get("cases_detail") or [],
+            "backend": strategy,
+        }
+        failures = _extract_failures(gold_payload["cases_detail"])
+        trace.append(
+            trace_step(
+                "evaluate_retrieval",
+                duration_ms=elapsed_ms(eval_started),
+                summary=(
+                    f"{gold_payload['metrics']['cases']} case(s); "
+                    f"Recall@k={gold_payload['metrics']['recall_at_5']}, "
+                    f"MRR={gold_payload['metrics']['mrr']}, "
+                    f"hit_rate={gold_payload['metrics']['hit_rate']}"
+                ),
+                evidence_kind="actual",
             )
-        if int(gold_result.get("authorized_forbidden_cases") or 0):
-            warnings.append(
-                f"{gold_result['authorized_forbidden_cases']} gold-set ACL negative case(s) "
-                "returned a document authorized for your access tags; those hits are not "
-                "counted as leakage."
-            )
+        )
     else:
         trace.append(
             trace_step(
-                "evaluate_gold_set",
+                "evaluate_retrieval",
                 status="warn",
                 duration_ms=0.0,
-                summary="Skipped by configuration",
+                summary="Skipped or unavailable (no dataset questions).",
             )
         )
 
-    comparison: Dict[str, Any] | None = None
-    compare_strategy = cfg["compare_strategy"]
-    if compare_strategy != "none" and compare_strategy != cfg["strategy"]:
-        compare_retriever = variants[compare_strategy]
+    comparison: Optional[Dict[str, Any]] = None
+    compare_name = cfg["compare_strategy"]
+    if compare_name != "none" and compare_name != cfg["strategy"]:
         compare_started = time.perf_counter()
-        compare_result = compare_retriever.search(
-            cfg["query"], access=access, k=cfg["top_k"]
-        )
-        compare_query_ms = elapsed_ms(compare_started)
-        comparison = {
-            "strategy": compare_strategy,
-            "backend": str(getattr(compare_retriever, "backend", compare_strategy)),
-            "query_latency_ms": compare_query_ms,
-            "hits": _serialize_hits(compare_result.hits),
-            "hit_count": len(compare_result.hits),
-            "denied_count": int(compare_result.denied_count),
-            "gold": None,
-            "metric_deltas": {},
-        }
-        if cfg["evaluate_gold"]:
-            compare_gold_started = time.perf_counter()
-            compare_gold_result = _run_gold(
-                compare_retriever,
-                gold,
-                access,
-                root=root,
+        compare_strategy = _STRATEGY_ALIASES.get(compare_name, compare_name)
+        compare_hits = [
+            serialize_chunk(hit)
+            for hit in retrieve_chunks(
+                chunks, cfg["query"], strategy=compare_strategy, top_k=cfg["top_k"]
             )
-            comparison["gold_latency_ms"] = elapsed_ms(compare_gold_started)
-            comparison["gold"] = {
-                "available": True,
-                "metrics": compare_gold_result["metrics"],
-                "backend": compare_gold_result["backend"],
-            }
+        ]
+        compare_query_ms = elapsed_ms(compare_started)
+        compare_gold: Optional[Dict[str, Any]] = None
+        metric_deltas: Dict[str, float] = {}
+        if evaluation_available:
+            compare_summary = evaluate_retrieval(
+                chunks, items, strategy=compare_strategy, top_k=cfg["top_k"]
+            )
+            compare_metrics = _metrics_from_summary(compare_summary)
+            compare_gold = {"available": True, "metrics": compare_metrics}
             base_metrics = (gold_payload or {}).get("metrics") or {}
-            for key, value in compare_gold_result["metrics"].items():
-                if isinstance(value, (int, float)) and key in base_metrics:
-                    comparison["metric_deltas"][key] = round4(
-                        float(base_metrics[key]) - float(value)
-                    )
+            for key in ("hit_rate", "recall_at_5", "mrr"):
+                metric_deltas[key] = round4(
+                    float(base_metrics.get(key) or 0.0)
+                    - float(compare_metrics.get(key) or 0.0)
+                )
+        comparison = {
+            "strategy": compare_name,
+            "backend": compare_strategy,
+            "query_latency_ms": compare_query_ms,
+            "hits": compare_hits,
+            "hit_count": len(compare_hits),
+            "denied_count": 0,
+            "gold": compare_gold,
+            "metric_deltas": metric_deltas,
+        }
         trace.append(
             trace_step(
                 "compare_strategy",
-                duration_ms=(
-                    compare_query_ms + float(comparison.get("gold_latency_ms") or 0.0)
-                ),
+                duration_ms=compare_query_ms,
                 summary=(
-                    f"Compared {cfg['strategy']} against {compare_strategy}"
+                    f"Compared {cfg['strategy']} against {compare_name}"
                     + (
-                        f" (Recall@5 delta {comparison['metric_deltas'].get('recall_at_5', 0)})"
-                        if comparison["metric_deltas"]
+                        f" (Recall delta {metric_deltas.get('recall_at_5', 0)})"
+                        if metric_deltas
                         else ""
                     )
                 ),
@@ -574,12 +803,15 @@ def run(
         )
 
     metrics: Dict[str, Any] = {
-        "hit_count": len(result.hits),
-        "denied_count": int(result.denied_count),
-        "candidate_count": int(result.candidate_count),
+        "hit_count": len(hits),
+        "candidate_count": len(chunks),
+        "denied_count": 0,
         "query_latency_ms": query_ms,
-        "load_ms": load_ms,
+        "load_ms": elapsed_ms(load_started),
         "latency_ms": elapsed_ms(total_started),
+        "documents": len(documents_meta),
+        "chunks": len(chunks),
+        "chunk_strategy_count": len(chunking_comparison),
     }
     if gold_payload:
         metrics.update(gold_payload["metrics"])
@@ -587,47 +819,31 @@ def run(
         metrics["compare_query_latency_ms"] = comparison["query_latency_ms"]
         if comparison.get("gold"):
             for key, value in comparison["gold"]["metrics"].items():
-                if key in {
-                    "recall_at_1",
-                    "recall_at_3",
-                    "recall_at_5",
-                    "mrr",
-                    "ndcg_at_5",
-                    "context_precision",
-                    "leakage_cases",
-                }:
+                if key in {"recall_at_5", "mrr", "hit_rate"}:
                     metrics[f"compare_{key}"] = value
 
     checks: List[Dict[str, Any]] = [
         {
             "name": "query_returned_hits",
-            "passed": len(result.hits) > 0,
-            "detail": f"{len(result.hits)} authorized hit(s) returned.",
+            "passed": len(hits) > 0,
+            "detail": f"{len(hits)} chunk(s) returned.",
         },
         {
-            "name": "no_forbidden_document_leakage",
-            "passed": (
-                int(gold_payload["metrics"]["leakage_cases"]) == 0
-                if gold_payload
-                else True
-            ),
-            "detail": (
-                f"{gold_payload['metrics']['leakage_cases']} leakage case(s)."
-                if gold_payload
-                else "Gold evaluation skipped."
-            ),
+            "name": "documents_provided_chunks",
+            "passed": len(chunks) > 0,
+            "detail": f"{len(chunks)} chunk(s) prepared from {len(documents_meta)} document(s).",
         },
     ]
     if gold_payload:
         checks.extend(
             [
                 {
-                    "name": "gold_recall_at_5_at_least_0_5",
+                    "name": "evaluation_recall_at_k_at_least_0_5",
                     "passed": float(gold_payload["metrics"]["recall_at_5"]) >= 0.5,
-                    "detail": f"Recall@5 = {gold_payload['metrics']['recall_at_5']}.",
+                    "detail": f"Recall@k = {gold_payload['metrics']['recall_at_5']}.",
                 },
                 {
-                    "name": "gold_has_no_zero_hit_cases",
+                    "name": "evaluation_has_no_zero_hit_cases",
                     "passed": float(gold_payload["metrics"]["zero_hit_rate"]) == 0.0,
                     "detail": f"Zero-hit rate = {gold_payload['metrics']['zero_hit_rate']}.",
                 },
@@ -640,14 +856,17 @@ def run(
                 "name": "selected_strategy_matches_or_beats_comparison",
                 "passed": delta >= 0.0,
                 "detail": (
-                    f"Recall@5 delta vs {compare_strategy}: {delta} "
+                    f"Recall@k delta vs {compare_name}: {delta} "
                     "(positive favours the selected strategy)."
                 ),
             }
         )
     evaluation = evaluation_result(
         checks,
-        summary="Runs retrieval and measures local, deterministic metrics under the caller's access context.",
+        summary=(
+            "Runs local chunking and retrieval over caller-scoped documents and "
+            "measures deterministic metrics."
+        ),
     )
     trace.append(
         trace_step(
@@ -663,16 +882,16 @@ def run(
             "actual",
             f"Local {cfg['strategy']} retrieval execution",
             (
-                f"Query latency {query_ms} ms over {len(hits)} corpus chunk(s); "
-                f"authorization denied {result.denied_count} candidate(s)."
+                f"Query latency {query_ms} ms over {len(chunks)} chunk(s) from "
+                f"{len(documents_meta)} document(s)."
             ),
-            source="experiments.m13.retrieval",
+            source="playground.documents",
         ),
         evidence(
             "actual",
             "Offline deterministic dense/hash representations",
             (
-                "Dense and hybrid variants use FakeEmbeddingProvider hash vectors; "
+                "Dense and hybrid variants use deterministic hash embeddings; "
                 "they exercise real retrieval code but do not measure semantic embedding quality."
             ),
             source="FakeEmbeddingProvider",
@@ -682,75 +901,96 @@ def run(
         evidence_items.append(
             evidence(
                 "actual",
-                "Gold-set evaluation (provisional labels)",
+                "Dataset retrieval evaluation",
                 (
-                    f"{gold_payload['metrics']['cases']} case(s), labels_reviewed="
-                    f"{gold_payload['labels_reviewed']}, leakage={gold_payload['metrics']['leakage_cases']}."
+                    f"{gold_payload['metrics']['cases']} case(s) from "
+                    f"{gold_payload['dataset_id']}; "
+                    f"labels_reviewed={gold_payload['labels_reviewed']}."
                 ),
-                source="experiments.rag.gold",
+                source="playground.documents.evaluate_retrieval",
+            )
+        )
+    if context["source"] == "builtin_sample":
+        evidence_items.append(
+            evidence(
+                "simulated",
+                "Built-in synthetic sample documents",
+                (
+                    "No user documents were selected; the lab used the clearly "
+                    "labelled synthetic sample so every workflow remains executable."
+                ),
+                source="playground.documents",
             )
         )
 
     primary_key = "recall_at_5" if gold_payload else "hit_count"
     primary_value = metrics.get(primary_key, 0.0)
-    primary_label = "Recall@5 (offline gold set)" if gold_payload else "Authorized hits"
+    primary_label = "Recall@k (evaluation dataset)" if gold_payload else "Hits returned"
     primary_unit = "" if gold_payload else "hits"
 
     result_payload = {
         "query": cfg["query"],
         "strategy": cfg["strategy"],
-        "backend": str(result.backend or getattr(retriever, "backend", cfg["strategy"])),
+        "backend": strategy,
         "top_k": cfg["top_k"],
         "chunk_strategy": cfg["chunk_strategy"],
-        "hits": serialized_hits,
-        "hit_count": len(serialized_hits),
-        "denied_count": int(result.denied_count),
-        "candidate_count": int(result.candidate_count),
+        "chunk_size": cfg["chunk_size"],
+        "chunk_overlap": cfg["chunk_overlap"],
+        "hits": hits,
+        "hit_count": len(hits),
+        "denied_count": 0,
+        "candidate_count": len(chunks),
         "query_latency_ms": query_ms,
+        "documents": documents_meta,
+        "input_source": context["source"],
+        "synthetic": context["source"] == "builtin_sample",
         "corpus": {
-            "chunk_count": len(hits),
-            "document_count": len({hit.document_id for hit in hits}),
+            "chunk_count": len(chunks),
+            "document_count": len(documents_meta),
             "chunk_strategy": cfg["chunk_strategy"],
-            "manifest": "corpus/manifest.yaml",
+            "source": context["source"],
         },
+        "chunking_comparison": chunking_comparison,
         "available_strategies": list(STRATEGIES),
-        "gold_evaluation": gold_payload,
+        "gold_evaluation": (
+            {
+                key: value
+                for key, value in gold_payload.items()
+                if key != "cases_detail"
+            }
+            if gold_payload
+            else {"available": False}
+        ),
+        "gold_cases": gold_payload["cases_detail"] if gold_payload else [],
         "comparison": comparison,
         "failures": failures,
-        "label": "Actual local retrieval over caller-authorized corpus; dense vectors are offline hash embeddings.",
+        "label": (
+            "Actual local retrieval over caller-owned documents or the labelled "
+            "synthetic sample; dense vectors are offline hash embeddings."
+        ),
     }
-    if gold_payload:
-        result_payload["gold_evaluation"] = {
-            key: value
-            for key, value in gold_payload.items()
-            if key != "cases_detail"
-        }
-        result_payload["gold_cases"] = gold_payload["cases_detail"]
     debug_info = {
         "warnings": warnings,
         "errors": [],
         "notes": list(LAB_META["notes"]),
         "details": {
             "access_scope": "caller_access_fingerprint",
-            "denied_candidates": int(result.denied_count),
-            "candidate_count": int(result.candidate_count),
-            "failures_sample": failures,
+            "document_ids": list(cfg["document_ids"]),
+            "dataset_id": cfg["dataset_id"],
+            "failures_sample": failures[:5],
         },
     }
     return envelope(
         lab_id=LAB_ID,
         summary=(
-            f"{cfg['strategy']} returned {len(serialized_hits)} hit(s) in {query_ms} ms"
+            f"{cfg['strategy']} returned {len(hits)} hit(s) in {query_ms} ms"
             + (
-                f"; gold Recall@5 {gold_payload['metrics']['recall_at_5']}"
+                f"; evaluation Recall@k "
+                f"{gold_payload['metrics']['recall_at_5']}"
                 if gold_payload
                 else ""
             )
-            + (
-                f"; compared with {compare_strategy}"
-                if comparison
-                else ""
-            )
+            + (f"; compared with {compare_name}" if comparison else "")
             + "."
         ),
         metrics=metrics,

@@ -18,7 +18,7 @@ It combines:
 - durable **SQLite/PostgreSQL sessions and checkpoints**,
 - a **FastAPI + SSE** backend, a vanilla web client, and a **React 19 + TypeScript**
   frontend with an Agent Inspector, a separate RAG Studio learning environment, and an
-  **AI Engineering Playground** with six interactive labs and a unified experiment dashboard.
+  **NEXUS Studio / AI Engineering Playground** with 17 navigation entries (dashboard, six core labs, ten studio tools) and a unified experiment platform.
 
 ---
 
@@ -65,7 +65,7 @@ optional: see [Optional setup](#optional-setup).
 4. [Prerequisites](#prerequisites)
 5. [Installation and setup](#installation-and-setup)
 6. [Using the application](#using-the-application)
-7. [AI Engineering Playground](#ai-engineering-playground)
+7. [AI Engineering Playground (NEXUS Studio)](#ai-engineering-playground-nexus-studio)
 8. [Agent configuration and knowledge base](#agent-configuration-and-knowledge-base)
 9. [Configuration reference](#configuration-reference)
 10. [Authentication boundary](#authentication-boundary)
@@ -121,7 +121,7 @@ flowchart TD
     P --> L["Operation ledger: SQLite or PostgreSQL"]
     A --> ST["Agent Inspector: traces, prompts, KB, performance"]
     ST --> RS["RAG Studio: separate learning environment"]
-    A --> PG["AI Engineering Playground: dashboard, six labs, experiments, runs, benchmarks"]
+    A --> PG["NEXUS Studio: dashboard, six labs, ten tools, documents, experiments, runs"]
     A --> O["Prometheus, OpenTelemetry, LangSmith"]
 ```
 
@@ -246,7 +246,7 @@ before executing.
 | Database | SQLite (demo, sessions, platform) and PostgreSQL (checkpoints, operation ledger, vector tables) | Persistence |
 | Backend framework | FastAPI, Uvicorn, Pydantic | HTTP API and SSE streaming |
 | Document parsing | `pypdf`, `beautifulsoup4`, `PyYAML` | PDF/HTML/Markdown ingestion and manifest |
-| Frontend | React 19, Vite 8, TypeScript | Chat UI, Agent Inspector, RAG Studio, AI Engineering Playground |
+| Frontend | React 19, Vite 8, TypeScript | Chat UI, Agent Inspector, NEXUS Studio (17 playground modules) |
 | Frontend tooling | Vitest, oxlint | Unit tests and lint |
 | Observability | Prometheus text metrics, optional OpenTelemetry, optional LangSmith | Metrics, traces, logs |
 | Packaging | Docker, Docker Compose, GitHub Actions | Deployment and CI |
@@ -400,85 +400,89 @@ rejects it, and the retry uses the production prompt.
 - **RAG Studio** (sidebar): a separate learning environment for general RAG
   experimentation. Its documents and vectors never appear in the Agent Inspector.
 - **AI Engineering Playground** (Studio sidebar): the default Studio module is an
-  **AI Engineering Dashboard** followed by six interactive labs:
-  **LLM Internals & Inference**, **RAG Engineering**, **Agent Engineering**,
-  **LLM Evaluation & Optimization**, **Memory & Knowledge Systems**, and
-  **AI Infrastructure & Performance**.
+  **AI Engineering Dashboard** followed by six core labs and ten studio tools,
+  completely independent from the chat agent. See
+  [AI Engineering Playground (NEXUS Studio)](#ai-engineering-playground-nexus-studio).
 
 ---
 
-## AI Engineering Playground
+## AI Engineering Playground (NEXUS Studio)
 
-The Playground turns the repository's real retrieval, chunking, evaluation, memory,
-cache, guardrail, and LangGraph components into guided experiments. It requires no
-API key: every lab runs offline with labelled deterministic fallbacks.
+NEXUS Studio is a standalone, domain-agnostic AI engineering learning,
+experimentation, and benchmarking platform. It is separate from NEXUS Chat and
+works without the chat runtime, VPN agent, corpus, or provider credentials:
+every module runs offline with labelled deterministic behaviour and an optional
+clearly labelled synthetic sample when you select no documents.
 
 ### What it provides
 
-- **Six end-to-end labs** with a shared eight-step workflow:
+- **17 navigation entries**: AI Engineering Dashboard plus six core labs
+  (**LLM Internals & Inference**, **RAG Engineering**, **Agent Engineering**,
+  **LLM Evaluation & Optimization**, **Memory & Knowledge Systems**,
+  **AI Infrastructure & Performance**) and ten studio tools (**RAG Studio**,
+  **Agent Workflow**, **Tools Explorer**, **LLM Explorer**, **Memory & State**,
+  **Security & Guardrails**, **Evaluation Lab**, **Execution Tracing**,
+  **Infrastructure**, **Cost & Performance**).
+- **Shared eight-step workflow** for every module:
   **Learn → Configure → Execute → Visualize → Compare → Evaluate → Debug → Save**.
-- **Unified dashboard** with total/recent experiments, saved configurations,
-  execution history, performance comparisons, learning progress, frequent labs,
-  recent failures/cancellations, and benchmark reports.
-- **Experiment lifecycle:** create, reopen/edit config JSON, execute (sync or async),
-  duplicate, delete (with confirmation), cancel active runs, and compare 2–4 runs or
-  saved experiments with metric deltas and configuration differences.
-- **Async execution** through the existing durable `platform.jobs` queue
-  (`playground.execute`), with polling and cancellation in the UI.
-- **Caller-scoped persistence:** experiments, runs, and step progress live in SQLite
-  tables (`playground_experiments`, `playground_runs`, `playground_progress`) keyed
-  by the authenticated access fingerprint. No access fingerprints, API keys, or other
-  callers' data are returned.
-- **Explicit evidence labels** on every result, metric, and comparison: `actual`,
-  `estimated`, or `simulated`. The UI never upgrades a label.
+- **User-controlled inputs and documents:** upload PDF, DOCX, TXT, MD, or HTML
+  documents through the independent Studio document pipeline (upload →
+  validate → extract → clean → chunk → metadata → embed → index → status),
+  create datasets from questions/expected answers, reprocess/query/delete
+  documents, and select documents/datasets per experiment.
+- **Unified dashboard** with caller-scoped totals, experiments, runs, activity,
+  performance, learning progress, and benchmark cards. It aggregates metadata
+  only and is not a runtime dependency for any module.
+- **Caller-scoped persistence:** documents, chunks, datasets, experiments, run
+  lineage, and progress are stored in SQLite keyed by the authenticated access
+  fingerprint. Study runs snapshot document checksums/versions and dataset
+  versions for reproducibility.
+- **Explicit evidence labels** on every result: `actual`, `estimated`, or
+  `simulated`. Synthetic inputs and offline hash embeddings are always labelled.
 
-| Lab | What runs locally | What is not claimed |
+| Area | Runs locally | What is not claimed |
 | --- | --- | --- |
 | LLM Internals & Inference | Real `tiktoken` tokenization, token/context counts, deterministic or optional provider generation | Sampling is a toy n-gram simulator (`simulated`); KV-cache and FLOP figures are formula estimates (`estimated`) |
-| RAG Engineering | Manifest corpus chunking, ACL-filtered BM25/dense-hash/hybrid/agentic/graph retrieval, provisional gold-set metrics and leakage checks | Dense/hybrid vectors are `FakeEmbeddingProvider` hashes, not semantic quality; gold labels are provisional; ACL negative hits count as leakage only when unauthorized for the caller |
-| Agent Engineering | Compiled LangGraph topologies (plan-execute, ReAct, reflection, multi-agent), tools, BM25 search, guardrails, critique/revise | Drafting/planning are deterministic local rules unless live Gemini is configured and enabled |
-| LLM Evaluation & Optimization | Deterministic answer-strategy evaluation, release gate, per-case failures, retrieval comparison, suggestions | Answer strategies are teaching transforms over a small fixture, not live model generations |
-| Memory & Knowledge Systems | Ephemeral SQLite `MemoryStore`, five strategies, token-budgeted context assembly, cross-principal/tenant isolation probe | Vector ranking uses fake embeddings; summary/graph extraction are rule-based; durable memory is untouched |
-| AI Infrastructure & Performance | Local CPU retrieval concurrency, chunking throughput, embedding and response cache timings, environment probe | No GPU/vLLM serving measurement or capacity claim; cache tests use fake embeddings / deterministic provider |
+| RAG Engineering | User-document chunking comparison (`recursive`/`fixed`/`heading`), BM25/dense-hash/hybrid/reranked retrieval, dataset evaluation, chunk scores | Dense/hybrid vectors are `FakeEmbeddingProvider` offline hash embeddings, not neural semantic quality |
+| Agent Engineering | Compiled LangGraph topologies (plan-execute, ReAct, reflection, multi-agent), tools, optional user-document knowledge, guardrails, critique/revise | Planning/drafting are deterministic local rules unless a configured live provider is enabled |
+| LLM Evaluation & Optimization | Your test cases/saved dataset, deterministic answer strategies, release gate, failure analysis, retrieval comparison | Answer strategies are deterministic teaching transforms, not live generations |
+| Memory & Knowledge Systems | Access-scoped `MemoryStore`, buffer/summary/lexical/vector/graph recall, token-budgeted context, optional separate user-document knowledge, isolation probe | Vector ranking uses offline hash embeddings; summary/graph extraction are rule-based approximations |
+| AI Infrastructure & Performance | Local CPU retrieval concurrency, chunking throughput over your documents/sample, embedding/response cache timings, environment probe | No GPU/vLLM serving measurement or capacity claim |
+| Ten studio tools | RAG upload/chunk/retrieve, workflow routing, tool catalog execution, LLM prompt explorer, persistent memory state, guardrail inspection, dataset evaluation, trace replay, runtime/storage probe, cost/latency analytics | All deterministic local execution; estimates and synthetic examples are labelled |
 
 ### Explore it
 
 1. Start the backend (`python web_app.py`) and React frontend (`cd frontend && npm run dev`).
-2. Open <http://127.0.0.1:5173>, switch to **Studio**, and use the default **AI
-   Engineering Dashboard**.
-3. Create an experiment from any lab's defaults, run it, watch active runs, open and
-   edit its config, duplicate it, or select 2–4 items to compare.
-4. Open each lab to work through Learn → Configure (presets + schema-driven form) →
-   Execute → Visualize → Compare → Evaluate → Debug → Save.
-5. Scroll to **Benchmark reports** for three existing offline RAG artifacts plus the
-   committed **AI Engineering Playground Local Baseline**.
-
-### Gemini and offline fallbacks
-
-All labs default to offline deterministic backends. **LLM Internals** (backend
-`gemini-3.1-flash-lite`) and **Agent Engineering** (`use_gemini=true`) can call Gemini
-through the platform provider registry when both are configured:
-
-```dotenv
-GEMINI_API_KEY=your-key
-ALLOW_LIVE_PROVIDER_CALLS=1
-```
-
-Without credentials or explicit opt-in, both paths complete with labelled local
-fallbacks and a visible `fallback_reason`. RAG, evaluation, memory, and infrastructure
-labs never call a live LLM; real neural embeddings/rerankers and GPU/vLLM hardware are
-not required and are not simulated as real measurements.
+2. Open <http://127.0.0.1:5173>, switch to **Studio**, and open the default
+   **AI Engineering Dashboard**.
+3. Upload your own documents in RAG Studio or any document-capable module (or
+   immediately run with the clearly labelled synthetic sample).
+4. Create datasets from your own questions and expected answers, then run
+   experiments and compare results across runs or saved configurations.
 
 ### Playground API
 
-All routes are under `/api/playground`, require the same authenticated access context
-and rate limit as the rest of the API, and are caller-scoped:
+All routes are under `/api/playground`, require the authenticated access context
+and rate limit, and are caller-scoped:
 
 ```text
+GET    /api/playground/modules                      All 17 navigation entries
 GET    /api/playground/dashboard                    Dashboard, progress, benchmarks
-GET    /api/playground/labs                         Lab catalog and config schemas
-GET    /api/playground/labs/{lab_id}                Lab metadata, recent runs, saved experiments
-POST   /api/playground/labs/{lab_id}/execute        Execute a lab ({config, experiment_id, name, async})
+GET    /api/playground/labs                         Executable module catalog and config schemas
+GET    /api/playground/labs/{lab_id}                Module metadata, recent runs, saved experiments
+POST   /api/playground/labs/{lab_id}/execute        Execute a module ({config, experiment_id, name, async})
+GET    /api/playground/documents                    List your uploaded documents
+POST   /api/playground/documents                    Upload one document (filename, content|content_base64)
+POST   /api/playground/documents/batch              Upload up to 20 documents
+GET    /api/playground/documents/{id}               Document detail with pipeline and chunks
+DELETE /api/playground/documents/{id}               Delete a document
+POST   /api/playground/documents/{id}/reprocess     Re-chunk/re-embed stored text
+POST   /api/playground/documents/{id}/query         Retrieve from one document
+GET    /api/playground/datasets                     List your datasets
+POST   /api/playground/datasets                     Create a dataset (items + optional document_ids)
+GET    /api/playground/datasets/{id}                Dataset detail
+POST   /api/playground/datasets/{id}/documents      Attach owned documents to a dataset
+DELETE /api/playground/datasets/{id}                Delete a dataset
 GET    /api/playground/experiments                  List experiments (lab_id, tag, limit)
 POST   /api/playground/experiments                  Create experiment
 GET    /api/playground/experiments/{id}             Read experiment
@@ -487,7 +491,7 @@ DELETE /api/playground/experiments/{id}             Delete experiment
 POST   /api/playground/experiments/{id}/duplicate   Duplicate experiment
 POST   /api/playground/experiments/{id}/execute     Execute saved experiment
 GET    /api/playground/runs                         List runs (lab_id, status, experiment_id, limit)
-GET    /api/playground/runs/{id}                    Read run (include_result=false omits result)
+GET    /api/playground/runs/{id}                    Read run (includes result and lineage)
 POST   /api/playground/runs/{id}/cancel             Cancel active run
 POST   /api/playground/compare                      Compare 2-4 runs or experiments
 GET    /api/playground/progress                     Per-lab and overall learning progress
@@ -497,20 +501,21 @@ POST   /api/playground/progress                     Record step completions
 ### Local baseline benchmark
 
 `reports/playground/playground_local_baseline.json` is produced from a real
-default-config run of all six labs with no platform/live provider:
+default-config run of all 16 executable modules through the independent
+document pipeline with no chat runtime, VPN agent, or live provider:
 
 ```bash
 .venv/bin/python scripts/generate_playground_baseline.py
 ```
 
 It is labelled `offline-local-cpu`, `live_evidence: false`, and
-`not_quality_evidence: true`, and appears as the fourth dashboard benchmark card with
-per-lab primary metric, evidence label, evaluation, duration, and environment details.
-Timings vary by machine; deterministic metrics and checks are stable.
+`not_quality_evidence: true`, and appears as the fourth dashboard benchmark card
+with per-module primary metric, evidence label, evaluation, duration, and
+environment details.
 
-Full architecture, API details, lab evidence boundaries, and limitation notes:
-[`docs/AI_ENGINEERING_PLAYGROUND.md`](docs/AI_ENGINEERING_PLAYGROUND.md). Artifact
-regeneration notes: [`reports/playground/README.md`](reports/playground/README.md).
+Full architecture, module table, document pipeline, API details, and limitation
+notes: [`docs/AI_ENGINEERING_PLAYGROUND.md`](docs/AI_ENGINEERING_PLAYGROUND.md).
+Artifact regeneration notes: [`reports/playground/README.md`](reports/playground/README.md).
 
 ---
 
@@ -687,7 +692,7 @@ The frozen public contract is in [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md)
 | `GET /api/auth/config`, `/api/auth/me`, `/auth/login`, `/auth/callback`, `/auth/logout` | Authentication. |
 | `/api/platform/*` | Providers, jobs, approvals, audit, memory, MCP (see the contract). |
 | `/api/studio/*` | RAG Studio, Agent Inspector traces, and performance endpoints. |
-| `/api/playground/*` | AI Engineering Playground dashboard, six labs, experiments, runs, comparison, progress, and benchmarks (see [AI Engineering Playground](#ai-engineering-playground)). |
+| `/api/playground/*` | NEXUS Studio dashboard, 16 executable modules, documents, datasets, experiments, runs, comparison, lineage, progress, and benchmarks (see [AI Engineering Playground (NEXUS Studio)](#ai-engineering-playground-nexus-studio)). |
 
 SSE events: `assistant_start`, `status`, `plan`, `tool`, `evaluation`, `correction`,
 `approval_required`, `final`, `error`. Frames carry `contract_version`, `request_id`,
@@ -721,7 +726,7 @@ langgraph-demo/
 │   ├── platform/             Approvals, audit, checkpoints, jobs, memory, metrics,
 │   │                         OIDC, providers, sessions, idempotency
 │   ├── studio/               RAG Studio lab, Agent Inspector, traces, chunk views
-│   └── playground/           AI Engineering Playground labs, service, store, routes
+│   └── playground/           NEXUS Studio: docs pipeline, 6 labs, 10 tools, service, store, routes
 ├── web/                      Dependency-free HTML/CSS/JS client
 ├── frontend/                 React 19 + TypeScript + Vite client
 │   └── src/

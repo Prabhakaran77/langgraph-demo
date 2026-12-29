@@ -1,8 +1,8 @@
 """Lab 6 - AI Infrastructure & Performance.
 
 Runs real local measurements: sequential vs thread-pool retrieval concurrency
-over the local BM25 index, chunking throughput over authorized manifest
-documents, cache behavior of ``BudgetedEmbeddingProvider`` with the offline
+over the local BM25 index, chunking throughput over selected documents,
+cache behavior of ``BudgetedEmbeddingProvider`` with the offline
 ``FakeEmbeddingProvider``, and hit/miss latency of the local
 ``InMemoryResponseCache`` with the deterministic provider.
 
@@ -20,26 +20,17 @@ import platform as py_platform
 import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
-from ...db import PROJECT_ROOT
 from ...platform.llm_perf import InMemoryResponseCache
 from ...platform.providers import DeterministicProvider
-from ...rag.access import (
-    DocumentAccess,
-    RetrievalAccess,
-    authorize_document,
-    ensure_retrieval_access,
-)
+from ...rag.access import DocumentAccess, RetrievalAccess, ensure_retrieval_access
 from ...rag.advanced import BM25Index
-from ...rag.chunking import chunk_document
 from ...rag.embeddings import BudgetedEmbeddingProvider, FakeEmbeddingProvider
-from ...rag.loaders import load_document
-from ...rag.manifest import Manifest, load_manifest
-from ...rag.models import LoadedDocument
+from ...rag.models import RetrievalHit
 from ..common import (
     as_choice,
+    as_document_ids,
     as_int,
     as_str,
     elapsed_ms,
@@ -52,7 +43,9 @@ from ..common import (
     round4,
     trace_step,
 )
-from ..errors import PlaygroundUnavailableError, PlaygroundValidationError
+from ..document_store import ensure_document_service
+from ..documents import chunks_for_documents
+from ..errors import PlaygroundValidationError
 
 LAB_ID = "infrastructure-performance"
 
@@ -75,7 +68,7 @@ LAB_FIELDS = [
             [
                 ("all", "All local workloads"),
                 ("retrieval", "Retrieval concurrency (sequential vs thread pool)"),
-                ("ingestion", "Chunking throughput over authorized corpus"),
+                ("ingestion", "Chunking throughput over selected documents"),
                 ("embedding_cache", "Embedding cache cold vs warm (fake embeddings)"),
                 ("response_cache", "In-memory response cache miss vs hit"),
             ]
@@ -86,8 +79,18 @@ LAB_FIELDS = [
         "query",
         "Retrieval query",
         "textarea",
-        "How do I install the VPN client on a Windows laptop?",
+        "How do I change billing settings?",
         help_text="Query used for the retrieval concurrency measurement.",
+    ),
+    field(
+        "document_ids",
+        "Documents",
+        "documents",
+        [],
+        help_text=(
+            "Optional uploaded documents used for all workloads. Leave empty to "
+            "use the clearly labelled built-in synthetic sample."
+        ),
     ),
     field(
         "concurrency",
@@ -117,7 +120,7 @@ LAB_FIELDS = [
         minimum=1,
         maximum=10,
         step=1,
-        help_text="How many times each chunking strategy processes the corpus.",
+        help_text="How many times each chunking strategy processes the selected documents.",
     ),
     field(
         "chunk_strategy",
@@ -171,7 +174,7 @@ LAB_META = {
     "learn": {
         "objectives": [
             "Measure sequential versus concurrent local retrieval throughput and latency.",
-            "Compute chunking throughput over the authorized corpus.",
+            "Compute chunking throughput over your selected documents.",
             "Compare cold and warm embedding cache costs and hit rates.",
             "Measure in-memory response cache hit/miss latency and verify cache consistency.",
         ],
@@ -233,7 +236,7 @@ LAB_META = {
         {
             "id": "ingestion-throughput",
             "label": "Chunking throughput",
-            "description": "Chunk the authorized corpus with recursive, fixed, and heading strategies.",
+            "description": "Chunk the selected documents with recursive, fixed, and heading strategies.",
             "config": {"workload": "ingestion"},
         },
         {
@@ -272,6 +275,7 @@ def normalize_config(config: Mapping[str, Any]) -> Dict[str, Any]:
     merged = {**LAB_DEFAULTS, **dict(config)}
     return {
         "workload": as_choice(merged.get("workload"), "workload", WORKLOADS),
+        "document_ids": as_document_ids(merged.get("document_ids")),
         "query": as_str(merged.get("query"), "query", min_len=1, max_len=1000),
         "concurrency": as_int(
             merged.get("concurrency"), "concurrency", minimum=1, maximum=16
@@ -333,45 +337,38 @@ def _environment_report() -> Dict[str, Any]:
     }
 
 
-def _authorized_specs(manifest: Manifest, access: RetrievalAccess) -> List[Any]:
-    specs = []
-    for spec in manifest.documents:
-        document_access = DocumentAccess(
-            tenant_id=spec.tenant_id, acl_tags=spec.acl_tags
+def _chunks_to_hits(
+    chunks: Sequence[Dict[str, Any]], access: RetrievalAccess
+) -> List[RetrievalHit]:
+    document_access = DocumentAccess(
+        tenant_id=access.tenant_id, acl_tags=tuple(access.acl_tags)
+    )
+    return [
+        RetrievalHit(
+            chunk_id=str(chunk.get("chunk_id") or f"chunk-{index}"),
+            document_id=str(chunk.get("document_id") or "document"),
+            title=str(chunk.get("document_title") or chunk.get("document_id") or "Document"),
+            version="1",
+            content=str(chunk.get("content") or ""),
+            document_access=document_access,
+            page=chunk.get("page"),
+            section=str(chunk.get("section") or ""),
+            backend="local-bm25",
         )
-        if authorize_document(document_access, access).allowed:
-            specs.append(spec)
-    return specs
-
-
-def _load_authorized_documents(
-    root: Path, access: RetrievalAccess
-) -> Tuple[Manifest, List[LoadedDocument], float]:
-    manifest_path = root / "corpus" / "manifest.yaml"
-    if not manifest_path.exists():
-        raise PlaygroundUnavailableError(
-            "Corpus manifest is missing from the repository."
-        )
-    manifest = load_manifest(manifest_path)
-    specs = _authorized_specs(manifest, access)
-    started = time.perf_counter()
-    documents = [load_document(spec) for spec in specs]
-    return manifest, documents, _ms_since(started)
+        for index, chunk in enumerate(chunks, start=1)
+    ]
 
 
 def _retrieval_section(
     *,
-    root: Path,
+    chunks: Sequence[Dict[str, Any]],
     access: RetrievalAccess,
     cfg: Mapping[str, Any],
     trace: List[Dict[str, Any]],
     warnings: List[str],
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    from experiments.m13.retrieval import load_corpus_hits
-
-    manifest_path = root / "corpus" / "manifest.yaml"
     load_started = time.perf_counter()
-    hits = load_corpus_hits(manifest_path)
+    hits = _chunks_to_hits(chunks, access)
     index = BM25Index(hits)
     reference = tuple(
         hint.chunk_id
@@ -383,7 +380,7 @@ def _retrieval_section(
             "load_bm25_index",
             duration_ms=load_ms,
             summary=(
-                f"Built local BM25 index over {len(hits)} corpus chunk(s); "
+                f"Built local BM25 index over {len(hits)} chunk(s); "
                 f"reference query returned {len(reference)} hit(s)"
             ),
             details={"chunk_count": len(hits), "reference_hits": len(reference)},
@@ -536,27 +533,25 @@ def _retrieval_section(
 
 def _ingestion_section(
     *,
-    root: Path,
-    access: RetrievalAccess,
+    documents: Sequence[Mapping[str, Any]],
     cfg: Mapping[str, Any],
     trace: List[Dict[str, Any]],
     warnings: List[str],
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    manifest, documents, load_ms = _load_authorized_documents(root, access)
     if not documents:
-        raise PlaygroundUnavailableError(
-            "No authorized corpus documents are available for ingestion benchmarking."
+        raise PlaygroundValidationError(
+            "No documents are available for ingestion benchmarking."
         )
-    total_chars = sum(
-        len(block.text) for document in documents for block in document.blocks
-    )
+    load_started = time.perf_counter()
+    total_chars = sum(len(str(doc.get("text") or "")) for doc in documents)
+    load_ms = _ms_since(load_started)
     trace.append(
         trace_step(
-            "load_authorized_documents",
+            "load_documents",
             duration_ms=load_ms,
             summary=(
-                f"Loaded {len(documents)} authorized document(s), "
-                f"{total_chars} character(s) from manifest v{manifest.version}"
+                f"Loaded {len(documents)} document(s), "
+                f"{total_chars} character(s) from the selected inputs"
             ),
             evidence_kind="actual",
         )
@@ -568,10 +563,14 @@ def _ingestion_section(
         chunks_per_pass = 0
         stable_counts = True
         for _ in range(repeats):
-            pass_chunks = 0
-            for document in documents:
-                chunks = chunk_document(document, strategy=strategy)
-                pass_chunks += len(chunks)
+            chunks = chunks_for_documents(
+                documents,
+                strategy=strategy,
+                chunk_size=800,
+                chunk_overlap=120,
+                preferred=None,
+            )
+            pass_chunks = len(chunks)
             if chunks_per_pass == 0:
                 chunks_per_pass = pass_chunks
             elif chunks_per_pass != pass_chunks:
@@ -599,7 +598,7 @@ def _ingestion_section(
         }
         trace.append(
             trace_step(
-                f"chunk_corpus_{strategy}",
+                f"chunk_documents_{strategy}",
                 duration_ms=duration_ms,
                 summary=(
                     f"{strategy}: {chunks_per_pass} chunk(s) per pass over "
@@ -620,7 +619,6 @@ def _ingestion_section(
         key=lambda row: (float(row["chunks_per_second"]), -int(row["chunks_per_pass"])),
     )
     section = {
-        "manifest_version": manifest.version,
         "documents": len(documents),
         "characters": total_chars,
         "repeats": repeats,
@@ -628,7 +626,8 @@ def _ingestion_section(
         "strategies": strategy_results,
         "fastest_strategy": fast_strategy["strategy"],
         "label": (
-            "Actual local chunk_document execution over authorized manifest documents."
+            "Actual local chunking execution over the selected documents or "
+            "labelled synthetic sample."
         ),
     }
     checks = [
@@ -637,7 +636,7 @@ def _ingestion_section(
             "passed": int(selected_row["chunks_per_pass"]) > 0,
             "detail": (
                 f"{selected} created {selected_row['chunks_per_pass']} chunk(s) "
-                f"across {len(documents)} authorized document(s)."
+                f"across {len(documents)} document(s)."
             ),
         },
         {
@@ -658,28 +657,30 @@ def _ingestion_section(
     return section, [{"metrics": metrics, "checks": checks}]
 
 
-def _corpus_chunk_texts(
-    root: Path, access: RetrievalAccess
+def _document_chunk_texts(
+    documents: Sequence[Mapping[str, Any]],
 ) -> Tuple[List[str], int, int]:
-    _manifest, documents, _load_ms = _load_authorized_documents(root, access)
-    texts: List[str] = []
-    for document in documents:
-        for chunk in chunk_document(document, strategy="recursive"):
-            texts.append(chunk.content)
+    chunks = chunks_for_documents(
+        documents,
+        strategy="recursive",
+        chunk_size=800,
+        chunk_overlap=120,
+        preferred=None,
+    )
+    texts = [str(chunk.get("content") or "") for chunk in chunks]
     return texts, len(documents), sum(len(text) for text in texts)
 
 
 def _embedding_cache_section(
     *,
-    root: Path,
-    access: RetrievalAccess,
+    documents: Sequence[Mapping[str, Any]],
     trace: List[Dict[str, Any]],
     warnings: List[str],
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    texts, document_count, total_chars = _corpus_chunk_texts(root, access)
+    texts, document_count, total_chars = _document_chunk_texts(documents)
     if not texts:
-        raise PlaygroundUnavailableError(
-            "No authorized corpus chunks are available for embedding cache benchmarking."
+        raise PlaygroundValidationError(
+            "No chunks are available for embedding cache benchmarking."
         )
     base_provider = FakeEmbeddingProvider(dimensions=1536)
     provider = BudgetedEmbeddingProvider(
@@ -806,7 +807,7 @@ def _response_cache_section(
                 [
                     {
                         "role": "user",
-                        "content": f"Summarize VPN split tunnel guidance for request {index}.",
+                        "content": f"Summarize the project notes for request {index}.",
                     }
                 ],
                 model="deterministic-local",
@@ -922,21 +923,44 @@ def run(
     access: RetrievalAccess,
     platform: Any = None,
     project_root: Any = None,
+    documents: Any = None,
 ) -> Dict[str, Any]:
-    del platform
+    del platform, project_root
     access = ensure_retrieval_access(access)
     cfg = normalize_config(config)
-    root = Path(project_root) if project_root is not None else PROJECT_ROOT
+    documents = ensure_document_service(documents)
     started = time.perf_counter()
     trace: List[Dict[str, Any]] = []
     warnings: List[str] = []
     workload = cfg["workload"]
+    context = documents.resolve_context(
+        access,
+        document_ids=cfg["document_ids"],
+        include_samples_when_empty=True,
+    )
+    resolved_documents = list(context["documents"])
+    resolved_chunks = list(context["chunks"])
+    if context["source"] == "builtin_sample":
+        warnings.append(
+            "No documents selected; using the clearly labelled built-in synthetic sample."
+        )
 
     sections: List[Dict[str, Any]] = []
     check_items: List[Dict[str, Any]] = []
     metrics: Dict[str, Any] = {"workload_sections": 0}
     result_payload: Dict[str, Any] = {
         "workload": workload,
+        "input_source": context["source"],
+        "synthetic": context["source"] == "builtin_sample",
+        "source_documents": [
+            {
+                "id": doc["id"],
+                "filename": doc["filename"],
+                "title": doc["title"],
+                "version": doc.get("version"),
+            }
+            for doc in resolved_documents
+        ],
         "environment": _environment_report(),
         "sections": {},
         "comparisons": {},
@@ -949,7 +973,11 @@ def run(
 
     if workload in {"all", "retrieval"}:
         section, items = _retrieval_section(
-            root=root, access=access, cfg=cfg, trace=trace, warnings=warnings
+            chunks=resolved_chunks,
+            access=access,
+            cfg=cfg,
+            trace=trace,
+            warnings=warnings,
         )
         sections.append(section)
         check_items.extend(items)
@@ -968,7 +996,10 @@ def run(
 
     if workload in {"all", "ingestion"}:
         section, items = _ingestion_section(
-            root=root, access=access, cfg=cfg, trace=trace, warnings=warnings
+            documents=resolved_documents,
+            cfg=cfg,
+            trace=trace,
+            warnings=warnings,
         )
         sections.append(section)
         check_items.extend(items)
@@ -984,7 +1015,9 @@ def run(
 
     if workload in {"all", "embedding_cache"}:
         section, items = _embedding_cache_section(
-            root=root, access=access, trace=trace, warnings=warnings
+            documents=resolved_documents,
+            trace=trace,
+            warnings=warnings,
         )
         sections.append(section)
         check_items.extend(items)

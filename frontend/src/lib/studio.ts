@@ -42,7 +42,7 @@ export const STUDIO_MODULES: readonly StudioModuleDefinition[] = [
   {
     id: 'rag-engineering',
     label: 'RAG Engineering',
-    description: 'Compare retrieval architectures on a real corpus',
+    description: 'Compare retrieval architectures on your documents',
     icon: 'book',
   },
   {
@@ -78,13 +78,13 @@ export const STUDIO_MODULES: readonly StudioModuleDefinition[] = [
   {
     id: 'workflow',
     label: 'Agent Workflow',
-    description: 'See how a question is routed',
+    description: 'See how a request is routed',
     icon: 'spark',
   },
   {
     id: 'tools',
     label: 'Tools Explorer',
-    description: 'Explore what the agent can call',
+    description: 'Explore and execute local tools',
     icon: 'wrench',
   },
   {

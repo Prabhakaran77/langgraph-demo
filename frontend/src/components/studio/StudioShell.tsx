@@ -5,26 +5,26 @@ import type { StudioModuleId } from '../../lib/studio'
 import type { Theme } from '../../lib/theme'
 import Icon from '../Icon'
 import ThemeToggle from '../ThemeToggle'
-import AnalyticsView from './AnalyticsView'
 import DashboardView from './DashboardView'
-import EvaluationLabView from './EvaluationLabView'
-import InfrastructureView from './InfrastructureView'
-import LlmExplorerView from './LlmExplorerView'
 import {
   AgentEngineeringLabView,
+  AgentWorkflowModuleView,
+  CostPerformanceModuleView,
+  EvaluationLabModuleView,
   EvaluationOptimizationLabView,
+  ExecutionTracingModuleView,
+  InfrastructureModuleView,
   InfrastructurePerformanceLabView,
+  LlmExplorerModuleView,
   LlmInternalsLabView,
   MemoryKnowledgeLabView,
+  MemoryStateModuleView,
   RagEngineeringLabView,
+  RagStudioModuleView,
+  SecurityGuardrailsModuleView,
+  ToolsExplorerModuleView,
 } from './LabWorkbench'
-import MemoryExplorerView from './MemoryExplorerView'
-import RagStudioView from './RagStudioView'
-import SecurityView from './SecurityView'
 import StudioNav from './StudioNav'
-import ToolsExplorerView from './ToolsExplorerView'
-import TracingView from './TracingView'
-import WorkflowExplorerView from './WorkflowExplorerView'
 
 const MODULE_VIEWS: Record<StudioModuleId, ComponentType> = {
   dashboard: DashboardView,
@@ -34,16 +34,16 @@ const MODULE_VIEWS: Record<StudioModuleId, ComponentType> = {
   'evaluation-optimization': EvaluationOptimizationLabView,
   'memory-knowledge': MemoryKnowledgeLabView,
   'infrastructure-performance': InfrastructurePerformanceLabView,
-  rag: RagStudioView,
-  workflow: WorkflowExplorerView,
-  tools: ToolsExplorerView,
-  llm: LlmExplorerView,
-  memory: MemoryExplorerView,
-  security: SecurityView,
-  evaluation: EvaluationLabView,
-  tracing: TracingView,
-  infrastructure: InfrastructureView,
-  analytics: AnalyticsView,
+  rag: RagStudioModuleView,
+  workflow: AgentWorkflowModuleView,
+  tools: ToolsExplorerModuleView,
+  llm: LlmExplorerModuleView,
+  memory: MemoryStateModuleView,
+  security: SecurityGuardrailsModuleView,
+  evaluation: EvaluationLabModuleView,
+  tracing: ExecutionTracingModuleView,
+  infrastructure: InfrastructureModuleView,
+  analytics: CostPerformanceModuleView,
 }
 
 export default function StudioShell({

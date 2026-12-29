@@ -11,7 +11,7 @@ import type { ConceptModes, WatchStep } from './ConceptPlayer'
 import { hashFeatures, hashWords, simulateHashVector } from './simulations'
 import { ConceptVectorBars, ConceptVectorGrid } from './VectorVisuals'
 
-const DEFAULT_TEXT = 'The VPN client will not connect'
+const DEFAULT_TEXT = 'The desktop app will not connect'
 
 function FeatureChips({ text, limit = 20 }: { text: string; limit?: number }) {
   const items = hashFeatures(text).slice(0, limit)

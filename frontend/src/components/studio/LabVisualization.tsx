@@ -1162,6 +1162,48 @@ export function MemoryKnowledgeVisualization({
       ) : null}
 
       <section className="pg-subsection">
+        <h4>Conversation memory vs persistent knowledge</h4>
+        <div className="pg-badge-row">
+          <StudioPill tone="info">
+            conversation memory:{' '}
+            {asText(asRecord(payload.conversation_memory).source, 'transcript')}
+          </StudioPill>
+          <StudioPill>
+            knowledge source:{' '}
+            {asText(asRecord(payload.knowledge_sources).source, 'none')}
+          </StudioPill>
+          {asArray(asRecord(payload.knowledge_sources).hits).length ? (
+            <StudioPill tone="ok">
+              {asArray(asRecord(payload.knowledge_sources).hits).length}{' '}
+              knowledge chunk(s)
+            </StudioPill>
+          ) : null}
+        </div>
+        {asArray(asRecord(payload.knowledge_sources).documents).length ? (
+          <div className="pg-chip-row">
+            {asArray(asRecord(payload.knowledge_sources).documents).map(
+              (raw, index) => {
+                const doc = asRecord(raw)
+                return (
+                  <span className="pg-mini-chip" key={index}>
+                    {asText(doc.title, asText(doc.filename))}
+                  </span>
+                )
+              },
+            )}
+          </div>
+        ) : (
+          <p className="pg-muted">
+            No knowledge documents were selected for this run; conversation
+            turns above are the only memory input.
+          </p>
+        )}
+        {asArray(asRecord(payload.knowledge_sources).hits).length ? (
+          <HitList hits={asArray(asRecord(payload.knowledge_sources).hits)} />
+        ) : null}
+      </section>
+
+      <section className="pg-subsection">
         <h4>Isolation probe and memory store</h4>
         <div className="pg-badge-row">
           <StudioPill tone={isolation.passed ? 'ok' : 'danger'}>
@@ -1442,6 +1484,794 @@ export function InfrastructurePerformanceVisualization({
   )
 }
 
+// ---------------------------------------------------------------------------
+// Generic visualization for the ten NEXUS Studio tool modules
+// ---------------------------------------------------------------------------
+
+function ScalarGrid({
+  data,
+  title,
+  limit = 24,
+}: {
+  data: Record<string, unknown>
+  title?: string
+  limit?: number
+}) {
+  const entries = Object.entries(data).filter(
+    ([, value]) =>
+      value === null ||
+      ['string', 'number', 'boolean'].includes(typeof value),
+  )
+  if (!entries.length) return null
+  return (
+    <section className="pg-subsection">
+      {title ? <h4>{title}</h4> : null}
+      <div className="pg-kv-grid">
+        {entries.slice(0, limit).map(([key, value]) => (
+          <div className="pg-kv-cell" key={key}>
+            <span>{humanizeKey(key)}</span>
+            <strong>{valueText(value)}</strong>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function HitList({ hits }: { hits: unknown[] }) {
+  if (!hits.length) return <PgEmpty title="No hits returned." />
+  return (
+    <ol className="pg-hit-list">
+      {hits.map((raw, index) => {
+        const hit = asRecord(raw)
+        return (
+          <li className="pg-hit" key={`${asText(hit.chunk_id)}-${index}`}>
+            <div className="pg-hit__head">
+              <span className="pg-rank">#{valueText(hit.rank, String(index + 1))}</span>
+              <strong>
+                {asText(hit.title, asText(hit.document_title, asText(hit.document_id)))}
+              </strong>
+              <StudioPill tone="info">
+                score {formatMetricValue(asNumber(hit.score))}
+              </StudioPill>
+              <StudioPill>{asText(hit.backend, 'local')}</StudioPill>
+            </div>
+            <p className="pg-hit__section">
+              {asText(hit.section, 'Document')}
+              {hit.page !== null && hit.page !== undefined
+                ? ` · page ${valueText(hit.page)}`
+                : ''}
+            </p>
+            <p className="pg-hit__snippet">
+              {asText(hit.snippet, asText(hit.content))}
+            </p>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+function TraceTable({ steps }: { steps: unknown[] }) {
+  if (!steps.length) return <PgEmpty title="No trace steps recorded." />
+  return (
+    <div className="pg-table-scroll">
+      <table className="pg-table pg-table--compact">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Step</th>
+            <th>Status</th>
+            <th>Evidence</th>
+            <th>Duration</th>
+            <th>Summary</th>
+          </tr>
+        </thead>
+        <tbody>
+          {steps.map((raw, index) => {
+            const step = asRecord(raw)
+            return (
+              <tr key={`${asText(step.name)}-${index}`}>
+                <td>{index + 1}</td>
+                <td>{asText(step.name)}</td>
+                <td>{asText(step.status, 'ok')}</td>
+                <td>{asText(step.evidence_kind, '—')}</td>
+                <td>
+                  {typeof step.duration_ms === 'number'
+                    ? formatMs(step.duration_ms)
+                    : '—'}
+                </td>
+                <td>{asText(step.summary)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function GenericToolVisualization({
+  payload,
+}: {
+  payload: Record<string, unknown>
+}) {
+  const documents = asArray(payload.documents)
+  const hits = asArray(payload.hits)
+  const chunking = asRecord(payload.chunking)
+  const embedding = asRecord(payload.embedding)
+  const workflow = asRecord(payload.workflow)
+  const classification = asRecord(payload.classification)
+  const route = asRecord(payload.route)
+  const decisions = asArray(payload.decisions)
+  const guardrail = asRecord(payload.guardrail)
+  const knowledgeHits = asArray(payload.knowledge_hits)
+  const response = asText(payload.response)
+  const tokens = asRecord(payload.tokens)
+  const provider = asRecord(payload.provider)
+  const findings = asRecord(payload.findings)
+  const redaction = asRecord(payload.redaction)
+  const state = asRecord(payload.state)
+  const selectedTurns = asArray(payload.selected_turns)
+  const toolOutput = asRecord(payload.tool_output)
+  const answers = asRecord(payload.answers)
+  const answerMetrics = asRecord(answers.metrics)
+  const answerCases = asArray(answers.cases)
+  const retrieval = asRecord(payload.retrieval)
+  const retrievalMetrics = asRecord(retrieval.metrics)
+  const retrievalCases = asArray(retrieval.cases)
+  const recordedRun = asRecord(payload.run)
+  const trace = asArray(payload.trace)
+  const environment = asRecord(payload.environment)
+  const storage = asRecord(payload.storage)
+  const workloadProbe = asRecord(payload.workload_probe)
+  const totals = asRecord(payload.totals)
+  const byModel = asArray(payload.by_model)
+  const failures = asArray(payload.failures)
+  const chunkingComparison = asArray(
+    Object.values(asRecord(payload.chunking_comparison)),
+  )
+  const hasToolShape = Boolean(
+    response ||
+      payload.tool_output !== undefined ||
+      payload.tool_output === null && 'selected_tool' in payload ||
+      payload.allowed !== undefined ||
+      payload.state !== undefined ||
+      payload.answers !== undefined ||
+      payload.run !== undefined ||
+      payload.environment !== undefined ||
+      payload.by_model !== undefined ||
+      payload.test_output !== undefined,
+  )
+
+  return (
+    <div className="pg-viz">
+      <div className="pg-tile-grid">
+        {payload.synthetic === true ? (
+          <Tile
+            label="Input source"
+            value="Synthetic sample"
+            evidence="simulated"
+            hint={asText(payload.input_source, 'builtin_sample')}
+          />
+        ) : 'input_source' in payload ? (
+          <Tile
+            label="Input source"
+            value={asText(payload.input_source, 'user')}
+            evidence="actual"
+          />
+        ) : null}
+        {documents.length ? (
+          <Tile
+            label="Documents"
+            value={formatMetricValue(documents.length)}
+            evidence="actual"
+            hint={documents
+              .map((raw) => asText(asRecord(raw).title || asRecord(raw).filename))
+              .slice(0, 3)
+              .join(', ')}
+          />
+        ) : null}
+        {hits.length ? (
+          <Tile
+            label="Retrieved hits"
+            value={formatMetricValue(hits.length)}
+            evidence="actual"
+            hint={
+              embedding.model
+                ? `${asText(embedding.model)} · ${formatMetricValue(asNumber(embedding.dimensions))} dims`
+                : undefined
+            }
+          />
+        ) : null}
+        {'chunk_count' in chunking ? (
+          <Tile
+            label="Chunks"
+            value={formatMetricValue(asNumber(chunking.chunk_count))}
+            evidence="actual"
+            hint={`${asText(chunking.strategy)} · ${formatMetricValue(asNumber(chunking.chunk_size))}/${formatMetricValue(asNumber(chunking.chunk_overlap))}`}
+          />
+        ) : null}
+        {response ? (
+          <>
+            <Tile
+              label="Provider"
+              value={asText(provider.model, asText(payload.effective_backend))}
+              evidence="actual"
+              hint={asText(provider.label)}
+            />
+            <Tile
+              label="Output tokens"
+              value={formatMetricValue(asNumber(tokens.output))}
+              evidence="actual"
+            />
+          </>
+        ) : null}
+        {payload.allowed !== undefined ? (
+          <>
+            <Tile
+              label="Guardrail decision"
+              value={payload.allowed ? 'Allowed' : 'Blocked'}
+              evidence="actual"
+              hint={`risk ${asText(payload.risk, 'none')}`}
+            />
+            <Tile
+              label="Findings"
+              value={formatMetricValue(
+                asArray(findings.prompt_injection).length +
+                  asArray(findings.unsafe_content).length +
+                  asArray(findings.pii).length,
+              )}
+              evidence="actual"
+            />
+          </>
+        ) : null}
+        {payload.state !== undefined ? (
+          <>
+            <Tile
+              label="Stored turns"
+              value={formatMetricValue(asNumber(state.turn_count))}
+              evidence="actual"
+              hint={`session ${asText(payload.session_id)}`}
+            />
+            <Tile
+              label="Selected turns"
+              value={formatMetricValue(selectedTurns.length)}
+              evidence="actual"
+              hint={`${formatMetricValue(asNumber(payload.dropped_turns))} dropped`}
+            />
+          </>
+        ) : null}
+        {payload.answers !== undefined ? (
+          <>
+            <Tile
+              label="Faithfulness"
+              value={formatMetricValue(asNumber(answerMetrics.faithfulness))}
+              evidence="actual"
+            />
+            <Tile
+              label="Relevance"
+              value={formatMetricValue(asNumber(answerMetrics.relevance))}
+              evidence="actual"
+            />
+            <Tile
+              label="Expected coverage"
+              value={formatMetricValue(asNumber(answerMetrics.expected_coverage))}
+              evidence="actual"
+            />
+          </>
+        ) : null}
+        {payload.run !== undefined ? (
+          <>
+            <Tile
+              label="Replayed run"
+              value={asText(recordedRun.lab_id, '—')}
+              evidence="actual"
+              hint={asText(recordedRun.id)}
+            />
+            <Tile
+              label="Status"
+              value={asText(recordedRun.status, '—')}
+              evidence="actual"
+              hint={`${trace.length} step(s)`}
+            />
+          </>
+        ) : null}
+        {payload.environment !== undefined ? (
+          <>
+            <Tile
+              label="Python"
+              value={asText(environment.python_version, '—')}
+              evidence="actual"
+              hint={`${formatMetricValue(asNumber(environment.cpu_count))} CPU(s)`}
+            />
+            <Tile
+              label="Storage"
+              value={storage.available ? 'Available' : 'Unavailable'}
+              evidence="actual"
+              hint={`${formatMetricValue(asNumber(storage.documents))} doc(s) · ${formatMetricValue(asNumber(storage.runs))} run(s)`}
+            />
+            <Tile
+              label="Probe"
+              value={formatMetricValue(asNumber(workloadProbe.duration_ms))}
+              unit="ms"
+              evidence="actual"
+              hint={`${formatMetricValue(asNumber(workloadProbe.iterations_per_second))} iter/s`}
+            />
+          </>
+        ) : null}
+        {payload.by_model !== undefined ? (
+          <>
+            <Tile
+              label="Requests"
+              value={formatMetricValue(asNumber(totals.requests))}
+              evidence="actual"
+            />
+            <Tile
+              label="Total tokens"
+              value={formatMetricValue(asNumber(totals.total_tokens))}
+              evidence="actual"
+            />
+            <Tile
+              label="Estimated cost"
+              value={`$${formatMetricValue(asNumber(totals.estimated_cost_usd), '')}`}
+              evidence="estimated"
+              hint={`p95 ${formatMetricValue(asNumber(totals.p95_latency_ms))} ms`}
+            />
+          </>
+        ) : null}
+        {payload.tool_output !== undefined ? (
+          <>
+            <Tile
+              label="Selected tool"
+              value={asText(payload.selected_tool, '—')}
+              evidence="actual"
+            />
+            <Tile
+              label="Executed"
+              value={payload.error ? 'Failed' : 'Succeeded'}
+              evidence="actual"
+              hint={asText(payload.description)}
+            />
+          </>
+        ) : null}
+      </div>
+
+      {payload.error ? (
+        <section className="pg-subsection">
+          <h4>Tool error</h4>
+          <PgEmpty title={asText(payload.error)} />
+        </section>
+      ) : null}
+
+      {documents.length ? (
+        <section className="pg-subsection">
+          <h4>Documents used</h4>
+          <div className="pg-badge-row">
+            {documents.map((raw, index) => {
+              const doc = asRecord(raw)
+              return (
+                <StudioPill key={`${asText(doc.id)}-${index}`}>
+                  {asText(doc.title, asText(doc.filename))}
+                  {doc.synthetic ? ' · synthetic' : ''}
+                </StudioPill>
+              )
+            })}
+          </div>
+        </section>
+      ) : null}
+
+      {hits.length ? (
+        <section className="pg-subsection">
+          <h4>Retrieved chunks and scores</h4>
+          <p className="pg-query">{asText(payload.query)}</p>
+          <HitList hits={hits} />
+        </section>
+      ) : null}
+
+      {chunkingComparison.length ? (
+        <section className="pg-subsection">
+          <h4>Chunking comparison</h4>
+          <div className="pg-table-scroll">
+            <table className="pg-table pg-table--compact">
+              <thead>
+                <tr>
+                  <th>Strategy</th>
+                  <th>Chunks</th>
+                  <th>Avg chars</th>
+                  <th>Duration</th>
+                </tr>
+              </thead>
+              <tbody>
+                {chunkingComparison.map((raw, index) => {
+                  const row = asRecord(raw)
+                  return (
+                    <tr key={index}>
+                      <td>{asText(row.strategy)}</td>
+                      <td>{formatMetricValue(asNumber(row.chunk_count))}</td>
+                      <td>{formatMetricValue(asNumber(row.avg_chunk_chars))}</td>
+                      <td>{formatMs(asNumber(row.duration_ms))}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {asArray(chunking.previews).length ? (
+        <section className="pg-subsection">
+          <h4>Chunk previews</h4>
+          {asArray(chunking.previews).map((raw, index) => {
+            const chunk = asRecord(raw)
+            return (
+              <article className="pg-doc-chunk" key={index}>
+                <header>
+                  <strong>#{asText(chunk.ordinal, String(index + 1))}</strong>
+                  <StudioPill>{asText(chunk.section, 'Document')}</StudioPill>
+                  <span className="pg-muted">
+                    {formatMetricValue(asNumber(chunk.char_count))} chars
+                  </span>
+                </header>
+                <p>{asText(chunk.content)}</p>
+              </article>
+            )
+          })}
+        </section>
+      ) : null}
+
+      {response ? (
+        <section className="pg-subsection">
+          <h4>Response</h4>
+          <div className="pg-text-box">
+            <pre>{response}</pre>
+          </div>
+          {provider.fallback_reason ? (
+            <p className="pg-muted">
+              Fallback: {asText(provider.fallback_reason)}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      {Object.keys(workflow).length ? (
+        <>
+          <section className="pg-subsection">
+            <h4>Workflow</h4>
+            <div className="pg-badge-row">
+              <StudioPill tone="info">
+                {asText(payload.pattern, 'workflow')}
+              </StudioPill>
+              <StudioPill>category {asText(classification.category)}</StudioPill>
+              <StudioPill>specialist {asText(route.specialist)}</StudioPill>
+            </div>
+            <p className="pg-muted">
+              {asText(classification.reason)}
+            </p>
+            <div className="pg-chip-row">
+              {asArray(workflow.executed_nodes).map((node, index) => (
+                <span className="pg-mini-chip" key={`${asText(node)}-${index}`}>
+                  {index + 1}. {asText(node)}
+                </span>
+              ))}
+            </div>
+          </section>
+          {decisions.length ? (
+            <section className="pg-subsection">
+              <h4>Routing decisions</h4>
+              <div className="pg-table-scroll">
+                <table className="pg-table pg-table--compact">
+                  <thead>
+                    <tr>
+                      <th>Node</th>
+                      <th>Decision</th>
+                      <th>Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {decisions.map((raw, index) => {
+                      const decision = asRecord(raw)
+                      return (
+                        <tr key={index}>
+                          <td>{asText(decision.node)}</td>
+                          <td>{asText(decision.decision)}</td>
+                          <td>{asText(decision.reason)}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
+          <section className="pg-subsection">
+            <h4>Final draft</h4>
+            <div className="pg-text-box">
+              <pre>{asText(payload.final, asText(payload.draft))}</pre>
+            </div>
+          </section>
+        </>
+      ) : null}
+
+      {knowledgeHits.length ? (
+        <section className="pg-subsection">
+          <h4>Knowledge hits</h4>
+          <HitList hits={knowledgeHits} />
+        </section>
+      ) : null}
+
+      {Object.keys(guardrail).length ? (
+        <ScalarGrid data={guardrail} title="Guardrail" />
+      ) : null}
+
+      {payload.allowed !== undefined ? (
+        <section className="pg-subsection">
+          <h4>Findings and safe text</h4>
+          <div className="pg-badge-row">
+            <StudioPill tone={payload.allowed ? 'ok' : 'danger'}>
+              {payload.allowed ? 'allowed' : 'blocked'}
+            </StudioPill>
+            <StudioPill tone="warn">risk {asText(payload.risk, 'none')}</StudioPill>
+            {asArray(findings.pii).map((item, index) => (
+              <StudioPill key={`pii-${index}`} tone="warn">
+                pii: {asText(item)}
+              </StudioPill>
+            ))}
+            {asArray(findings.prompt_injection).map((item, index) => (
+              <StudioPill key={`inj-${index}`} tone="danger">
+                injection: {asText(item)}
+              </StudioPill>
+            ))}
+            {asArray(findings.unsafe_content).map((item, index) => (
+              <StudioPill key={`unsafe-${index}`} tone="danger">
+                unsafe: {asText(item)}
+              </StudioPill>
+            ))}
+          </div>
+          {redaction.applied ? (
+            <>
+              <h4>Redacted text</h4>
+              <div className="pg-text-box">
+                <pre>{asText(redaction.redacted_text)}</pre>
+              </div>
+            </>
+          ) : null}
+          {asArray(payload.structured_reasons).length ? (
+            <ul className="pg-list">
+              {asArray(payload.structured_reasons).map((raw, index) => {
+                const item = asRecord(raw)
+                return (
+                  <li key={index}>
+                    {asText(item.type)}: {asText(item.name)}
+                  </li>
+                )
+              })}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+
+      {payload.state !== undefined ? (
+        <section className="pg-subsection">
+          <h4>Saved conversation state</h4>
+          <ScalarGrid data={state} />
+          <h4>Assembled context</h4>
+          <div className="pg-text-box">
+            <pre>{asText(payload.context, '(empty)')}</pre>
+          </div>
+          {selectedTurns.length ? (
+            <ol className="pg-memory-list">
+              {selectedTurns.map((raw, index) => {
+                const turn = asRecord(raw)
+                return (
+                  <li key={index}>
+                    <div className="pg-memory-item__head">
+                      <StudioPill tone={turn.role === 'assistant' ? 'info' : 'muted'}>
+                        {asText(turn.role, 'turn')}
+                      </StudioPill>
+                      <span className="pg-muted">
+                        {formatMetricValue(asNumber(turn.tokens))} token(s)
+                      </span>
+                    </div>
+                    <p>{asText(turn.content)}</p>
+                  </li>
+                )
+              })}
+            </ol>
+          ) : null}
+        </section>
+      ) : null}
+
+      {payload.tool_output !== undefined ? (
+        <section className="pg-subsection">
+          <h4>Tool output</h4>
+          <ScalarGrid data={toolOutput} />
+          <JsonBlock value={toolOutput} label="Raw tool output" />
+        </section>
+      ) : null}
+
+      {payload.answers !== undefined || payload.retrieval !== undefined ? (
+        <>
+          {payload.answers !== undefined ? (
+            <section className="pg-subsection">
+              <h4>Answer quality</h4>
+              <ScalarGrid data={answerMetrics} />
+              {answerCases.length ? (
+                <div className="pg-table-scroll">
+                  <table className="pg-table pg-table--compact">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Question</th>
+                        <th>Faithfulness</th>
+                        <th>Relevance</th>
+                        <th>Coverage</th>
+                        <th>Result</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {answerCases.map((raw, index) => {
+                        const row = asRecord(raw)
+                        return (
+                          <tr key={index}>
+                            <td>{valueText(row.index, String(index + 1))}</td>
+                            <td>{asText(row.question)}</td>
+                            <td>{formatMetricValue(asNumber(row.faithfulness))}</td>
+                            <td>{formatMetricValue(asNumber(row.relevance))}</td>
+                            <td>
+                              {formatMetricValue(asNumber(row.expected_coverage))}
+                            </td>
+                            <td>
+                              <StudioPill tone={row.passed ? 'ok' : 'warn'}>
+                                {row.passed ? 'Passed' : 'Needs work'}
+                              </StudioPill>
+                              {asArray(row.failure_reasons).length ? (
+                                <small className="pg-cell-sub">
+                                  {asArray(row.failure_reasons)
+                                    .map((item) => asText(item))
+                                    .join(', ')}
+                                </small>
+                              ) : null}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+          {Object.keys(retrievalMetrics).length ? (
+            <section className="pg-subsection">
+              <h4>Retrieval quality</h4>
+              <ScalarGrid data={retrievalMetrics} />
+              {retrievalCases.length ? (
+                <div className="pg-table-scroll">
+                  <table className="pg-table pg-table--compact">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Question</th>
+                        <th>Found terms</th>
+                        <th>Missing terms</th>
+                        <th>First rank</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {retrievalCases.map((raw, index) => {
+                        const row = asRecord(raw)
+                        return (
+                          <tr key={index}>
+                            <td>{valueText(row.index, String(index + 1))}</td>
+                            <td>{asText(row.question)}</td>
+                            <td>
+                              {asArray(row.found_terms)
+                                .map((item) => asText(item))
+                                .join(', ') || '—'}
+                            </td>
+                            <td>
+                              {asArray(row.missing_terms)
+                                .map((item) => asText(item))
+                                .join(', ') || '—'}
+                            </td>
+                            <td>{valueText(row.first_relevant_rank)}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+        </>
+      ) : null}
+
+      {payload.run !== undefined ? (
+        <section className="pg-subsection">
+          <h4>Replayed execution trace</h4>
+          <ScalarGrid data={recordedRun} />
+          <TraceTable steps={trace} />
+        </section>
+      ) : null}
+
+      {payload.environment !== undefined ? (
+        <>
+          <ScalarGrid data={environment} title="Environment" />
+          <ScalarGrid data={storage} title="Storage" />
+          <ScalarGrid data={workloadProbe} title="Workload probe" />
+        </>
+      ) : null}
+
+      {payload.by_model !== undefined ? (
+        <section className="pg-subsection">
+          <h4>By model</h4>
+          <div className="pg-table-scroll">
+            <table className="pg-table pg-table--compact">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Requests</th>
+                  <th>Tokens</th>
+                  <th>Avg latency</th>
+                  <th>p95</th>
+                  <th>Est. cost</th>
+                  <th>Pricing</th>
+                </tr>
+              </thead>
+              <tbody>
+                {byModel.map((raw, index) => {
+                  const row = asRecord(raw)
+                  return (
+                    <tr key={index}>
+                      <td>{asText(row.model)}</td>
+                      <td>{formatMetricValue(asNumber(row.requests))}</td>
+                      <td>{formatMetricValue(asNumber(row.total_tokens))}</td>
+                      <td>
+                        {formatMetricValue(asNumber(row.avg_latency_ms), 'ms')}
+                      </td>
+                      <td>{formatMetricValue(asNumber(row.p95_latency_ms), 'ms')}</td>
+                      <td>${formatMetricValue(asNumber(row.cost_usd), '')}</td>
+                      <td>
+                        {asArray(row.pricing_sources)
+                          .map((item) => asText(item))
+                          .join(', ')}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {failures.length ? (
+        <section className="pg-subsection">
+          <h4>Failures and warnings</h4>
+          <ul className="pg-list">
+            {failures.map((raw, index) => (
+              <li key={index}>
+                {typeof raw === 'string' ? raw : valueText(raw)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {!hasToolShape &&
+      !documents.length &&
+      !hits.length &&
+      !Object.keys(workflow).length &&
+      !response ? (
+        <JsonBlock value={payload} label="Result payload" />
+      ) : null}
+    </div>
+  )
+}
+
 export default function LabVisualization({
   labId,
   result,
@@ -1468,7 +2298,7 @@ export default function LabVisualization({
   if (labId === 'infrastructure-performance') {
     return <InfrastructurePerformanceVisualization payload={payload} />
   }
-  return <JsonBlock value={result} label="Result payload" />
+  return <GenericToolVisualization payload={payload} />
 }
 
 export function VisualizationMeta({ result }: { result: PlaygroundResult }) {

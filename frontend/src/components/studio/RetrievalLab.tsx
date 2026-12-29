@@ -567,7 +567,7 @@ export default function RetrievalLab({
     [snapshotKey],
   )
   const [query, setQuery] = useState(
-    saved?.query ?? 'How do I install the VPN client?',
+    saved?.query ?? 'What does the policy say about annual leave?',
   )
   const [k, setK] = useState(saved?.k ?? '4')
   const [scope, setScope] = useState<'document' | 'corpus'>(

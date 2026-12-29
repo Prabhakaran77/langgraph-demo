@@ -19,11 +19,11 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ...platform.memory import MemoryStore
 from ...rag.access import RetrievalAccess, ensure_retrieval_access
-from ...rag.advanced import tokenize
 from ...rag.embeddings import FakeEmbeddingProvider
 from ..common import (
     as_bool,
     as_choice,
+    as_document_ids,
     as_int,
     as_str,
     count_tokens,
@@ -38,6 +38,8 @@ from ..common import (
     trace_step,
     truncate,
 )
+from ..document_store import ensure_document_service
+from ..documents import tokenize_terms as tokenize
 from ..errors import PlaygroundValidationError
 
 LAB_ID = "memory-knowledge"
@@ -49,21 +51,20 @@ ISOLATION_SENTINELS = (
 )
 
 DEFAULT_TRANSCRIPT = (
-    "user: I need VPN help after my password reset.\n"
-    "assistant: Noted. Your support ticket is TKT-1042 and your VPN routing "
-    "preference is split tunnel.\n"
-    "user: My MFA prompt did not arrive this morning.\n"
-    "assistant: For MFA prompt issues, use the self-service reset page before "
-    "signing in again.\n"
-    "user: Finance VPN access should be restricted to the finance ACL group.\n"
-    "user: Please keep my case updated by email."
+    "user: I am preparing for the quarterly product review.\n"
+    "assistant: Noted. The review is scheduled for Thursday and the deck owner is Priya.\n"
+    "user: What is our support response target?\n"
+    "assistant: The support team aims to answer urgent requests within four hours.\n"
+    "user: Please keep the release checklist in the shared workspace.\n"
+    "user: Send me the summary by email."
 )
 
 DEFAULT_QUERY = (
-    "What is my VPN routing preference, ticket number, and MFA reset instruction?"
+    "What is the review date, the support response target, and where is the "
+    "release checklist kept?"
 )
 
-DEFAULT_EXPECTED = "split tunnel, TKT-1042, self-service reset"
+DEFAULT_EXPECTED = "Thursday, four hours, shared workspace"
 
 LAB_FIELDS = [
     field(
@@ -108,6 +109,29 @@ LAB_FIELDS = [
             ]
         ),
         help_text="Strategy used to select memory items before token-budget assembly.",
+    ),
+    field(
+        "document_ids",
+        "Knowledge documents (separate from conversation memory)",
+        "documents",
+        [],
+        help_text=(
+            "Optionally attach uploaded documents as a separate persistent "
+            "knowledge source. Conversation turns remain the only memory input."
+        ),
+    ),
+    field(
+        "knowledge_top_k",
+        "Knowledge chunks to retrieve",
+        "number",
+        3,
+        minimum=1,
+        maximum=10,
+        step=1,
+        help_text=(
+            "How many chunks to retrieve from the selected knowledge documents "
+            "when document_ids is set."
+        ),
     ),
     field(
         "max_items",
@@ -302,6 +326,13 @@ def normalize_config(config: Mapping[str, Any]) -> Dict[str, Any]:
     return {
         "transcript": as_str(
             merged.get("transcript"), "transcript", min_len=1, max_len=8000
+        ),
+        "document_ids": as_document_ids(merged.get("document_ids")),
+        "knowledge_top_k": as_int(
+            merged.get("knowledge_top_k"),
+            "knowledge_top_k",
+            minimum=1,
+            maximum=10,
         ),
         "recall_query": as_str(
             merged.get("recall_query"), "recall_query", min_len=1, max_len=1000
@@ -762,8 +793,9 @@ def run(
     access: RetrievalAccess,
     platform: Any = None,
     project_root: Any = None,
+    documents: Any = None,
 ) -> Dict[str, Any]:
-    del platform, project_root  # lab runs against an ephemeral local store
+    del platform, project_root
     access = ensure_retrieval_access(access)
     cfg = normalize_config(config)
     started = time.perf_counter()
@@ -783,6 +815,74 @@ def run(
             evidence_kind="actual",
         )
     )
+
+    knowledge_payload: Dict[str, Any] = {
+        "source": "none",
+        "documents": [],
+        "chunks": [],
+        "hits": [],
+        "hit_count": 0,
+        "note": (
+            "No knowledge documents selected. Conversation memory is kept "
+            "separate from persistent knowledge sources."
+        ),
+    }
+    if cfg["document_ids"]:
+        documents = ensure_document_service(documents)
+        from ..documents import retrieve_chunks, serialize_chunk
+
+        kb_started = time.perf_counter()
+        context_docs = documents.resolve_context(
+            access,
+            document_ids=cfg["document_ids"],
+            include_samples_when_empty=False,
+        )
+        hits = retrieve_chunks(
+            context_docs["chunks"],
+            cfg["recall_query"],
+            strategy="hybrid",
+            top_k=cfg["knowledge_top_k"],
+        )
+        knowledge_payload = {
+            "source": "user_documents",
+            "documents": [
+                {
+                    "id": doc["id"],
+                    "filename": doc["filename"],
+                    "title": doc["title"],
+                    "version": doc.get("version"),
+                }
+                for doc in context_docs["documents"]
+            ],
+            "chunks": [
+                {
+                    "chunk_id": chunk["chunk_id"],
+                    "document_id": chunk["document_id"],
+                    "document_title": chunk.get("document_title", ""),
+                    "section": chunk.get("section", ""),
+                    "content": chunk.get("content", ""),
+                }
+                for chunk in context_docs["chunks"]
+            ],
+            "hits": [serialize_chunk(hit) for hit in hits],
+            "hit_count": len(hits),
+            "note": (
+                "Knowledge sources are persistent user documents, retrieved "
+                "separately from the conversation memory transcript."
+            ),
+        }
+        trace.append(
+            trace_step(
+                "retrieve_knowledge_documents",
+                duration_ms=elapsed_ms(kb_started),
+                summary=(
+                    f"Retrieved {len(hits)} chunk(s) from "
+                    f"{len(context_docs['documents'])} selected document(s); "
+                    "kept separate from conversation memory."
+                ),
+                evidence_kind="actual",
+            )
+        )
 
     store_run = _run_store_experiment(
         turns,
@@ -974,6 +1074,8 @@ def run(
         "covered_terms": len(strategy_coverage.get("covered_terms") or []),
         "isolation_passed": bool(probe["passed"]),
         "strategies_compared": len(compare_rows),
+        "knowledge_documents": len(knowledge_payload["documents"]),
+        "knowledge_hits": int(knowledge_payload["hit_count"]),
         "latency_ms": elapsed_ms(started),
     }
 
@@ -1000,6 +1102,12 @@ def run(
         "vector_ranking": selected_payload.get("vector_ranking", []),
         "graph": selected_payload.get("graph", {}),
         "isolation_probe": probe,
+        "conversation_memory": {
+            "source": "conversation_transcript",
+            "turn_count": len(records),
+            "ephemeral": True,
+        },
+        "knowledge_sources": knowledge_payload,
         "strategy_comparison": compare_rows,
         "best_strategy": best_strategy["strategy"] if compare_rows else cfg["strategy"],
         "memory_store": {
@@ -1080,6 +1188,7 @@ def run(
                 "token_budget": cfg["token_budget"],
                 "max_items": cfg["max_items"],
                 "isolation_probe": probe,
+                "knowledge_document_ids": list(cfg["document_ids"]),
                 "expected_terms_configured": bool(expected_terms),
             },
         },

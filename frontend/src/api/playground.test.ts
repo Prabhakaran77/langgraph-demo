@@ -14,10 +14,18 @@ import {
   getPlaygroundLabs,
   getPlaygroundProgress,
   getPlaygroundRun,
+  createPlaygroundDataset,
+  deletePlaygroundDataset,
+  deletePlaygroundDocument,
+  listPlaygroundDatasets,
+  listPlaygroundDocuments,
   listPlaygroundExperiments,
   listPlaygroundRuns,
+  queryPlaygroundDocument,
   recordPlaygroundProgress,
+  reprocessPlaygroundDocument,
   updatePlaygroundExperiment,
+  uploadPlaygroundDocument,
 } from './playground'
 
 interface FetchCall {
@@ -296,5 +304,84 @@ describe('playground client: errors', () => {
       }),
     )
     await expect(getPlaygroundProgress()).rejects.toThrow('Internal Server Error')
+  })
+})
+
+
+describe('playground client: documents and datasets', () => {
+  it('lists, uploads, inspects, reprocesses, queries, and deletes documents', async () => {
+    mockFetch({ documents: [], count: 0 })
+    await listPlaygroundDocuments()
+    expect(lastCall().url).toBe('/api/playground/documents')
+    expect(methodOf(lastCall())).toBe('GET')
+
+    mockFetch({ document: { id: 'doc_1' } })
+    await uploadPlaygroundDocument({
+      filename: 'hr-policy.md',
+      content: '# HR Policy',
+      chunk_strategy: 'heading',
+    })
+    expect(lastCall().url).toBe('/api/playground/documents')
+    expect(methodOf(lastCall())).toBe('POST')
+    expect(bodyOf(lastCall())).toEqual({
+      filename: 'hr-policy.md',
+      content: '# HR Policy',
+      chunk_strategy: 'heading',
+    })
+
+    mockFetch({ document: { id: 'doc_1' } })
+    await reprocessPlaygroundDocument('doc/1', {
+      chunk_strategy: 'fixed',
+      chunk_size: 400,
+    })
+    expect(lastCall().url).toBe('/api/playground/documents/doc%2F1/reprocess')
+    expect(methodOf(lastCall())).toBe('POST')
+    expect(bodyOf(lastCall())).toEqual({
+      chunk_strategy: 'fixed',
+      chunk_size: 400,
+    })
+
+    mockFetch({ hits: [], hit_count: 0 })
+    await queryPlaygroundDocument('doc_1', {
+      query: 'annual leave',
+      strategy: 'hybrid',
+      top_k: 3,
+    })
+    expect(lastCall().url).toBe('/api/playground/documents/doc_1/query')
+    expect(methodOf(lastCall())).toBe('POST')
+    expect(bodyOf(lastCall())).toEqual({
+      query: 'annual leave',
+      strategy: 'hybrid',
+      top_k: 3,
+    })
+
+    mockFetch({ deleted: true, id: 'doc_1' })
+    await deletePlaygroundDocument('doc_1')
+    expect(lastCall().url).toBe('/api/playground/documents/doc_1')
+    expect(methodOf(lastCall())).toBe('DELETE')
+  })
+
+  it('creates, lists, and deletes datasets', async () => {
+    mockFetch({ datasets: [], count: 0 })
+    await listPlaygroundDatasets()
+    expect(lastCall().url).toBe('/api/playground/datasets')
+    expect(methodOf(lastCall())).toBe('GET')
+
+    const input = {
+      name: 'HR questions',
+      description: 'Leave policy',
+      items: [{ input: 'How many leave days?', expected: '20 days' }],
+      document_ids: ['doc_1'],
+    }
+    mockFetch({ dataset: { id: 'ds_1' } })
+    await createPlaygroundDataset(input)
+    expect(lastCall().url).toBe('/api/playground/datasets')
+    expect(methodOf(lastCall())).toBe('POST')
+    expect(bodyOf(lastCall())).toEqual(input)
+
+    mockFetch({ deleted: true, id: 'ds_1' })
+    await deletePlaygroundDataset('ds_1')
+    expect(lastCall().url).toBe('/api/playground/datasets/ds_1')
+    expect(methodOf(lastCall())).toBe('DELETE')
   })
 })
