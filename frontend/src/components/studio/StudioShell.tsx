@@ -6,9 +6,18 @@ import type { Theme } from '../../lib/theme'
 import Icon from '../Icon'
 import ThemeToggle from '../ThemeToggle'
 import AnalyticsView from './AnalyticsView'
+import DashboardView from './DashboardView'
 import EvaluationLabView from './EvaluationLabView'
 import InfrastructureView from './InfrastructureView'
 import LlmExplorerView from './LlmExplorerView'
+import {
+  AgentEngineeringLabView,
+  EvaluationOptimizationLabView,
+  InfrastructurePerformanceLabView,
+  LlmInternalsLabView,
+  MemoryKnowledgeLabView,
+  RagEngineeringLabView,
+} from './LabWorkbench'
 import MemoryExplorerView from './MemoryExplorerView'
 import RagStudioView from './RagStudioView'
 import SecurityView from './SecurityView'
@@ -18,6 +27,13 @@ import TracingView from './TracingView'
 import WorkflowExplorerView from './WorkflowExplorerView'
 
 const MODULE_VIEWS: Record<StudioModuleId, ComponentType> = {
+  dashboard: DashboardView,
+  'llm-internals': LlmInternalsLabView,
+  'rag-engineering': RagEngineeringLabView,
+  'agent-engineering': AgentEngineeringLabView,
+  'evaluation-optimization': EvaluationOptimizationLabView,
+  'memory-knowledge': MemoryKnowledgeLabView,
+  'infrastructure-performance': InfrastructurePerformanceLabView,
   rag: RagStudioView,
   workflow: WorkflowExplorerView,
   tools: ToolsExplorerView,

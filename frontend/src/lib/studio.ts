@@ -1,6 +1,13 @@
 import type { IconName } from '../components/Icon'
 
 export type StudioModuleId =
+  | 'dashboard'
+  | 'llm-internals'
+  | 'rag-engineering'
+  | 'agent-engineering'
+  | 'evaluation-optimization'
+  | 'memory-knowledge'
+  | 'infrastructure-performance'
   | 'rag'
   | 'workflow'
   | 'tools'
@@ -20,6 +27,48 @@ export interface StudioModuleDefinition {
 }
 
 export const STUDIO_MODULES: readonly StudioModuleDefinition[] = [
+  {
+    id: 'dashboard',
+    label: 'AI Engineering Dashboard',
+    description: 'Experiments, runs, progress, and benchmarks',
+    icon: 'grid',
+  },
+  {
+    id: 'llm-internals',
+    label: 'LLM Internals & Inference',
+    description: 'Tokenize, sample, and estimate inference cost',
+    icon: 'spark',
+  },
+  {
+    id: 'rag-engineering',
+    label: 'RAG Engineering',
+    description: 'Compare retrieval architectures on a real corpus',
+    icon: 'book',
+  },
+  {
+    id: 'agent-engineering',
+    label: 'Agent Engineering',
+    description: 'Build and inspect LangGraph agent topologies',
+    icon: 'wrench',
+  },
+  {
+    id: 'evaluation-optimization',
+    label: 'LLM Evaluation & Optimization',
+    description: 'Measure quality, gate releases, and target fixes',
+    icon: 'check',
+  },
+  {
+    id: 'memory-knowledge',
+    label: 'Memory & Knowledge Systems',
+    description: 'Compare memory strategies and context assembly',
+    icon: 'clock',
+  },
+  {
+    id: 'infrastructure-performance',
+    label: 'AI Infrastructure & Performance',
+    description: 'Measure concurrency, throughput, and cache behavior',
+    icon: 'cpu',
+  },
   {
     id: 'rag',
     label: 'RAG Studio',

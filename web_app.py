@@ -159,6 +159,7 @@ agent_kb_retriever = AgentKnowledgeRetriever(
 platform = build_platform_services(
     tools=support_agent.tools,
     retriever=platform_retriever,
+    allow_live=_env_flag("ALLOW_LIVE_PROVIDER_CALLS"),
 )
 _supervisor_tool = platform.supervisor_tool()
 _extra_tools = [_supervisor_tool] if _supervisor_tool is not None else []

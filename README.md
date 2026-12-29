@@ -17,7 +17,8 @@ It combines:
 - **human-in-the-loop** approval for sensitive tools,
 - durable **SQLite/PostgreSQL sessions and checkpoints**,
 - a **FastAPI + SSE** backend, a vanilla web client, and a **React 19 + TypeScript**
-  frontend with an Agent Inspector and a separate RAG Studio learning environment.
+  frontend with an Agent Inspector, a separate RAG Studio learning environment, and an
+  **AI Engineering Playground** with six interactive labs and a unified experiment dashboard.
 
 ---
 
@@ -64,20 +65,21 @@ optional: see [Optional setup](#optional-setup).
 4. [Prerequisites](#prerequisites)
 5. [Installation and setup](#installation-and-setup)
 6. [Using the application](#using-the-application)
-7. [Agent configuration and knowledge base](#agent-configuration-and-knowledge-base)
-8. [Configuration reference](#configuration-reference)
-9. [Authentication boundary](#authentication-boundary)
-10. [Persistence and durability](#persistence-and-durability)
-11. [Tools, consent, and approvals](#tools-consent-and-approvals)
-12. [API and SSE](#api-and-sse)
-13. [Project structure](#project-structure)
-14. [Running tests](#running-tests)
-15. [Troubleshooting](#troubleshooting)
-16. [Developer extension guide](#developer-extension-guide)
-17. [Observability](#observability)
-18. [Deployment](#deployment)
-19. [Known limitations](#known-limitations)
-20. [Documentation map](#documentation-map)
+7. [AI Engineering Playground](#ai-engineering-playground)
+8. [Agent configuration and knowledge base](#agent-configuration-and-knowledge-base)
+9. [Configuration reference](#configuration-reference)
+10. [Authentication boundary](#authentication-boundary)
+11. [Persistence and durability](#persistence-and-durability)
+12. [Tools, consent, and approvals](#tools-consent-and-approvals)
+13. [API and SSE](#api-and-sse)
+14. [Project structure](#project-structure)
+15. [Running tests](#running-tests)
+16. [Troubleshooting](#troubleshooting)
+17. [Developer extension guide](#developer-extension-guide)
+18. [Observability](#observability)
+19. [Deployment](#deployment)
+20. [Known limitations](#known-limitations)
+21. [Documentation map](#documentation-map)
 
 ---
 
@@ -119,6 +121,7 @@ flowchart TD
     P --> L["Operation ledger: SQLite or PostgreSQL"]
     A --> ST["Agent Inspector: traces, prompts, KB, performance"]
     ST --> RS["RAG Studio: separate learning environment"]
+    A --> PG["AI Engineering Playground: dashboard, six labs, experiments, runs, benchmarks"]
     A --> O["Prometheus, OpenTelemetry, LangSmith"]
 ```
 
@@ -243,7 +246,7 @@ before executing.
 | Database | SQLite (demo, sessions, platform) and PostgreSQL (checkpoints, operation ledger, vector tables) | Persistence |
 | Backend framework | FastAPI, Uvicorn, Pydantic | HTTP API and SSE streaming |
 | Document parsing | `pypdf`, `beautifulsoup4`, `PyYAML` | PDF/HTML/Markdown ingestion and manifest |
-| Frontend | React 19, Vite 8, TypeScript | Chat UI, Agent Inspector, RAG Studio |
+| Frontend | React 19, Vite 8, TypeScript | Chat UI, Agent Inspector, RAG Studio, AI Engineering Playground |
 | Frontend tooling | Vitest, oxlint | Unit tests and lint |
 | Observability | Prometheus text metrics, optional OpenTelemetry, optional LangSmith | Metrics, traces, logs |
 | Packaging | Docker, Docker Compose, GitHub Actions | Deployment and CI |
@@ -295,7 +298,7 @@ Everything in this section is optional. The application runs without it.
 #### OPTIONAL: React frontend
 
 The built-in UI is served at <http://127.0.0.1:8000>. The React client adds Agent
-Configuration, the Agent Inspector, and RAG Studio.
+Configuration, the Agent Inspector, RAG Studio, and the AI Engineering Playground.
 
 ```bash
 cd frontend
@@ -396,6 +399,118 @@ rejects it, and the retry uses the production prompt.
 - **Agent** (chat header): opens the configuration tab directly.
 - **RAG Studio** (sidebar): a separate learning environment for general RAG
   experimentation. Its documents and vectors never appear in the Agent Inspector.
+- **AI Engineering Playground** (Studio sidebar): the default Studio module is an
+  **AI Engineering Dashboard** followed by six interactive labs:
+  **LLM Internals & Inference**, **RAG Engineering**, **Agent Engineering**,
+  **LLM Evaluation & Optimization**, **Memory & Knowledge Systems**, and
+  **AI Infrastructure & Performance**.
+
+---
+
+## AI Engineering Playground
+
+The Playground turns the repository's real retrieval, chunking, evaluation, memory,
+cache, guardrail, and LangGraph components into guided experiments. It requires no
+API key: every lab runs offline with labelled deterministic fallbacks.
+
+### What it provides
+
+- **Six end-to-end labs** with a shared eight-step workflow:
+  **Learn → Configure → Execute → Visualize → Compare → Evaluate → Debug → Save**.
+- **Unified dashboard** with total/recent experiments, saved configurations,
+  execution history, performance comparisons, learning progress, frequent labs,
+  recent failures/cancellations, and benchmark reports.
+- **Experiment lifecycle:** create, reopen/edit config JSON, execute (sync or async),
+  duplicate, delete (with confirmation), cancel active runs, and compare 2–4 runs or
+  saved experiments with metric deltas and configuration differences.
+- **Async execution** through the existing durable `platform.jobs` queue
+  (`playground.execute`), with polling and cancellation in the UI.
+- **Caller-scoped persistence:** experiments, runs, and step progress live in SQLite
+  tables (`playground_experiments`, `playground_runs`, `playground_progress`) keyed
+  by the authenticated access fingerprint. No access fingerprints, API keys, or other
+  callers' data are returned.
+- **Explicit evidence labels** on every result, metric, and comparison: `actual`,
+  `estimated`, or `simulated`. The UI never upgrades a label.
+
+| Lab | What runs locally | What is not claimed |
+| --- | --- | --- |
+| LLM Internals & Inference | Real `tiktoken` tokenization, token/context counts, deterministic or optional provider generation | Sampling is a toy n-gram simulator (`simulated`); KV-cache and FLOP figures are formula estimates (`estimated`) |
+| RAG Engineering | Manifest corpus chunking, ACL-filtered BM25/dense-hash/hybrid/agentic/graph retrieval, provisional gold-set metrics and leakage checks | Dense/hybrid vectors are `FakeEmbeddingProvider` hashes, not semantic quality; gold labels are provisional; ACL negative hits count as leakage only when unauthorized for the caller |
+| Agent Engineering | Compiled LangGraph topologies (plan-execute, ReAct, reflection, multi-agent), tools, BM25 search, guardrails, critique/revise | Drafting/planning are deterministic local rules unless live Gemini is configured and enabled |
+| LLM Evaluation & Optimization | Deterministic answer-strategy evaluation, release gate, per-case failures, retrieval comparison, suggestions | Answer strategies are teaching transforms over a small fixture, not live model generations |
+| Memory & Knowledge Systems | Ephemeral SQLite `MemoryStore`, five strategies, token-budgeted context assembly, cross-principal/tenant isolation probe | Vector ranking uses fake embeddings; summary/graph extraction are rule-based; durable memory is untouched |
+| AI Infrastructure & Performance | Local CPU retrieval concurrency, chunking throughput, embedding and response cache timings, environment probe | No GPU/vLLM serving measurement or capacity claim; cache tests use fake embeddings / deterministic provider |
+
+### Explore it
+
+1. Start the backend (`python web_app.py`) and React frontend (`cd frontend && npm run dev`).
+2. Open <http://127.0.0.1:5173>, switch to **Studio**, and use the default **AI
+   Engineering Dashboard**.
+3. Create an experiment from any lab's defaults, run it, watch active runs, open and
+   edit its config, duplicate it, or select 2–4 items to compare.
+4. Open each lab to work through Learn → Configure (presets + schema-driven form) →
+   Execute → Visualize → Compare → Evaluate → Debug → Save.
+5. Scroll to **Benchmark reports** for three existing offline RAG artifacts plus the
+   committed **AI Engineering Playground Local Baseline**.
+
+### Gemini and offline fallbacks
+
+All labs default to offline deterministic backends. **LLM Internals** (backend
+`gemini-3.1-flash-lite`) and **Agent Engineering** (`use_gemini=true`) can call Gemini
+through the platform provider registry when both are configured:
+
+```dotenv
+GEMINI_API_KEY=your-key
+ALLOW_LIVE_PROVIDER_CALLS=1
+```
+
+Without credentials or explicit opt-in, both paths complete with labelled local
+fallbacks and a visible `fallback_reason`. RAG, evaluation, memory, and infrastructure
+labs never call a live LLM; real neural embeddings/rerankers and GPU/vLLM hardware are
+not required and are not simulated as real measurements.
+
+### Playground API
+
+All routes are under `/api/playground`, require the same authenticated access context
+and rate limit as the rest of the API, and are caller-scoped:
+
+```text
+GET    /api/playground/dashboard                    Dashboard, progress, benchmarks
+GET    /api/playground/labs                         Lab catalog and config schemas
+GET    /api/playground/labs/{lab_id}                Lab metadata, recent runs, saved experiments
+POST   /api/playground/labs/{lab_id}/execute        Execute a lab ({config, experiment_id, name, async})
+GET    /api/playground/experiments                  List experiments (lab_id, tag, limit)
+POST   /api/playground/experiments                  Create experiment
+GET    /api/playground/experiments/{id}             Read experiment
+PATCH  /api/playground/experiments/{id}             Update experiment
+DELETE /api/playground/experiments/{id}             Delete experiment
+POST   /api/playground/experiments/{id}/duplicate   Duplicate experiment
+POST   /api/playground/experiments/{id}/execute     Execute saved experiment
+GET    /api/playground/runs                         List runs (lab_id, status, experiment_id, limit)
+GET    /api/playground/runs/{id}                    Read run (include_result=false omits result)
+POST   /api/playground/runs/{id}/cancel             Cancel active run
+POST   /api/playground/compare                      Compare 2-4 runs or experiments
+GET    /api/playground/progress                     Per-lab and overall learning progress
+POST   /api/playground/progress                     Record step completions
+```
+
+### Local baseline benchmark
+
+`reports/playground/playground_local_baseline.json` is produced from a real
+default-config run of all six labs with no platform/live provider:
+
+```bash
+.venv/bin/python scripts/generate_playground_baseline.py
+```
+
+It is labelled `offline-local-cpu`, `live_evidence: false`, and
+`not_quality_evidence: true`, and appears as the fourth dashboard benchmark card with
+per-lab primary metric, evidence label, evaluation, duration, and environment details.
+Timings vary by machine; deterministic metrics and checks are stable.
+
+Full architecture, API details, lab evidence boundaries, and limitation notes:
+[`docs/AI_ENGINEERING_PLAYGROUND.md`](docs/AI_ENGINEERING_PLAYGROUND.md). Artifact
+regeneration notes: [`reports/playground/README.md`](reports/playground/README.md).
 
 ---
 
@@ -572,6 +687,7 @@ The frozen public contract is in [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md)
 | `GET /api/auth/config`, `/api/auth/me`, `/auth/login`, `/auth/callback`, `/auth/logout` | Authentication. |
 | `/api/platform/*` | Providers, jobs, approvals, audit, memory, MCP (see the contract). |
 | `/api/studio/*` | RAG Studio, Agent Inspector traces, and performance endpoints. |
+| `/api/playground/*` | AI Engineering Playground dashboard, six labs, experiments, runs, comparison, progress, and benchmarks (see [AI Engineering Playground](#ai-engineering-playground)). |
 
 SSE events: `assistant_start`, `status`, `plan`, `tool`, `evaluation`, `correction`,
 `approval_required`, `final`, `error`. Frames carry `contract_version`, `request_id`,
@@ -604,7 +720,8 @@ langgraph-demo/
 │   │                         retrievers, agent KB retriever, citations
 │   ├── platform/             Approvals, audit, checkpoints, jobs, memory, metrics,
 │   │                         OIDC, providers, sessions, idempotency
-│   └── studio/               RAG Studio lab, Agent Inspector, traces, chunk views
+│   ├── studio/               RAG Studio lab, Agent Inspector, traces, chunk views
+│   └── playground/           AI Engineering Playground labs, service, store, routes
 ├── web/                      Dependency-free HTML/CSS/JS client
 ├── frontend/                 React 19 + TypeScript + Vite client
 │   └── src/
@@ -616,8 +733,8 @@ langgraph-demo/
 ├── faiss_index/              Committed shared-corpus FAISS index
 ├── migrations/               PostgreSQL/pgvector SQL migrations
 ├── experiments/              Evaluation, retrieval, performance, M13 experiments
-├── reports/                  Committed offline evidence
-├── scripts/                  Security scan and checklist helpers
+├── reports/                  Committed offline evidence (rag/, playground/)
+├── scripts/                  Security scan, checklist helpers, Playground baseline generator
 ├── deploy/                   Observability deployment assets
 ├── tests/                    Deterministic tests + opt-in live integration tests
 ├── docs/                     Reference documentation and learning guide
@@ -650,7 +767,7 @@ pytest -q
 Current baseline in this repository (`-o addopts=""` avoids double-quiet mode):
 
 ```text
-593 passed, 12 skipped
+697 passed, 12 skipped
 ```
 
 The 12 skips are environment-gated (live providers, real PostgreSQL). They are not
@@ -831,6 +948,10 @@ project.
 - Guardrails are deterministic regex checks, not a complete prompt-injection defence.
 - LangSmith tracing sends conversation data when enabled; configure retention.
 - Cloud Run is not deployed; GPU/vLLM serving is configuration-only.
+- The AI Engineering Playground runs offline deterministic fallbacks by default:
+  dense retrieval/memory uses fake-hash embeddings, LLM sampling is a toy simulator,
+  KV-cache/FLOP figures are formula estimates, GPU/vLLM capacity is not measured, and
+  optional Gemini drafting requires credentials plus `ALLOW_LIVE_PROVIDER_CALLS=1`.
 - `langchain-community` is being sunset; the FAISS import emits a deprecation warning.
 
 ---
@@ -847,6 +968,8 @@ Reference material in [`docs/`](docs/):
 - [Security, Privacy, and Governance](docs/SECURITY_GOVERNANCE.md) ·
   [Platform Modules](docs/PLATFORM_MODULES.md)
 - [AI Agent Studio and Inspector](docs/AI_AGENT_STUDIO.md) ·
+  [AI Engineering Playground](docs/AI_ENGINEERING_PLAYGROUND.md) ·
+  [Playground baseline reports](reports/playground/README.md) ·
   [Components and Integrations](docs/COMPONENTS_AND_INTEGRATIONS.md)
 - [Evaluation and Performance](docs/EVALUATION_AND_PERFORMANCE.md) ·
   [Testing and Regression](docs/TESTING_AND_REGRESSION.md)

@@ -12,14 +12,19 @@ export type IconName =
   | 'chevron-right'
   | 'clock'
   | 'close'
+  | 'copy'
+  | 'cpu'
   | 'external'
+  | 'grid'
   | 'info'
   | 'lock'
   | 'logo'
   | 'menu'
   | 'moon'
+  | 'play'
   | 'plus'
   | 'refresh'
+  | 'save'
   | 'search'
   | 'send'
   | 'shield'
@@ -64,6 +69,26 @@ const ICONS: Record<IconName, ReactNode> = {
     </>
   ),
   close: <path d="m6 6 12 12M18 6 6 18" />,
+  copy: (
+    <>
+      <rect x="8.5" y="8.5" width="11" height="11" rx="2" />
+      <path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5" />
+    </>
+  ),
+  cpu: (
+    <>
+      <rect x="7" y="7" width="10" height="10" rx="2" />
+      <path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5" />
+    </>
+  ),
+  grid: (
+    <>
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1.5" />
+      <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" />
+      <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" />
+      <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" />
+    </>
+  ),
   external: (
     <>
       <path d="M14 4h6v6" />
@@ -94,6 +119,7 @@ const ICONS: Record<IconName, ReactNode> = {
   moon: (
     <path d="M20.5 14.2A8.8 8.8 0 0 1 9.8 3.5a8.8 8.8 0 1 0 10.7 10.7Z" />
   ),
+  play: <path d="M7.5 4.8v14.4L19 12 7.5 4.8Z" />,
   plus: <path d="M12 5v14M5 12h14" />,
   refresh: (
     <>
@@ -101,6 +127,12 @@ const ICONS: Record<IconName, ReactNode> = {
       <path d="M4 4v4h4" />
       <path d="M4 13a8 8 0 0 0 14.6 4.4L20 16" />
       <path d="M20 20v-4h-4" />
+    </>
+  ),
+  save: (
+    <>
+      <path d="M5 4h11l3 3v13H5V4Z" />
+      <path d="M8.5 4v5h7V4M8 20v-6h8v6" />
     </>
   ),
   search: (

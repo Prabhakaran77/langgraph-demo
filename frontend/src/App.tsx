@@ -32,7 +32,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [platformOpen, setPlatformOpen] = useState(false)
   const [view, setView] = useState<'chat' | 'studio'>('chat')
-  const [studioModule, setStudioModule] = useState<StudioModuleId>('rag')
+  const [studioModule, setStudioModule] = useState<StudioModuleId>('dashboard')
   const [executionOpen, setExecutionOpen] = useState(false)
   const [executionExpanded, setExecutionExpanded] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<InspectorTabId>('trace')
