@@ -24,6 +24,7 @@ import {
   ToolsExplorerModuleView,
 } from './LabWorkbench'
 import QueryTransformationPlayground from './QueryTransformationPlayground'
+import RagEvaluationPlayground from './RagEvaluationPlayground'
 import RagStudioView from './RagStudioView'
 import StudioNav from './StudioNav'
 
@@ -46,6 +47,7 @@ const MODULE_VIEWS: Record<StudioModuleId, ComponentType> = {
   infrastructure: InfrastructureModuleView,
   analytics: CostPerformanceModuleView,
   'query-transformation': QueryTransformationPlayground,
+  'rag-evaluation': RagEvaluationPlayground,
 }
 
 export default function StudioShell({

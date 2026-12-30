@@ -8,12 +8,14 @@ process-local and scoped to the caller's access fingerprint.
 
 from __future__ import annotations
 
+import atexit
 import base64
 import binascii
 import json
 import math
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -91,6 +93,7 @@ from ..rag.settings import (
     ConfigurationError,
     RagSettings,
 )
+from ..session_context import current_studio_session_id, scoped_storage_key
 from .errors import StudioBackendError, StudioNotFoundError, StudioRequestError
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
@@ -102,6 +105,36 @@ MAX_PREVIEW_CONTENT = 2000
 MAX_DETAIL_CHUNKS = 100
 MAX_DETAIL_TEXT_CHARS = 200_000
 DEFAULT_EMBEDDING_DIMENSIONS = [128, 384, 1536]
+_TEMP_UPLOAD_DIRS_LOCK = threading.Lock()
+_TEMP_UPLOAD_DIRS: set[Path] = set()
+_TEMP_UPLOAD_CLEANUP_REGISTERED = False
+
+
+def _register_temp_upload_dir(path: Path) -> None:
+    global _TEMP_UPLOAD_CLEANUP_REGISTERED
+    with _TEMP_UPLOAD_DIRS_LOCK:
+        _TEMP_UPLOAD_DIRS.add(path)
+        if not _TEMP_UPLOAD_CLEANUP_REGISTERED:
+            atexit.register(_cleanup_all_temp_upload_dirs)
+            _TEMP_UPLOAD_CLEANUP_REGISTERED = True
+
+
+def _discard_temp_upload_dir(path: Optional[Path]) -> None:
+    if path is None:
+        return
+    with _TEMP_UPLOAD_DIRS_LOCK:
+        _TEMP_UPLOAD_DIRS.discard(path)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _cleanup_all_temp_upload_dirs() -> None:
+    with _TEMP_UPLOAD_DIRS_LOCK:
+        paths = list(_TEMP_UPLOAD_DIRS)
+        _TEMP_UPLOAD_DIRS.clear()
+    for path in paths:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 ALLOWED_UPLOAD_EXTENSIONS = {
     ".md": "markdown",
     ".markdown": "markdown",
@@ -371,6 +404,17 @@ class UploadStore:
             Path(temp_dir_path) if temp_dir_path is not None else None
         )
 
+    @staticmethod
+    def _scoped_key(access_fingerprint: str) -> str:
+        return scoped_storage_key(access_fingerprint, current_studio_session_id())
+
+    def _cleanup_temp_dir_locked(self) -> None:
+        if self._temp_paths:
+            return
+        if self._temp_dir is not None:
+            _discard_temp_upload_dir(self._temp_dir)
+            self._temp_dir = None
+
     def export_state(self) -> Dict[str, Any]:
         """Return a pickle-safe snapshot of every caller-scoped document."""
 
@@ -413,6 +457,7 @@ class UploadStore:
                 self._temp_dir = Path(
                     tempfile.mkdtemp(prefix="nexus-studio-uploads-")
                 )
+                _register_temp_upload_dir(self._temp_dir)
             else:
                 self._temp_dir.mkdir(parents=True, exist_ok=True)
             return self._temp_dir
@@ -458,9 +503,9 @@ class UploadStore:
         document: UploadedDocument,
     ) -> UploadedDocument:
         access = ensure_retrieval_access(access)
-        fingerprint = access.fingerprint()
-        if document.access_fingerprint != fingerprint:
+        if document.access_fingerprint != access.fingerprint():
             raise ValueError("upload access fingerprint mismatch")
+        fingerprint = self._scoped_key(access.fingerprint())
         with self._lock:
             items = self._documents.setdefault(fingerprint, [])
             items.insert(0, document)
@@ -493,9 +538,10 @@ class UploadStore:
         return document
 
     def list_for_access(self, access_fingerprint: str) -> List[UploadedDocument]:
-        fingerprint = str(access_fingerprint or "").strip()
-        if not fingerprint:
+        raw_fingerprint = str(access_fingerprint or "").strip()
+        if not raw_fingerprint:
             return []
+        fingerprint = self._scoped_key(raw_fingerprint)
         with self._lock:
             return list(self._documents.get(fingerprint, []))
 
@@ -510,7 +556,7 @@ class UploadStore:
     def delete_for_access(self, access_fingerprint: str) -> Dict[str, Any]:
         """Remove every upload and derived artifact owned by one fingerprint."""
 
-        fingerprint = str(access_fingerprint or "").strip()
+        raw_fingerprint = str(access_fingerprint or "").strip()
         removed = {
             "documents": 0,
             "extracted_documents": 0,
@@ -520,8 +566,9 @@ class UploadStore:
             "temp_files_removed": 0,
         }
         errors: List[str] = []
-        if not fingerprint:
+        if not raw_fingerprint:
             return {"cleared": True, "removed": removed, "errors": errors}
+        fingerprint = self._scoped_key(raw_fingerprint)
         with self._lock:
             documents = list(self._documents.pop(fingerprint, []) or [])
             paths = set(self._temp_paths.pop(fingerprint, set()) or set())
@@ -546,6 +593,8 @@ class UploadStore:
                     removed["temp_files_removed"] += 1
             except OSError:
                 errors.append("A temporary uploaded file could not be removed.")
+        with self._lock:
+            self._cleanup_temp_dir_locked()
         if len(errors) > 1:
             errors = [errors[0]]
         return {"cleared": not errors, "removed": removed, "errors": errors}
@@ -559,9 +608,10 @@ class UploadStore:
     ) -> Optional[Dict[str, Any]]:
         """Remove one caller-owned upload and every derived artifact."""
 
-        fingerprint = str(access_fingerprint or "").strip()
-        if not fingerprint or not str(document_id or "").strip():
+        raw_fingerprint = str(access_fingerprint or "").strip()
+        if not raw_fingerprint or not str(document_id or "").strip():
             return None
+        fingerprint = self._scoped_key(raw_fingerprint)
         if not confirm:
             raise StudioRequestError(
                 "Deleting a document requires explicit confirmation."
@@ -634,6 +684,8 @@ class UploadStore:
             except OSError:
                 errors.append("A temporary uploaded file could not be removed.")
         removed["temp_files_removed"] = temp_removed
+        with self._lock:
+            self._cleanup_temp_dir_locked()
         return {
             "document_id": target_id,
             "removed": removed,
@@ -655,6 +707,8 @@ class UploadStore:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
+        with self._lock:
+            self._cleanup_temp_dir_locked()
 
 
 class _StoredHitsRetriever:
@@ -1065,31 +1119,17 @@ class StudioRagLab:
         return strategy_availability(self.platform)
 
     def _pgvector_store(self) -> Tuple[Optional[Any], str]:
-        """Return the persistent upload-vector store, or an honest reason."""
+        """Persistent Studio vector storage is disabled in session-only mode."""
 
         settings = self._settings_or_default()
         if not settings.database_url:
             return None, "DATABASE_URL is not configured."
-        if self._pgvector_checked:
-            return self._pgvector, self._pgvector_reason
-        self._pgvector_checked = True
-        try:
-            from ..rag.store import PgVectorStore
-
-            store = PgVectorStore(
-                settings.database_url,
-                schema=settings.schema,
-                dimension=settings.embedding_dim,
-            )
-            store.migrate()
-            self._pgvector = store
-            self._pgvector_reason = ""
-        except Exception as exc:  # noqa: BLE001 - report availability honestly
-            self._pgvector = None
-            self._pgvector_reason = (
-                f"PostgreSQL/pgvector is unavailable ({type(exc).__name__})."
-            )
-        return self._pgvector, self._pgvector_reason
+        return (
+            None,
+            "Session-only document management is enabled; persistent Studio "
+            "vector storage is disabled. Uploaded document vectors are held in "
+            "temporary process memory.",
+        )
 
     def _load_manifest(self) -> Tuple[Optional[Manifest], str]:
         try:
@@ -1950,22 +1990,7 @@ class StudioRagLab:
                 **dict(upload.durations),
                 "chunk_ms": latency_ms,
             }
-            pg_store, pg_reason = self._pgvector_store()
             deleted_persisted = 0
-            if pg_store is not None:
-                try:
-                    deleted_persisted = pg_store.delete_upload_vectors(
-                        access, upload_id=upload.document_id
-                    )
-                except Exception as exc:  # noqa: BLE001 - never leave stale vectors
-                    raise StudioBackendError(
-                        "Old persisted vectors could not be removed "
-                        f"({type(exc).__name__})."
-                    ) from exc
-            elif self._settings_or_default().database_url:
-                raise StudioBackendError(
-                    pg_reason or "Persistent vector storage is unavailable."
-                )
             document = upload.public()
             persisted = {
                 "document_id": upload.document_id,
@@ -2896,50 +2921,15 @@ class StudioRagLab:
                 }
             )
 
-        pg_store, pg_reason = self._pgvector_store()
-        if pg_store is not None:
-            try:
-                storage: Dict[str, Any] = pg_store.upsert_upload_vectors(
-                    access,
-                    upload_id=upload.document_id,
-                    document_id=upload.document_id,
-                    document_name=upload.filename,
-                    session_id=f"studio:{access.fingerprint()[:24]}",
-                    model=meta["model"],
-                    provider=meta["provider"],
-                    provider_label=meta["provider_label"],
-                    embeddings=[
-                        {
-                            "chunk_id": record["chunk_id"],
-                            "ordinal": record["ordinal"],
-                            "content": record["content"],
-                            "page": record["page"],
-                            "section": record["section"],
-                            "vector": record["vector_values"],
-                            "metadata": record["provenance"],
-                        }
-                        for record in records
-                    ],
-                )
-            except Exception as exc:  # noqa: BLE001 - never fake persistence
-                raise StudioBackendError(
-                    "Persistent vector storage failed "
-                    f"({type(exc).__name__})."
-                ) from exc
-        elif self._settings_or_default().database_url:
-            raise StudioBackendError(
-                pg_reason or "Persistent vector storage is unavailable."
-            )
-        else:
-            storage = {
-                "persistent": False,
-                "backend": "process-memory",
-                "stored_total": len(records),
-                "reason": (
-                    "DATABASE_URL is not configured; vectors are temporary "
-                    "process memory."
-                ),
-            }
+        storage = {
+            "persistent": False,
+            "backend": "session-memory",
+            "stored_total": len(records),
+            "reason": (
+                "Session-only document management: embeddings are held in "
+                "temporary process memory and cleared with the session."
+            ),
+        }
 
         workflow = {
             "status": "completed",
@@ -5039,10 +5029,6 @@ class StudioRagLab:
                 persisted_deleted = pg_store.delete_upload_vectors(access)
             except Exception:  # noqa: BLE001 - fail closed, never claim success
                 errors.append("Persisted upload vectors could not be cleared.")
-        elif self._settings_or_default().database_url:
-            errors.append(
-                pg_reason or "Persistent vector storage is unavailable."
-            )
         removed["pgvector_vectors"] = persisted_deleted
         if persisted_deleted:
             # The same logical vectors may exist in process memory and the

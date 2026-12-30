@@ -344,7 +344,10 @@ export default function LabWorkbench({ labId }: { labId: string }) {
   const [deleteError, setDeleteError] = useState('')
 
   const loadInputs = useCallback(() => {
-    Promise.all([listPlaygroundDocuments(), listPlaygroundDatasets()])
+    Promise.all([
+      listPlaygroundDocuments(labId),
+      listPlaygroundDatasets(labId),
+    ])
       .then(([documentResponse, datasetResponse]) => {
         setDocuments(documentResponse.documents)
         setDatasets(datasetResponse.datasets)
@@ -353,7 +356,7 @@ export default function LabWorkbench({ labId }: { labId: string }) {
         // Document management is optional; individual labs still work with
         // their clearly labelled synthetic samples or pasted inputs.
       })
-  }, [])
+  }, [labId])
 
   useEffect(() => {
     loadInputs()

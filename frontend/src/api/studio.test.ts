@@ -189,7 +189,10 @@ describe('studio client: mutation endpoints', () => {
     let call = lastCall()
     expect(call.url).toBe('/api/studio/rag/documents')
     expect(methodOf(call)).toBe('POST')
-    expect(call.init?.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(call.init?.headers).toMatchObject({
+      'Content-Type': 'application/json',
+      'X-Studio-Session-Id': expect.any(String),
+    })
     expect(bodyOf(call)).toEqual({ filename: 'notes.md', content: '# VPN' })
 
     mockFetch({ available: true })
@@ -398,7 +401,10 @@ describe('studio client: document and experiment endpoints', () => {
     const save = lastCall()
     expect(save.url).toBe('/api/studio/experiments')
     expect(methodOf(save)).toBe('POST')
-    expect(save.init?.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(save.init?.headers).toMatchObject({
+      'Content-Type': 'application/json',
+      'X-Studio-Session-Id': expect.any(String),
+    })
     expect(bodyOf(save)).toEqual(payload)
 
     mockFetch({ available: true })
@@ -458,7 +464,10 @@ describe('studio client: document and experiment endpoints', () => {
     const call = lastCall()
     expect(call.url).toBe('/api/studio/rag/session/clear')
     expect(methodOf(call)).toBe('POST')
-    expect(call.init?.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(call.init?.headers).toMatchObject({
+      'Content-Type': 'application/json',
+      'X-Studio-Session-Id': expect.any(String),
+    })
 
     mockFetch(
       {

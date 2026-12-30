@@ -36,6 +36,7 @@ import { InlineError, StudioConfirmDialog } from './StudioUi'
 import UploadedDocumentsList from './UploadedDocumentsList'
 import { useStudioResource } from './useStudioResource'
 
+const MODULE_ID = 'rag-engineering'
 const DEFAULT_QUERY = 'If sync stops what should I do?'
 const UPLOAD_ACCEPT = '.pdf,.docx,.txt,.md,.markdown,.html,.htm'
 const DEMO_CHUNK_SIZE = 200
@@ -183,13 +184,16 @@ export default function RagEngineeringRerankDemo() {
       setUploadingName(pending.name)
       try {
         const content_base64 = await readFileForUpload(pending.file)
-        const response = await uploadPlaygroundDocument({
-          filename: pending.name,
-          content_base64,
-          chunk_strategy: 'recursive',
-          chunk_size: DEMO_CHUNK_SIZE,
-          chunk_overlap: DEMO_CHUNK_OVERLAP,
-        })
+        const response = await uploadPlaygroundDocument(
+          {
+            filename: pending.name,
+            content_base64,
+            chunk_strategy: 'recursive',
+            chunk_size: DEMO_CHUNK_SIZE,
+            chunk_overlap: DEMO_CHUNK_OVERLAP,
+          },
+          MODULE_ID,
+        )
         const uploaded = response.document
         const status = documentStatusLabel(uploaded)
         if (status === 'Failed' || (uploaded.chunk_count ?? 0) < 1) {
@@ -243,12 +247,31 @@ export default function RagEngineeringRerankDemo() {
     )
   }
 
+  async function removeDocument(documentId: string): Promise<void> {
+    setUploadError('')
+    try {
+      await deletePlaygroundDocument(documentId, MODULE_ID)
+      setDocuments((previous) =>
+        previous.filter((item) => item.id !== documentId),
+      )
+      setSelectedDocumentIds((previous) =>
+        previous.filter((id) => id !== documentId),
+      )
+      setPendingErrors({})
+      discardRetrieval()
+    } catch (caught) {
+      setUploadError(
+        caught instanceof Error ? caught.message : 'Unable to remove document.',
+      )
+    }
+  }
+
   async function cleanupUploadedDocuments(): Promise<string[]> {
     const snapshot = [...documents]
     const outcomes = await Promise.all(
       snapshot.map(async (document) => {
         try {
-          await deletePlaygroundDocument(document.id)
+          await deletePlaygroundDocument(document.id, MODULE_ID)
           return { document, error: '' }
         } catch (caught) {
           return {
@@ -570,6 +593,7 @@ export default function RagEngineeringRerankDemo() {
             busy={busy}
             canClear={documents.length > 0 || pendingFiles.length > 0}
             onToggle={toggleDocument}
+            onRemove={(documentId) => void removeDocument(documentId)}
             onClear={() => {
               setClearError('')
               setConfirmAction('clear')

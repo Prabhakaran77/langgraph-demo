@@ -19,6 +19,7 @@ export type StudioModuleId =
   | 'infrastructure'
   | 'analytics'
   | 'query-transformation'
+  | 'rag-evaluation'
 
 export interface StudioModuleDefinition {
   id: StudioModuleId
@@ -35,6 +36,7 @@ export const STUDIO_MODULE_ORDER: readonly StudioModuleId[] = [
   'rag',
   'rag-engineering',
   'query-transformation',
+  'rag-evaluation',
   'dashboard',
   'llm-internals',
   'agent-engineering',
@@ -145,6 +147,11 @@ const STUDIO_MODULE_DEFINITIONS: Record<
     label: 'Query Transformation Playground',
     description: 'Trace rewriting, decomposition, retrieval, and aggregation',
     icon: 'search',
+  },
+  'rag-evaluation': {
+    label: 'RAG Evaluation',
+    description: 'Measure Recall@K, MRR, and nDCG on a knowledge base',
+    icon: 'check',
   },
 }
 

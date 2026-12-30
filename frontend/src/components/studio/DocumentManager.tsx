@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ChangeEvent } from 'react'
 
 import {
+  clearPlaygroundDocuments,
   createPlaygroundDataset,
   deletePlaygroundDataset,
   deletePlaygroundDocument,
@@ -24,6 +25,7 @@ const ACCEPT =
 export interface DocumentManagerProps {
   documents: PlaygroundDocument[]
   datasets: PlaygroundDataset[]
+  moduleId?: string
   onReload: () => void
   onNotice: (message: string, error?: boolean) => void
 }
@@ -31,6 +33,7 @@ export interface DocumentManagerProps {
 export default function DocumentManager({
   documents,
   datasets,
+  moduleId = 'default',
   onReload,
   onNotice,
 }: DocumentManagerProps) {
@@ -61,11 +64,14 @@ export default function DocumentManager({
       for (const file of files) {
         try {
           const content_base64 = await readFileForUpload(file)
-          await uploadPlaygroundDocument({
-            filename: file.name,
-            content_base64,
-            chunk_strategy: chunkStrategy,
-          })
+          await uploadPlaygroundDocument(
+            {
+              filename: file.name,
+              content_base64,
+              chunk_strategy: chunkStrategy,
+            },
+            moduleId,
+          )
           uploaded += 1
         } catch (caught) {
           setUploadError(
@@ -86,11 +92,34 @@ export default function DocumentManager({
     }
   }
 
+  const handleClearDocuments = async () => {
+    if (!documents.length) return
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm('Clear all documents in this playground session?')
+    ) {
+      return
+    }
+    setUploadError('')
+    try {
+      await clearPlaygroundDocuments(moduleId)
+      setDatasetDocumentIds([])
+      setExpandedId('')
+      setExpandedDocument(null)
+      onNotice('Cleared documents for this playground session.')
+      onReload()
+    } catch (caught) {
+      setUploadError(
+        caught instanceof Error ? caught.message : 'Unable to clear documents.',
+      )
+    }
+  }
+
   const handleDelete = async (document: PlaygroundDocument) => {
     setDeletingId(document.id)
     setUploadError('')
     try {
-      await deletePlaygroundDocument(document.id)
+      await deletePlaygroundDocument(document.id, moduleId)
       setDatasetDocumentIds((previous) =>
         previous.filter((id) => id !== document.id),
       )
@@ -113,7 +142,7 @@ export default function DocumentManager({
     }
     setDetailError('')
     try {
-      const response = await getPlaygroundDocument(document.id, true)
+      const response = await getPlaygroundDocument(document.id, true, moduleId)
       setExpandedDocument(response.document)
       setExpandedId(document.id)
     } catch (caught) {
@@ -133,12 +162,15 @@ export default function DocumentManager({
     setCreatingDataset(true)
     setDatasetError('')
     try {
-      await createPlaygroundDataset({
-        name: datasetName.trim(),
-        description: datasetDescription.trim(),
-        items: datasetItems.trim() || undefined,
-        document_ids: datasetDocumentIds,
-      })
+      await createPlaygroundDataset(
+        {
+          name: datasetName.trim(),
+          description: datasetDescription.trim(),
+          items: datasetItems.trim() || undefined,
+          document_ids: datasetDocumentIds,
+        },
+        moduleId,
+      )
       setDatasetName('')
       setDatasetDescription('')
       setDatasetItems('')
@@ -157,7 +189,7 @@ export default function DocumentManager({
   const handleDeleteDataset = async (dataset: PlaygroundDataset) => {
     setDatasetError('')
     try {
-      await deletePlaygroundDataset(dataset.id)
+      await deletePlaygroundDataset(dataset.id, moduleId)
       onNotice(`Deleted dataset “${dataset.name}”.`)
       onReload()
     } catch (caught) {
@@ -171,9 +203,19 @@ export default function DocumentManager({
     <section className="pg-panel pg-doc-manager" aria-label="Documents and datasets">
       <div className="pg-panel__head">
         <h3>Your documents &amp; datasets</h3>
-        <span className="pg-muted">
-          {documents.length} document(s) · {datasets.length} dataset(s)
-        </span>
+        <div className="pg-actions">
+          <span className="pg-muted">
+            {documents.length} document(s) · {datasets.length} dataset(s)
+          </span>
+          <button
+            type="button"
+            className="studio__button studio__button--ghost studio__button--small"
+            disabled={!documents.length}
+            onClick={() => void handleClearDocuments()}
+          >
+            Clear Documents
+          </button>
+        </div>
       </div>
       <p className="pg-muted">
         Upload your own PDF, DOCX, TXT, MD, or HTML files. Upload is optional:

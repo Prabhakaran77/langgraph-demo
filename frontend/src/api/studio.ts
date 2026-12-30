@@ -6,6 +6,7 @@
  * only renders the response payloads returned by the backend.
  */
 
+import { studioSessionHeaders } from '../lib/studioSession'
 import { readError as readSharedError } from './errors'
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
@@ -23,6 +24,19 @@ function readError(response: Response): Promise<string> {
 async function readJson<T>(response: Response): Promise<T> {
   if (!response.ok) throw new Error(await readError(response))
   return (await response.json()) as T
+}
+
+async function studioFetch(
+  input: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  return fetch(input, {
+    ...init,
+    headers: {
+      ...((init.headers as Record<string, string> | undefined) ?? {}),
+      ...studioSessionHeaders(),
+    },
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -2205,16 +2219,16 @@ function withQuery(
 // ---------------------------------------------------------------------------
 
 export async function getStudioOverview(): Promise<StudioOverview> {
-  return readJson<StudioOverview>(await fetch('/api/studio/overview'))
+  return readJson<StudioOverview>(await studioFetch('/api/studio/overview'))
 }
 
 export async function getStudioRag(): Promise<StudioRagOverview> {
-  return readJson<StudioRagOverview>(await fetch('/api/studio/rag'))
+  return readJson<StudioRagOverview>(await studioFetch('/api/studio/rag'))
 }
 
 export async function getStudioRerankStrategies(): Promise<StudioRerankStrategiesResponse> {
   return readJson<StudioRerankStrategiesResponse>(
-    await fetch('/api/studio/rag/rerank-strategies'),
+    await studioFetch('/api/studio/rag/rerank-strategies'),
   )
 }
 
@@ -2226,7 +2240,7 @@ export async function getStudioDocument(
     ? `?text_limit=${encodeURIComponent(String(textLimit))}`
     : ''
   return readJson<StudioDocumentDetail>(
-    await fetch(
+    await studioFetch(
       `/api/studio/rag/documents/${encodeURIComponent(documentId)}${suffix}`,
     ),
   )
@@ -2236,7 +2250,7 @@ export async function uploadStudioDocument(
   payload: StudioUploadRequest,
 ): Promise<StudioUploadResponse> {
   return readJson<StudioUploadResponse>(
-    await fetch('/api/studio/rag/documents', {
+    await studioFetch('/api/studio/rag/documents', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2248,7 +2262,7 @@ export async function uploadStudioDocuments(
   documents: StudioUploadRequestItem[],
 ): Promise<StudioUploadBatchResponse> {
   return readJson<StudioUploadBatchResponse>(
-    await fetch('/api/studio/rag/documents/batch', {
+    await studioFetch('/api/studio/rag/documents/batch', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({ documents }),
@@ -2260,7 +2274,7 @@ export async function runStudioChunking(
   payload: StudioChunkingRequest,
 ): Promise<StudioChunkingRun> {
   return readJson<StudioChunkingRun>(
-    await fetch('/api/studio/rag/chunking/run', {
+    await studioFetch('/api/studio/rag/chunking/run', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2272,7 +2286,7 @@ export async function compareStudioEmbeddings(
   payload: StudioEmbeddingRequest,
 ): Promise<StudioEmbeddingCompare> {
   return readJson<StudioEmbeddingCompare>(
-    await fetch('/api/studio/rag/embedding/compare', {
+    await studioFetch('/api/studio/rag/embedding/compare', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2284,7 +2298,7 @@ export async function getStudioEmbeddingModels(
   refresh = false,
 ): Promise<StudioEmbeddingModelsResponse> {
   return readJson<StudioEmbeddingModelsResponse>(
-    await fetch(
+    await studioFetch(
       `/api/studio/rag/embedding/models${refresh ? '?refresh=true' : ''}`,
     ),
   )
@@ -2294,7 +2308,7 @@ export async function testStudioEmbeddingModel(
   payload: StudioEmbeddingModelSpec,
 ): Promise<StudioEmbeddingModelTest> {
   return readJson<StudioEmbeddingModelTest>(
-    await fetch('/api/studio/rag/embedding/test', {
+    await studioFetch('/api/studio/rag/embedding/test', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2306,7 +2320,7 @@ export async function tokenizeStudioEmbeddingText(
   payload: StudioEmbeddingModelSpec & { text: string },
 ): Promise<StudioTokenization> {
   return readJson<StudioTokenization>(
-    await fetch('/api/studio/rag/embedding/tokenize', {
+    await studioFetch('/api/studio/rag/embedding/tokenize', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2318,7 +2332,7 @@ export async function getStudioTokenRepresentations(
   payload: StudioEmbeddingModelSpec & { text: string },
 ): Promise<StudioTokenRepresentation> {
   return readJson<StudioTokenRepresentation>(
-    await fetch('/api/studio/rag/embedding/token-representations', {
+    await studioFetch('/api/studio/rag/embedding/token-representations', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2330,7 +2344,7 @@ export async function generateStudioEmbeddings(
   payload: StudioEmbeddingGenerateRequest,
 ): Promise<StudioEmbeddingGenerateResponse> {
   return readJson<StudioEmbeddingGenerateResponse>(
-    await fetch('/api/studio/rag/embedding/generate', {
+    await studioFetch('/api/studio/rag/embedding/generate', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2342,7 +2356,7 @@ export async function compareStudioEmbeddingModels(
   payload: StudioEmbeddingCompareModelsRequest,
 ): Promise<StudioEmbeddingModelComparison> {
   return readJson<StudioEmbeddingModelComparison>(
-    await fetch('/api/studio/rag/embedding/compare-models', {
+    await studioFetch('/api/studio/rag/embedding/compare-models', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2354,7 +2368,7 @@ export async function runStudioEmbeddingSimilarity(
   payload: StudioEmbeddingSimilarityRequest,
 ): Promise<StudioEmbeddingSimilarity> {
   return readJson<StudioEmbeddingSimilarity>(
-    await fetch('/api/studio/rag/embedding/similarity', {
+    await studioFetch('/api/studio/rag/embedding/similarity', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2366,7 +2380,7 @@ export async function runStudioEmbeddingInfluence(
   payload: StudioEmbeddingInfluenceRequest,
 ): Promise<StudioEmbeddingInfluence> {
   return readJson<StudioEmbeddingInfluence>(
-    await fetch('/api/studio/rag/embedding/influence', {
+    await studioFetch('/api/studio/rag/embedding/influence', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2378,7 +2392,7 @@ export async function startStudioOllamaPull(
   model: string,
 ): Promise<StudioOllamaPullJob> {
   return readJson<StudioOllamaPullJob>(
-    await fetch('/api/studio/rag/embedding/ollama/pull', {
+    await studioFetch('/api/studio/rag/embedding/ollama/pull', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({ model }),
@@ -2390,19 +2404,19 @@ export async function getStudioOllamaPull(
   jobId: string,
 ): Promise<StudioOllamaPullJob> {
   return readJson<StudioOllamaPullJob>(
-    await fetch(
+    await studioFetch(
       `/api/studio/rag/embedding/ollama/pull/${encodeURIComponent(jobId)}`,
     ),
   )
 }
 
 export async function getStudioVectorStore(): Promise<StudioVectorStore> {
-  return readJson<StudioVectorStore>(await fetch('/api/studio/rag/vector-store'))
+  return readJson<StudioVectorStore>(await studioFetch('/api/studio/rag/vector-store'))
 }
 
 export async function getStudioVectorDatabase(): Promise<StudioVectorDbOverview> {
   return readJson<StudioVectorDbOverview>(
-    await fetch('/api/studio/rag/vector-db'),
+    await studioFetch('/api/studio/rag/vector-db'),
   )
 }
 
@@ -2411,7 +2425,7 @@ export async function getStudioVectorRecords(
   limit = 200,
 ): Promise<StudioVectorDbRecordsResponse> {
   return readJson<StudioVectorDbRecordsResponse>(
-    await fetch(
+    await studioFetch(
       withQuery('/api/studio/rag/vector-db/records', {
         document_id: documentId,
         limit,
@@ -2428,7 +2442,7 @@ export async function searchStudioVectors(payload: {
   include_experiments?: boolean
 }): Promise<StudioVectorSearchResponse> {
   return readJson<StudioVectorSearchResponse>(
-    await fetch('/api/studio/rag/vector-db/search', {
+    await studioFetch('/api/studio/rag/vector-db/search', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2440,7 +2454,7 @@ export async function runStudioVectorSql(
   sqlText: string,
 ): Promise<StudioVectorSqlResponse> {
   return readJson<StudioVectorSqlResponse>(
-    await fetch('/api/studio/rag/vector-db/sql', {
+    await studioFetch('/api/studio/rag/vector-db/sql', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({ sql: sqlText }),
@@ -2454,7 +2468,7 @@ export async function compareStudioVectors(payload: {
   metric?: string
 }): Promise<StudioVectorCompareResponse> {
   return readJson<StudioVectorCompareResponse>(
-    await fetch('/api/studio/rag/vector-db/compare', {
+    await studioFetch('/api/studio/rag/vector-db/compare', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2464,7 +2478,7 @@ export async function compareStudioVectors(payload: {
 
 export async function listStudioVectorExperiments(): Promise<StudioVectorExperimentList> {
   return readJson<StudioVectorExperimentList>(
-    await fetch('/api/studio/rag/vector-db/experiments'),
+    await studioFetch('/api/studio/rag/vector-db/experiments'),
   )
 }
 
@@ -2473,7 +2487,7 @@ export async function createStudioVectorExperiment(payload: {
   content: string
 }): Promise<StudioVectorExperimentMutation> {
   return readJson<StudioVectorExperimentMutation>(
-    await fetch('/api/studio/rag/vector-db/experiments', {
+    await studioFetch('/api/studio/rag/vector-db/experiments', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2486,7 +2500,7 @@ export async function updateStudioVectorExperiment(
   payload: { label?: string; content?: string },
 ): Promise<StudioVectorExperimentMutation> {
   return readJson<StudioVectorExperimentMutation>(
-    await fetch(
+    await studioFetch(
       `/api/studio/rag/vector-db/experiments/${encodeURIComponent(experimentId)}`,
       {
         method: 'PATCH',
@@ -2501,7 +2515,7 @@ export async function deleteStudioVectorExperiment(
   experimentId: string,
 ): Promise<{ available: boolean; deleted: boolean; id: string }> {
   return readJson(
-    await fetch(
+    await studioFetch(
       `/api/studio/rag/vector-db/experiments/${encodeURIComponent(experimentId)}`,
       { method: 'DELETE' },
     ),
@@ -2513,7 +2527,7 @@ export async function resetStudioVectorExperiments(): Promise<{
   deleted: number
 }> {
   return readJson(
-    await fetch('/api/studio/rag/vector-db/experiments/reset', {
+    await studioFetch('/api/studio/rag/vector-db/experiments/reset', {
       method: 'POST',
       headers: JSON_HEADERS,
     }),
@@ -2522,7 +2536,7 @@ export async function resetStudioVectorExperiments(): Promise<{
 
 export async function listStudioVectorTables(): Promise<StudioVectorTableList> {
   return readJson<StudioVectorTableList>(
-    await fetch('/api/studio/rag/vector-db/tables'),
+    await studioFetch('/api/studio/rag/vector-db/tables'),
   )
 }
 
@@ -2530,7 +2544,7 @@ export async function getStudioVectorTable(
   tableName: string,
 ): Promise<StudioVectorTableMetadata> {
   return readJson<StudioVectorTableMetadata>(
-    await fetch(
+    await studioFetch(
       `/api/studio/rag/vector-db/tables/${encodeURIComponent(tableName)}`,
     ),
   )
@@ -2549,7 +2563,7 @@ export async function getStudioVectorTableRecords(
   } = {},
 ): Promise<StudioVectorTableRecords> {
   return readJson<StudioVectorTableRecords>(
-    await fetch(
+    await studioFetch(
       withQuery(
         `/api/studio/rag/vector-db/tables/${encodeURIComponent(tableName)}/records`,
         params,
@@ -2563,14 +2577,14 @@ export async function getStudioVectorTableRecord(
   rowId: string,
 ): Promise<StudioVectorTableRecord> {
   return readJson<StudioVectorTableRecord>(
-    await fetch(
+    await studioFetch(
       `/api/studio/rag/vector-db/tables/${encodeURIComponent(tableName)}/records/${encodeURIComponent(rowId)}`,
     ),
   )
 }
 
 export async function clearStudioRagSession(): Promise<StudioRagClearSessionResponse> {
-  const response = await fetch('/api/studio/rag/session/clear', {
+  const response = await studioFetch('/api/studio/rag/session/clear', {
     method: 'POST',
     headers: JSON_HEADERS,
   })
@@ -2622,7 +2636,7 @@ export async function queryStudioRetrieval(
   payload: StudioRetrievalRequest,
 ): Promise<StudioRetrievalResponse> {
   return readJson<StudioRetrievalResponse>(
-    await fetch('/api/studio/rag/retrieval/query', {
+    await studioFetch('/api/studio/rag/retrieval/query', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2631,22 +2645,22 @@ export async function queryStudioRetrieval(
 }
 
 export async function getStudioWorkflow(): Promise<StudioWorkflowResponse> {
-  return readJson<StudioWorkflowResponse>(await fetch('/api/studio/workflow'))
+  return readJson<StudioWorkflowResponse>(await studioFetch('/api/studio/workflow'))
 }
 
 export async function getStudioTools(): Promise<StudioToolsResponse> {
-  return readJson<StudioToolsResponse>(await fetch('/api/studio/tools'))
+  return readJson<StudioToolsResponse>(await studioFetch('/api/studio/tools'))
 }
 
 export async function getStudioLlm(): Promise<StudioLlmResponse> {
-  return readJson<StudioLlmResponse>(await fetch('/api/studio/llm'))
+  return readJson<StudioLlmResponse>(await studioFetch('/api/studio/llm'))
 }
 
 export async function listStudioSessions(
   limit = 50,
 ): Promise<StudioSessionsResponse> {
   return readJson<StudioSessionsResponse>(
-    await fetch(withQuery('/api/studio/memory/sessions', { limit })),
+    await studioFetch(withQuery('/api/studio/memory/sessions', { limit })),
   )
 }
 
@@ -2654,7 +2668,7 @@ export async function getStudioSession(
   sessionId: string,
 ): Promise<StudioSessionDetailResponse> {
   return readJson<StudioSessionDetailResponse>(
-    await fetch(
+    await studioFetch(
       `/api/studio/memory/sessions/${encodeURIComponent(sessionId)}`,
     ),
   )
@@ -2665,7 +2679,7 @@ export async function getStudioSessionCheckpoints(
   limit = 20,
 ): Promise<StudioCheckpointsResponse> {
   return readJson<StudioCheckpointsResponse>(
-    await fetch(
+    await studioFetch(
       withQuery(
         `/api/studio/memory/sessions/${encodeURIComponent(sessionId)}/checkpoints`,
         { limit },
@@ -2681,7 +2695,7 @@ export async function getStudioMemoryRecords(params: {
   k?: number
 } = {}): Promise<StudioMemoryRecordsResponse> {
   return readJson<StudioMemoryRecordsResponse>(
-    await fetch(
+    await studioFetch(
       withQuery('/api/studio/memory/records', {
         query: params.query,
         session_id: params.sessionId,
@@ -2693,14 +2707,14 @@ export async function getStudioMemoryRecords(params: {
 }
 
 export async function getStudioSecurity(): Promise<StudioSecurityResponse> {
-  return readJson<StudioSecurityResponse>(await fetch('/api/studio/security'))
+  return readJson<StudioSecurityResponse>(await studioFetch('/api/studio/security'))
 }
 
 export async function inspectStudioText(
   text: string,
 ): Promise<StudioSecurityInspectResponse> {
   return readJson<StudioSecurityInspectResponse>(
-    await fetch('/api/studio/security/inspect', {
+    await studioFetch('/api/studio/security/inspect', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({ text }),
@@ -2710,7 +2724,7 @@ export async function inspectStudioText(
 
 export async function getStudioDatasets(): Promise<StudioDatasetsResponse> {
   return readJson<StudioDatasetsResponse>(
-    await fetch('/api/studio/evaluation/datasets'),
+    await studioFetch('/api/studio/evaluation/datasets'),
   )
 }
 
@@ -2718,7 +2732,7 @@ export async function getStudioEvaluationReport(
   k = 4,
 ): Promise<StudioEvaluationReport> {
   return readJson<StudioEvaluationReport>(
-    await fetch(withQuery('/api/studio/evaluation/report', { k })),
+    await studioFetch(withQuery('/api/studio/evaluation/report', { k })),
   )
 }
 
@@ -2726,7 +2740,7 @@ export async function runStudioEvaluation(
   k = 4,
 ): Promise<StudioEvaluationReport> {
   return readJson<StudioEvaluationReport>(
-    await fetch('/api/studio/evaluation/run', {
+    await studioFetch('/api/studio/evaluation/run', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({ k }),
@@ -2739,7 +2753,7 @@ export async function listStudioTraces(
   options: { sessionId?: string; offset?: number } = {},
 ): Promise<StudioTraceListResponse> {
   return readJson<StudioTraceListResponse>(
-    await fetch(
+    await studioFetch(
       withQuery('/api/studio/traces', {
         limit,
         session_id: options.sessionId,
@@ -2753,19 +2767,19 @@ export async function getStudioTrace(
   traceId: string,
 ): Promise<StudioTraceDetailResponse> {
   return readJson<StudioTraceDetailResponse>(
-    await fetch(`/api/studio/traces/${encodeURIComponent(traceId)}`),
+    await studioFetch(`/api/studio/traces/${encodeURIComponent(traceId)}`),
   )
 }
 
 export async function getStudioInfrastructure(): Promise<StudioInfrastructureResponse> {
   return readJson<StudioInfrastructureResponse>(
-    await fetch('/api/studio/infrastructure'),
+    await studioFetch('/api/studio/infrastructure'),
   )
 }
 
 export async function getStudioAnalytics(): Promise<StudioAnalyticsResponse> {
   return readJson<StudioAnalyticsResponse>(
-    await fetch('/api/studio/analytics'),
+    await studioFetch('/api/studio/analytics'),
   )
 }
 
@@ -2778,7 +2792,7 @@ export async function listStudioExperiments(
   documentId?: string,
 ): Promise<StudioExperimentList> {
   return readJson<StudioExperimentList>(
-    await fetch(
+    await studioFetch(
       withQuery('/api/studio/experiments', {
         limit: 50,
         kind,
@@ -2792,7 +2806,7 @@ export async function saveStudioExperiment(
   payload: StudioExperimentRequest,
 ): Promise<StudioExperiment> {
   return readJson<StudioExperiment>(
-    await fetch('/api/studio/experiments', {
+    await studioFetch('/api/studio/experiments', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -2804,7 +2818,7 @@ export async function getStudioExperiment(
   experimentId: string,
 ): Promise<{ available: boolean; experiment: StudioExperiment }> {
   return readJson<{ available: boolean; experiment: StudioExperiment }>(
-    await fetch(`/api/studio/experiments/${encodeURIComponent(experimentId)}`),
+    await studioFetch(`/api/studio/experiments/${encodeURIComponent(experimentId)}`),
   )
 }
 
@@ -2812,7 +2826,7 @@ export async function deleteStudioExperiment(
   experimentId: string,
 ): Promise<{ deleted: boolean }> {
   return readJson<{ deleted: boolean }>(
-    await fetch(`/api/studio/experiments/${encodeURIComponent(experimentId)}`, {
+    await studioFetch(`/api/studio/experiments/${encodeURIComponent(experimentId)}`, {
       method: 'DELETE',
     }),
   )
@@ -2823,7 +2837,7 @@ export async function compareStudioExperiments(
   right: string,
 ): Promise<StudioExperimentCompare> {
   return readJson<StudioExperimentCompare>(
-    await fetch(
+    await studioFetch(
       withQuery('/api/studio/experiments/compare', { left, right }),
     ),
   )
@@ -3339,19 +3353,19 @@ export interface StudioInspectorPerformance {
 
 export async function getInspectorKb(search = ''): Promise<StudioInspectorKbResponse> {
   return readJson<StudioInspectorKbResponse>(
-    await fetch(withQuery('/api/studio/inspector/kb', { search })),
+    await studioFetch(withQuery('/api/studio/inspector/kb', { search })),
   )
 }
 
 export async function getInspectorEmbeddings(): Promise<StudioInspectorEmbeddingsOverview> {
   return readJson<StudioInspectorEmbeddingsOverview>(
-    await fetch('/api/studio/inspector/kb/embeddings'),
+    await studioFetch('/api/studio/inspector/kb/embeddings'),
   )
 }
 
 export async function getInspectorRuntimeVectors(): Promise<StudioInspectorRuntimeVectors> {
   return readJson<StudioInspectorRuntimeVectors>(
-    await fetch('/api/studio/inspector/kb/runtime-vectors'),
+    await studioFetch('/api/studio/inspector/kb/runtime-vectors'),
   )
 }
 
@@ -3360,7 +3374,7 @@ export async function searchInspectorRuntime(payload: {
   k?: number
 }): Promise<StudioRetrievalResponse> {
   return readJson<StudioRetrievalResponse>(
-    await fetch('/api/studio/inspector/kb/runtime-search', {
+    await studioFetch('/api/studio/inspector/kb/runtime-search', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(payload),
@@ -3372,7 +3386,7 @@ export async function getInspectorDocumentHistory(
   documentId: string,
 ): Promise<StudioInspectorHistoryResponse> {
   return readJson<StudioInspectorHistoryResponse>(
-    await fetch(
+    await studioFetch(
       `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/history`,
     ),
   )
@@ -3384,7 +3398,7 @@ export async function compareInspectorVersions(
   right: string,
 ): Promise<StudioInspectorCompareResponse> {
   return readJson<StudioInspectorCompareResponse>(
-    await fetch(
+    await studioFetch(
       withQuery(
         `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/versions/compare`,
         { left, right },
@@ -3408,7 +3422,7 @@ export async function reprocessInspectorDocument(
   },
 ): Promise<StudioInspectorOperationResponse> {
   return readJson<StudioInspectorOperationResponse>(
-    await fetch(
+    await studioFetch(
       `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/reprocess`,
       {
         method: 'POST',
@@ -3430,7 +3444,7 @@ export async function replaceInspectorDocument(
   },
 ): Promise<StudioInspectorOperationResponse> {
   return readJson<StudioInspectorOperationResponse>(
-    await fetch(
+    await studioFetch(
       `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/replace`,
       {
         method: 'POST',
@@ -3447,7 +3461,7 @@ export async function rollbackInspectorDocument(
   note = '',
 ): Promise<StudioInspectorOperationResponse> {
   return readJson<StudioInspectorOperationResponse>(
-    await fetch(
+    await studioFetch(
       `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/rollback`,
       {
         method: 'POST',
@@ -3462,7 +3476,7 @@ export async function deleteInspectorDocument(
   documentId: string,
 ): Promise<Record<string, unknown>> {
   return readJson<Record<string, unknown>>(
-    await fetch(
+    await studioFetch(
       withQuery(
         `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}`,
         { confirm: 'true' },
@@ -3484,7 +3498,7 @@ export async function getInspectorChunks(
   } = {},
 ): Promise<StudioInspectorChunksResponse> {
   return readJson<StudioInspectorChunksResponse>(
-    await fetch(
+    await studioFetch(
       withQuery(
         `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/chunks`,
         {
@@ -3505,7 +3519,7 @@ export async function getInspectorChunkDetail(
   chunkId: string,
 ): Promise<StudioChunkDetailResponse> {
   return readJson<StudioChunkDetailResponse>(
-    await fetch(
+    await studioFetch(
       `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}`,
     ),
   )
@@ -3517,7 +3531,7 @@ export async function previewInspectorChunkCleaning(
   options?: string[],
 ): Promise<StudioCleaningPreview> {
   return readJson<StudioCleaningPreview>(
-    await fetch(
+    await studioFetch(
       `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}/clean-preview`,
       {
         method: 'POST',
@@ -3542,7 +3556,7 @@ export async function applyInspectorChunkCleaning(
   },
 ): Promise<StudioChunkCleaningApplyResponse> {
   return readJson<StudioChunkCleaningApplyResponse>(
-    await fetch(
+    await studioFetch(
       `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}/apply-cleaning`,
       {
         method: 'POST',
@@ -3558,7 +3572,7 @@ export async function getInspectorDocumentEmbeddings(
   includeValues = true,
 ): Promise<StudioInspectorDocumentEmbeddings> {
   return readJson<StudioInspectorDocumentEmbeddings>(
-    await fetch(
+    await studioFetch(
       withQuery(
         `/api/studio/inspector/kb/documents/${encodeURIComponent(documentId)}/embeddings`,
         { include_values: includeValues ? 'true' : 'false' },
@@ -3572,7 +3586,7 @@ export async function getInspectorPerformance(
   limit = 50,
 ): Promise<StudioInspectorPerformance> {
   return readJson<StudioInspectorPerformance>(
-    await fetch(
+    await studioFetch(
       withQuery('/api/studio/inspector/performance', {
         session_id: sessionId,
         limit,

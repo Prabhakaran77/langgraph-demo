@@ -7,6 +7,7 @@
  * `simulated`); the UI never upgrades a label on its own.
  */
 
+import { studioSessionHeaders } from '../lib/studioSession'
 import { readError as readSharedError } from './errors'
 import type { StudioRerankRecord } from './studio'
 
@@ -27,6 +28,20 @@ function readError(response: Response): Promise<string> {
 async function readJson<T>(response: Response): Promise<T> {
   if (!response.ok) throw new Error(await readError(response))
   return (await response.json()) as T
+}
+
+async function studioFetch(
+  input: string,
+  init: RequestInit = {},
+  moduleId?: string,
+): Promise<Response> {
+  return fetch(input, {
+    ...init,
+    headers: {
+      ...((init.headers as Record<string, string> | undefined) ?? {}),
+      ...studioSessionHeaders(moduleId),
+    },
+  })
 }
 
 function encode(value: string): string {
@@ -503,17 +518,17 @@ export interface PlaygroundDashboard {
 // ---------------------------------------------------------------------------
 
 export async function getPlaygroundDashboard(): Promise<PlaygroundDashboard> {
-  return readJson(await fetch('/api/playground/dashboard'))
+  return readJson(await studioFetch('/api/playground/dashboard'))
 }
 
 export async function getPlaygroundLabs(): Promise<PlaygroundLabsResponse> {
-  return readJson(await fetch('/api/playground/labs'))
+  return readJson(await studioFetch('/api/playground/labs'))
 }
 
 export async function getPlaygroundLab(
   labId: string,
 ): Promise<PlaygroundLabDetail> {
-  return readJson(await fetch(`/api/playground/labs/${encode(labId)}`))
+  return readJson(await studioFetch(`/api/playground/labs/${encode(labId)}`))
 }
 
 export interface ExecuteLabInput {
@@ -528,7 +543,7 @@ export async function executePlaygroundLab(
   input: ExecuteLabInput = {},
 ): Promise<PlaygroundExecuteResponse> {
   return readJson(
-    await fetch(`/api/playground/labs/${encode(labId)}/execute`, {
+    await studioFetch(`/api/playground/labs/${encode(labId)}/execute`, {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(input),
@@ -554,7 +569,7 @@ export async function listPlaygroundExperiments(
     tag: params.tag,
     limit: params.limit,
   })
-  return readJson(await fetch(`/api/playground/experiments${query}`))
+  return readJson(await studioFetch(`/api/playground/experiments${query}`))
 }
 
 export interface CreateExperimentInput {
@@ -569,7 +584,7 @@ export async function createPlaygroundExperiment(
   input: CreateExperimentInput,
 ): Promise<{ experiment: PlaygroundExperiment }> {
   return readJson(
-    await fetch('/api/playground/experiments', {
+    await studioFetch('/api/playground/experiments', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(input),
@@ -581,7 +596,7 @@ export async function getPlaygroundExperiment(
   experimentId: string,
 ): Promise<{ experiment: PlaygroundExperiment }> {
   return readJson(
-    await fetch(`/api/playground/experiments/${encode(experimentId)}`),
+    await studioFetch(`/api/playground/experiments/${encode(experimentId)}`),
   )
 }
 
@@ -597,7 +612,7 @@ export async function updatePlaygroundExperiment(
   input: UpdateExperimentInput,
 ): Promise<{ experiment: PlaygroundExperiment }> {
   return readJson(
-    await fetch(`/api/playground/experiments/${encode(experimentId)}`, {
+    await studioFetch(`/api/playground/experiments/${encode(experimentId)}`, {
       method: 'PATCH',
       headers: JSON_HEADERS,
       body: JSON.stringify(input),
@@ -609,7 +624,7 @@ export async function deletePlaygroundExperiment(
   experimentId: string,
 ): Promise<{ deleted: boolean; id: string }> {
   return readJson(
-    await fetch(`/api/playground/experiments/${encode(experimentId)}`, {
+    await studioFetch(`/api/playground/experiments/${encode(experimentId)}`, {
       method: 'DELETE',
     }),
   )
@@ -619,7 +634,7 @@ export async function duplicatePlaygroundExperiment(
   experimentId: string,
 ): Promise<{ experiment: PlaygroundExperiment }> {
   return readJson(
-    await fetch(
+    await studioFetch(
       `/api/playground/experiments/${encode(experimentId)}/duplicate`,
       { method: 'POST' },
     ),
@@ -631,7 +646,7 @@ export async function executePlaygroundExperiment(
   input: { name?: string; async?: boolean } = {},
 ): Promise<PlaygroundExecuteResponse> {
   return readJson(
-    await fetch(
+    await studioFetch(
       `/api/playground/experiments/${encode(experimentId)}/execute`,
       {
         method: 'POST',
@@ -662,7 +677,7 @@ export async function listPlaygroundRuns(
     experiment_id: params.experiment_id,
     limit: params.limit,
   })
-  return readJson(await fetch(`/api/playground/runs${query}`))
+  return readJson(await studioFetch(`/api/playground/runs${query}`))
 }
 
 export async function getPlaygroundRun(
@@ -670,14 +685,14 @@ export async function getPlaygroundRun(
   includeResult = true,
 ): Promise<{ run: PlaygroundRun }> {
   const query = includeResult ? '' : '?include_result=false'
-  return readJson(await fetch(`/api/playground/runs/${encode(runId)}${query}`))
+  return readJson(await studioFetch(`/api/playground/runs/${encode(runId)}${query}`))
 }
 
 export async function cancelPlaygroundRun(
   runId: string,
 ): Promise<{ run: PlaygroundRun }> {
   return readJson(
-    await fetch(`/api/playground/runs/${encode(runId)}/cancel`, {
+    await studioFetch(`/api/playground/runs/${encode(runId)}/cancel`, {
       method: 'POST',
     }),
   )
@@ -696,7 +711,7 @@ export async function comparePlayground(
   input: ComparePlaygroundInput,
 ): Promise<{ comparison: PlaygroundComparison }> {
   return readJson(
-    await fetch('/api/playground/compare', {
+    await studioFetch('/api/playground/compare', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({
@@ -708,7 +723,7 @@ export async function comparePlayground(
 }
 
 export async function getPlaygroundProgress(): Promise<PlaygroundProgressResponse> {
-  return readJson(await fetch('/api/playground/progress'))
+  return readJson(await studioFetch('/api/playground/progress'))
 }
 
 export interface RecordProgressInput {
@@ -726,7 +741,7 @@ export async function recordPlaygroundProgress(
   progress: PlaygroundProgressResponse
 }> {
   return readJson(
-    await fetch('/api/playground/progress', {
+    await studioFetch('/api/playground/progress', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(input),
@@ -855,39 +870,77 @@ export async function readFileForUpload(file: File): Promise<string> {
   return bytesToBase64(new Uint8Array(buffer))
 }
 
-export async function listPlaygroundDocuments(): Promise<PlaygroundDocumentsResponse> {
-  return readJson(await fetch('/api/playground/documents'))
+export async function listPlaygroundDocuments(
+  moduleId?: string,
+): Promise<PlaygroundDocumentsResponse> {
+  return readJson(
+    await studioFetch('/api/playground/documents', {}, moduleId),
+  )
 }
 
 export async function uploadPlaygroundDocument(
   input: PlaygroundDocumentUploadInput,
+  moduleId?: string,
 ): Promise<{ document: PlaygroundDocument }> {
   return readJson(
-    await fetch('/api/playground/documents', {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify(input),
-    }),
+    await studioFetch(
+      '/api/playground/documents',
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(input),
+      },
+      moduleId,
+    ),
   )
 }
 
 export async function getPlaygroundDocument(
   documentId: string,
   includeChunks = true,
+  moduleId?: string,
 ): Promise<{ document: PlaygroundDocument }> {
   const query = includeChunks ? '' : '?include_chunks=false'
   return readJson(
-    await fetch(`/api/playground/documents/${encode(documentId)}${query}`),
+    await studioFetch(
+      `/api/playground/documents/${encode(documentId)}${query}`,
+      {},
+      moduleId,
+    ),
   )
 }
 
 export async function deletePlaygroundDocument(
   documentId: string,
+  moduleId?: string,
 ): Promise<{ deleted: boolean; id: string }> {
   return readJson(
-    await fetch(`/api/playground/documents/${encode(documentId)}`, {
-      method: 'DELETE',
-    }),
+    await studioFetch(
+      `/api/playground/documents/${encode(documentId)}`,
+      { method: 'DELETE' },
+      moduleId,
+    ),
+  )
+}
+
+export async function clearPlaygroundDocuments(
+  moduleId?: string,
+): Promise<{ cleared: boolean; module_id: string; documents_removed: number }> {
+  return readJson(
+    await studioFetch(
+      '/api/playground/documents',
+      { method: 'DELETE' },
+      moduleId,
+    ),
+  )
+}
+
+export async function clearPlaygroundSession(): Promise<{
+  cleared: boolean;
+  documents_removed: number;
+}> {
+  return readJson(
+    await studioFetch('/api/playground/session', { method: 'DELETE' }),
   )
 }
 
@@ -899,75 +952,111 @@ export async function reprocessPlaygroundDocument(
     chunk_overlap?: number
     process_embeddings?: boolean
   } = {},
+  moduleId?: string,
 ): Promise<{ document: PlaygroundDocument }> {
   return readJson(
-    await fetch(`/api/playground/documents/${encode(documentId)}/reprocess`, {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify(input),
-    }),
+    await studioFetch(
+      `/api/playground/documents/${encode(documentId)}/reprocess`,
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(input),
+      },
+      moduleId,
+    ),
   )
 }
 
 export async function queryPlaygroundDocument(
   documentId: string,
   input: { query: string; strategy?: string; top_k?: number },
+  moduleId?: string,
 ): Promise<PlaygroundDocumentQueryResponse> {
   return readJson(
-    await fetch(`/api/playground/documents/${encode(documentId)}/query`, {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify(input),
-    }),
+    await studioFetch(
+      `/api/playground/documents/${encode(documentId)}/query`,
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(input),
+      },
+      moduleId,
+    ),
   )
 }
 
-export async function listPlaygroundDatasets(): Promise<PlaygroundDatasetsResponse> {
-  return readJson(await fetch('/api/playground/datasets'))
+export async function listPlaygroundDatasets(
+  moduleId?: string,
+): Promise<PlaygroundDatasetsResponse> {
+  return readJson(
+    await studioFetch('/api/playground/datasets', {}, moduleId),
+  )
 }
 
-export async function createPlaygroundDataset(input: {
-  name: string
-  description?: string
-  kind?: string
-  items?: unknown
-  document_ids?: string[]
-}): Promise<{ dataset: PlaygroundDataset }> {
+export async function createPlaygroundDataset(
+  input: {
+    name: string
+    description?: string
+    kind?: string
+    items?: unknown
+    document_ids?: string[]
+  },
+  moduleId?: string,
+): Promise<{ dataset: PlaygroundDataset }> {
   return readJson(
-    await fetch('/api/playground/datasets', {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify(input),
-    }),
+    await studioFetch(
+      '/api/playground/datasets',
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(input),
+      },
+      moduleId,
+    ),
   )
 }
 
 export async function getPlaygroundDataset(
   datasetId: string,
+  moduleId?: string,
 ): Promise<{ dataset: PlaygroundDataset }> {
-  return readJson(await fetch(`/api/playground/datasets/${encode(datasetId)}`))
+  return readJson(
+    await studioFetch(
+      `/api/playground/datasets/${encode(datasetId)}`,
+      {},
+      moduleId,
+    ),
+  )
 }
 
 export async function attachPlaygroundDatasetDocuments(
   datasetId: string,
   documentIds: string[],
+  moduleId?: string,
 ): Promise<{ dataset: PlaygroundDataset }> {
   return readJson(
-    await fetch(`/api/playground/datasets/${encode(datasetId)}/documents`, {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ document_ids: documentIds }),
-    }),
+    await studioFetch(
+      `/api/playground/datasets/${encode(datasetId)}/documents`,
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ document_ids: documentIds }),
+      },
+      moduleId,
+    ),
   )
 }
 
 export async function deletePlaygroundDataset(
   datasetId: string,
+  moduleId?: string,
 ): Promise<{ deleted: boolean; id: string }> {
   return readJson(
-    await fetch(`/api/playground/datasets/${encode(datasetId)}`, {
-      method: 'DELETE',
-    }),
+    await studioFetch(
+      `/api/playground/datasets/${encode(datasetId)}`,
+      { method: 'DELETE' },
+      moduleId,
+    ),
   )
 }
 
@@ -1037,7 +1126,7 @@ export async function retrieveRagEngineeringCandidates(input: {
   config: Record<string, unknown>
 }): Promise<PlaygroundRerankRetrieveResponse> {
   return readJson(
-    await fetch('/api/playground/labs/rag-engineering/retrieve', {
+    await studioFetch('/api/playground/labs/rag-engineering/retrieve', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(input),
@@ -1050,7 +1139,7 @@ export async function rerankRagEngineeringCandidates(input: {
   rerank_strategy: string
 }): Promise<PlaygroundRerankActionResponse> {
   return readJson(
-    await fetch('/api/playground/labs/rag-engineering/rerank', {
+    await studioFetch('/api/playground/labs/rag-engineering/rerank', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify(input),
@@ -1062,7 +1151,7 @@ export async function deleteRagEngineeringRetrieval(
   retrievalId: string,
 ): Promise<{ deleted: boolean; retrieval_id: string }> {
   return readJson(
-    await fetch(
+    await studioFetch(
       `/api/playground/labs/rag-engineering/retrievals/${encode(retrievalId)}`,
       { method: 'DELETE' },
     ),
@@ -1092,7 +1181,7 @@ export interface PlaygroundRerankStrategiesResponse {
 
 export async function getRagEngineeringRerankStrategies(): Promise<PlaygroundRerankStrategiesResponse> {
   return readJson(
-    await fetch('/api/playground/labs/rag-engineering/rerank-strategies'),
+    await studioFetch('/api/playground/labs/rag-engineering/rerank-strategies'),
   )
 }
 
@@ -1159,6 +1248,160 @@ export async function runQueryTransformation(config: {
 }): Promise<PlaygroundExecuteResponse> {
   return executePlaygroundLab('query-transformation', {
     config,
+    async: false,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// RAG Evaluation Playground
+// ---------------------------------------------------------------------------
+
+export interface RagEvaluationGoldRow {
+  label: string
+  input_kind?: string
+  document_id: string
+  matched_to_corpus: boolean
+  title: string
+  filename?: string
+  ambiguous?: boolean
+  match_method?: string
+  match_explanation?: string
+  candidate_document_ids?: string[]
+  aliases?: string[]
+  found: boolean
+  retrieved_rank: number | null
+  status?: string
+  status_label?: string
+  missing_reason?: string
+}
+
+export interface RagEvaluationRetrievedDocument {
+  rank: number
+  chunk_id: string
+  document_id: string
+  title: string
+  filename: string
+  section: string
+  page: number | null
+  score: number | null
+  snippet: string
+  relevant: boolean
+  relevance_reason?: string
+  gold_set_labels?: string[]
+  match_level?: string
+  backend: string
+}
+
+export interface RagEvaluationCaseResult {
+  query: string
+  top_k: number
+  expected_documents: Array<{
+    label: string
+    document_id: string
+    matched_to_corpus: boolean
+    title: string
+  }>
+  expected_document_ids: string[]
+  retrieved: RagEvaluationRetrievedDocument[]
+  retrieved_ids: string[]
+  retrieved_count: number
+  gold_set: {
+    rows: RagEvaluationGoldRow[]
+    found_count: number
+    missing_count: number
+    unmatched_count?: number
+    ambiguous_count?: number
+    found: RagEvaluationGoldRow[]
+    missing: RagEvaluationGoldRow[]
+    unmatched?: RagEvaluationGoldRow[]
+    expected_count: number
+    note?: string
+  }
+  relevance_method?: Record<string, unknown>
+  zero_score_explanation?: string
+  metrics: {
+    recall_at_k: number
+    mrr: number
+    ndcg_at_k: number
+    precision_at_k: number
+    k: number
+  }
+  summaries: {
+    recall_at_k: string
+    mrr: string
+    ndcg_at_k: string
+  }
+  calculations: Record<string, Record<string, unknown>>
+  case_report: Record<string, unknown>
+}
+
+export interface RagEvaluationStage {
+  id: string
+  name: string
+  purpose: string
+  status: string
+  duration_ms: number
+  input: unknown
+  processing: unknown
+  output: unknown
+}
+
+export interface RagEvaluationBenchmark {
+  mode: 'benchmark'
+  test_query_count: number
+  successful_evaluations: number
+  queries_with_relevant_hits: number
+  k: number
+  dataset_source: string
+  average_metrics: {
+    average_recall_at_k: number
+    average_mrr: number
+    average_ndcg_at_k: number
+    average_precision_at_k: number
+  }
+  cases: RagEvaluationCaseResult[]
+  comparison_note: string
+}
+
+export interface RagEvaluationResult {
+  mode: 'single' | 'benchmark'
+  query: string
+  top_k: number
+  knowledge_base: {
+    source: string
+    synthetic: boolean
+    document_count: number
+    documents: Array<{
+      id: string
+      title: string
+      filename: string
+      synthetic: boolean
+    }>
+  }
+  single: RagEvaluationCaseResult | null
+  benchmark: RagEvaluationBenchmark | null
+  pipeline: {
+    stage_order: string[]
+    stages: RagEvaluationStage[]
+  }
+  label: string
+}
+
+export interface RagEvaluationConfig {
+  mode?: 'single' | 'benchmark'
+  query?: string
+  expected_documents?: string
+  expected_document_ids?: string[]
+  top_k?: number
+  document_ids?: string[]
+  dataset_id?: string
+}
+
+export async function runRagEvaluation(
+  config: RagEvaluationConfig,
+): Promise<PlaygroundExecuteResponse> {
+  return executePlaygroundLab('rag-evaluation', {
+    config: { ...config },
     async: false,
   })
 }

@@ -13,6 +13,11 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..rag.access import RetrievalAccess
+from ..session_context import (
+    normalize_module_id,
+    normalize_session_id,
+    set_studio_session_id,
+)
 from .service import PlaygroundService
 
 
@@ -115,11 +120,24 @@ def register_playground_routes(
 ) -> None:
     """Register all ``/api/playground`` endpoints on the FastAPI app."""
 
+    def session_id_for(http_request: Request) -> str:
+        return normalize_session_id(
+            http_request.headers.get("X-Studio-Session-Id")
+        )
+
+    def module_id_for(http_request: Request, default: str = "default") -> str:
+        return normalize_module_id(
+            http_request.headers.get("X-Studio-Module-Id")
+            or http_request.query_params.get("module_id"),
+            default=default,
+        )
+
     def authorize(http_request: Request) -> RetrievalAccess:
         # Runs as a router dependency before body validation so an
         # unauthenticated caller always receives 401, never a validation error.
         access = resolve_access(http_request)
         enforce_rate_limit(access)
+        set_studio_session_id(http_request.headers.get("X-Studio-Session-Id"))
         http_request.state.playground_access = access
         return access
 
@@ -137,7 +155,8 @@ def register_playground_routes(
 
     @router.get("/dashboard")
     def playground_dashboard(http_request: Request) -> Dict[str, Any]:
-        return service.dashboard(context(http_request))
+        access = context(http_request)
+        return service.dashboard(access, session_id=session_id_for(http_request))
 
     @router.get("/labs")
     def playground_labs(http_request: Request) -> Dict[str, Any]:
@@ -167,6 +186,7 @@ def register_playground_routes(
             name=payload.name,
             async_mode=payload.run_async,
             trigger="manual",
+            session_id=session_id_for(http_request),
         )
 
     @router.get("/labs/rag-engineering/rerank-strategies")
@@ -179,7 +199,11 @@ def register_playground_routes(
         payload: RetrieveCandidatesRequest, http_request: Request
     ) -> Dict[str, Any]:
         access = context(http_request)
-        return service.retrieve_rerank_candidates(access, config=payload.config)
+        return service.retrieve_rerank_candidates(
+            access,
+            config=payload.config,
+            session_id=session_id_for(http_request),
+        )
 
     @router.post("/labs/rag-engineering/rerank")
     def playground_rerank_candidates(
@@ -190,6 +214,7 @@ def register_playground_routes(
             access,
             retrieval_id=payload.retrieval_id.strip(),
             rerank_strategy=payload.rerank_strategy or "lexical",
+            session_id=session_id_for(http_request),
         )
 
     @router.delete("/labs/rag-engineering/retrievals/{retrieval_id}")
@@ -197,7 +222,9 @@ def register_playground_routes(
         retrieval_id: str, http_request: Request
     ) -> Dict[str, Any]:
         access = context(http_request)
-        return service.delete_retrieval_session(access, retrieval_id)
+        return service.delete_retrieval_session(
+            access, retrieval_id, session_id=session_id_for(http_request)
+        )
 
     @router.get("/experiments")
     def playground_experiments(
@@ -329,10 +356,15 @@ def register_playground_routes(
         )
 
 
-    # -- independent documents and datasets -------------------------------
+    # -- session-scoped, module-scoped documents and datasets --------------
     @router.get("/documents")
     def playground_documents(http_request: Request) -> Dict[str, Any]:
-        return service.list_documents(context(http_request))
+        access = context(http_request)
+        return service.list_documents(
+            access,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
+        )
 
     @router.post("/documents")
     def playground_upload_document(
@@ -348,6 +380,8 @@ def register_playground_routes(
             chunk_size=payload.chunk_size,
             chunk_overlap=payload.chunk_overlap,
             process_embeddings=payload.process_embeddings,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
         )
 
     @router.post("/documents/batch")
@@ -356,7 +390,26 @@ def register_playground_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return service.upload_documents_batch(
-            access, [item.model_dump() for item in payload.documents]
+            access,
+            [item.model_dump() for item in payload.documents],
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
+        )
+
+    @router.delete("/documents")
+    def playground_clear_documents(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.clear_module_documents(
+            access,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
+        )
+
+    @router.delete("/session")
+    def playground_clear_session(http_request: Request) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.clear_session_documents(
+            access, session_id=session_id_for(http_request)
         )
 
     @router.get("/documents/{document_id}")
@@ -367,14 +420,24 @@ def register_playground_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return service.get_document(
-            access, document_id, include_chunks=include_chunks
+            access,
+            document_id,
+            include_chunks=include_chunks,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
         )
 
     @router.delete("/documents/{document_id}")
     def playground_delete_document(
         document_id: str, http_request: Request
     ) -> Dict[str, Any]:
-        return service.delete_document(context(http_request), document_id)
+        access = context(http_request)
+        return service.delete_document(
+            access,
+            document_id,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
+        )
 
     @router.post("/documents/{document_id}/reprocess")
     def playground_reprocess_document(
@@ -390,6 +453,8 @@ def register_playground_routes(
             chunk_size=payload.chunk_size,
             chunk_overlap=payload.chunk_overlap,
             process_embeddings=payload.process_embeddings,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
         )
 
     @router.post("/documents/{document_id}/query")
@@ -405,11 +470,18 @@ def register_playground_routes(
             query=payload.query,
             strategy=payload.strategy,
             top_k=payload.top_k,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
         )
 
     @router.get("/datasets")
     def playground_datasets(http_request: Request) -> Dict[str, Any]:
-        return service.list_datasets(context(http_request))
+        access = context(http_request)
+        return service.list_datasets(
+            access,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
+        )
 
     @router.post("/datasets")
     def playground_create_dataset(
@@ -423,13 +495,21 @@ def register_playground_routes(
             kind=payload.kind,
             items=payload.items,
             document_ids=payload.document_ids,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
         )
 
     @router.get("/datasets/{dataset_id}")
     def playground_dataset(
         dataset_id: str, http_request: Request
     ) -> Dict[str, Any]:
-        return service.get_dataset(context(http_request), dataset_id)
+        access = context(http_request)
+        return service.get_dataset(
+            access,
+            dataset_id,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
+        )
 
     @router.post("/datasets/{dataset_id}/documents")
     def playground_attach_dataset_documents(
@@ -439,13 +519,23 @@ def register_playground_routes(
     ) -> Dict[str, Any]:
         access = context(http_request)
         return service.attach_dataset_documents(
-            access, dataset_id, payload.document_ids
+            access,
+            dataset_id,
+            payload.document_ids,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
         )
 
     @router.delete("/datasets/{dataset_id}")
     def playground_delete_dataset(
         dataset_id: str, http_request: Request
     ) -> Dict[str, Any]:
-        return service.delete_dataset(context(http_request), dataset_id)
+        access = context(http_request)
+        return service.delete_dataset(
+            access,
+            dataset_id,
+            session_id=session_id_for(http_request),
+            module_id=module_id_for(http_request),
+        )
 
     app.include_router(router)

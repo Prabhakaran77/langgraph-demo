@@ -9,6 +9,7 @@ import type {
 import { QUERY_TRANSFORMATION_SAMPLES } from '../../lib/queryTransformationSamples'
 import { InlineError } from './StudioUi'
 import QueryTransformationResultView from './QueryTransformationResultView'
+import SessionDocumentUpload from './SessionDocumentUpload'
 
 const REVEAL_INTERVAL_MS = 550
 const DEFAULT_SAMPLE = QUERY_TRANSFORMATION_SAMPLES[0]
@@ -24,6 +25,7 @@ export default function QueryTransformationPlayground() {
   const [runWarnings, setRunWarnings] = useState<string[]>([])
   const [revealedCount, setRevealedCount] = useState(0)
   const [activeStageId, setActiveStageId] = useState('')
+  const [selectedDocumentIds, setSelectedDocumentIds] = useState<string[]>([])
 
   function clearResult(): void {
     setResult(null)
@@ -82,7 +84,10 @@ export default function QueryTransformationPlayground() {
     setRunning(true)
     clearResult()
     try {
-      const response = await runQueryTransformation({ query: cleaned })
+      const response = await runQueryTransformation({
+        query: cleaned,
+        document_ids: selectedDocumentIds,
+      })
       const run = response.run
       if (run.status !== 'succeeded' || !run.result) {
         setRunError(run.error || 'Query transformation failed.')
@@ -175,6 +180,14 @@ export default function QueryTransformationPlayground() {
             <span>Auto-run stages</span>
           </label>
         </div>
+        <SessionDocumentUpload
+          moduleId="query-transformation"
+          title="Query Transformation documents"
+          onChange={(_documents, selectedIds) => {
+            setSelectedDocumentIds(selectedIds)
+            clearResult()
+          }}
+        />
         <div className="qt-input-panel__actions">
           <button
             type="button"

@@ -214,7 +214,10 @@ def test_user_documents_drive_reranking_and_foreign_ids_are_rejected(
 ) -> None:
     service = _service(tmp_path)
     document = service.upload_document(
-        ALICE, filename="hr-policy.md", content=HR_POLICY
+        ALICE,
+        filename="hr-policy.md",
+        content=HR_POLICY,
+        module_id="rag-engineering",
     )["document"]
     document_id = document["id"]
     run = service.execute_lab(
@@ -255,6 +258,7 @@ def test_user_documents_drive_reranking_and_foreign_ids_are_rejected(
             "## Webhooks\n"
             "Webhook deliveries retry three times with exponential backoff.\n"
         ),
+        module_id="rag-engineering",
     )["document"]
     product_run = service.execute_lab(
         ALICE,
@@ -281,7 +285,7 @@ def test_user_documents_drive_reranking_and_foreign_ids_are_rejected(
         for record in product_records
     )
     assert "annual leave" not in json.dumps(product_run, default=str).casefold()
-    assert service.list_documents(ALICE)["count"] == 2
+    assert service.list_documents(ALICE, module_id="rag-engineering")["count"] == 2
 
     with pytest.raises(PlaygroundNotFoundError):
         service.execute_lab(
@@ -358,6 +362,7 @@ def test_uploaded_pdf_keeps_original_filename_through_processing_and_retrieval(
         chunk_strategy="recursive",
         chunk_size=200,
         chunk_overlap=40,
+        module_id="rag-engineering",
     )["document"]
     assert uploaded["filename"] == "Employee Leave Policy.pdf"
     assert uploaded["title"] == "Employee Leave Policy"
@@ -396,7 +401,10 @@ def test_simulate_poor_initial_ranking_deterministically_permutes_candidates(
 ) -> None:
     service = _service(tmp_path)
     document = service.upload_document(
-        ALICE, filename="hr-policy.md", content=HR_POLICY
+        ALICE,
+        filename="hr-policy.md",
+        content=HR_POLICY,
+        module_id="rag-engineering",
     )["document"]
     config = _demo_config(
         query="How many days of annual leave do employees receive?",
@@ -500,6 +508,7 @@ def test_no_change_outcome_is_reported_honestly_with_simulation(tmp_path) -> Non
         ALICE,
         filename="office-notice.md",
         content="# Office Notice\n\nThe office closes at 5pm on Friday.",
+        module_id="rag-engineering",
     )["document"]
     run = service.execute_lab(
         ALICE,
@@ -529,9 +538,11 @@ def test_no_change_outcome_is_reported_honestly_with_simulation(tmp_path) -> Non
 
 def _http_client() -> TestClient:
     runtime = AgentRuntime(production_agent=_Graph(), model_name="Offline")
-    return TestClient(
+    client = TestClient(
         create_app(runtime, access_resolver=lambda request: ALICE)
     )
+    client.headers.update({"X-Studio-Module-Id": "rag-engineering"})
+    return client
 
 
 def test_search_action_runs_only_initial_retrieval(temp_db, monkeypatch) -> None:
@@ -697,9 +708,11 @@ def _http_client_with_platform(platform: Any) -> TestClient:
     runtime = AgentRuntime(
         production_agent=_Graph(), model_name="Offline", platform=platform
     )
-    return TestClient(
+    client = TestClient(
         create_app(runtime, access_resolver=lambda request: ALICE)
     )
+    client.headers.update({"X-Studio-Module-Id": "rag-engineering"})
+    return client
 
 
 def test_strategy_availability_explains_requirements(temp_db, monkeypatch) -> None:

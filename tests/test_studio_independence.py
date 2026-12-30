@@ -247,8 +247,8 @@ def test_studio_works_without_vpn_runtime_and_never_loads_vpn_data(
 
 def test_all_sixteen_executable_modules_and_seventeen_nav_entries() -> None:
     assert len(CORE_LAB_ORDER) == 6
-    assert len(TOOL_ORDER) == 11
-    assert len(LAB_ORDER) == 17
+    assert len(TOOL_ORDER) == 12
+    assert len(LAB_ORDER) == 18
     frontend = (
         Path(__file__).resolve().parents[1]
         / "frontend"
@@ -467,23 +467,31 @@ def test_documents_and_datasets_are_access_isolated(tmp_path) -> None:
 def test_hr_and_product_datasets_are_domain_independent(tmp_path) -> None:
     service = _service(tmp_path)
     hr_doc = service.upload_document(
-        ALICE, filename="hr-policy.md", content=HR_POLICY
+        ALICE,
+        filename="hr-policy.md",
+        content=HR_POLICY,
+        module_id="rag-engineering",
     )["document"]
     hr_dataset = service.create_dataset(
         ALICE,
         name="HR evaluation",
         items=HR_DATASET,
         document_ids=[hr_doc["id"]],
+        module_id="rag-engineering",
     )["dataset"]
 
     product_doc = service.upload_document(
-        BOB, filename="widget-cloud-api.md", content=PRODUCT_DOC
+        BOB,
+        filename="widget-cloud-api.md",
+        content=PRODUCT_DOC,
+        module_id="rag-engineering",
     )["document"]
     product_dataset = service.create_dataset(
         BOB,
         name="Product evaluation",
         items=PRODUCT_DATASET,
         document_ids=[product_doc["id"]],
+        module_id="rag-engineering",
     )["dataset"]
 
     hr_run = service.execute_lab(
@@ -525,8 +533,8 @@ def test_hr_and_product_datasets_are_domain_independent(tmp_path) -> None:
     assert "annual leave" not in product_text.lower()
 
     # Alice can never see Bob's uploaded product document.
-    assert service.list_documents(ALICE)["count"] == 1
-    assert service.list_documents(BOB)["count"] == 1
+    assert service.list_documents(ALICE, module_id="rag-engineering")["count"] == 1
+    assert service.list_documents(BOB, module_id="rag-engineering")["count"] == 1
     with pytest.raises(Exception):
         service.execute_lab(
             ALICE,
@@ -538,39 +546,38 @@ def test_hr_and_product_datasets_are_domain_independent(tmp_path) -> None:
 
 def test_every_document_capable_module_uses_user_documents(tmp_path) -> None:
     service = _service(tmp_path)
-    document = service.upload_document(
-        ALICE, filename="hr-policy.md", content=HR_POLICY
-    )["document"]
-    document_id = document["id"]
-    dataset = service.create_dataset(
-        ALICE,
-        name="HR cases",
-        items=HR_DATASET,
-        document_ids=[document_id],
-    )["dataset"]
     configurations = {
-        "llm-internals": {"document_ids": [document_id]},
-        "rag-engineering": {
-            "document_ids": [document_id],
-            "dataset_id": dataset["id"],
-            "query": "How long is parental leave?",
-        },
-        "agent-engineering": {"document_ids": [document_id]},
-        "evaluation-optimization": {
-            "document_ids": [document_id],
-            "dataset_id": dataset["id"],
-        },
-        "memory-knowledge": {"document_ids": [document_id]},
-        "infrastructure-performance": {"document_ids": [document_id]},
-        "rag": {"document_ids": [document_id], "query": "sick leave"},
-        "workflow": {"document_ids": [document_id]},
-        "llm": {"document_ids": [document_id]},
-        "evaluation": {
-            "document_ids": [document_id],
-            "dataset_id": dataset["id"],
-        },
+        "llm-internals": {},
+        "rag-engineering": {"query": "How long is parental leave?"},
+        "agent-engineering": {},
+        "evaluation-optimization": {},
+        "memory-knowledge": {},
+        "infrastructure-performance": {},
+        "rag": {"query": "sick leave"},
+        "workflow": {},
+        "llm": {},
+        "evaluation": {},
     }
-    for lab_id, config in configurations.items():
+    for lab_id, extra in configurations.items():
+        document = service.upload_document(
+            ALICE,
+            filename="hr-policy.md",
+            content=HR_POLICY,
+            module_id=lab_id,
+        )["document"]
+        config: dict[str, Any] = {
+            "document_ids": [document["id"]],
+            **extra,
+        }
+        if lab_id in {"rag-engineering", "evaluation-optimization", "evaluation"}:
+            dataset = service.create_dataset(
+                ALICE,
+                name="HR cases",
+                items=HR_DATASET,
+                document_ids=[document["id"]],
+                module_id=lab_id,
+            )["dataset"]
+            config["dataset_id"] = dataset["id"]
         executed = service.execute_lab(
             ALICE, lab_id, config=config, async_mode=False
         )
@@ -581,16 +588,22 @@ def test_every_document_capable_module_uses_user_documents(tmp_path) -> None:
         assert "synthetic sample" not in run["result"]["summary"].lower(), lab_id
 
 
-def test_persistence_survives_service_restart_and_history_is_preserved(
+def test_session_documents_are_not_restored_after_service_restart(
     tmp_path,
 ) -> None:
     db_path = tmp_path / "persistent.sqlite3"
     first = PlaygroundService(runtime=None, platform=None, db_path=db_path)
     document = first.upload_document(
-        ALICE, filename="hr-policy.md", content=HR_POLICY
+        ALICE,
+        filename="hr-policy.md",
+        content=HR_POLICY,
+        module_id="rag-engineering",
     )["document"]
     dataset = first.create_dataset(
-        ALICE, name="HR evaluation", items=HR_DATASET
+        ALICE,
+        name="HR evaluation",
+        items=HR_DATASET,
+        module_id="rag-engineering",
     )["dataset"]
     experiment = first.create_experiment(
         ALICE,
@@ -607,9 +620,22 @@ def test_persistence_survives_service_restart_and_history_is_preserved(
     assert run["lineage"]["documents"][0]["checksum"] == document["checksum"]
 
     second = PlaygroundService(runtime=None, platform=None, db_path=db_path)
-    assert second.get_document(ALICE, document["id"])["document"]["filename"] == "hr-policy.md"
-    assert second.get_dataset(ALICE, dataset["id"])["dataset"]["item_count"] == 3
-    assert second.get_experiment(ALICE, experiment["id"])["experiment"]["name"] == "HR hybrid experiment"
+    # Session-only documents do not survive a new service/browser session.
+    assert (
+        second.list_documents(ALICE, module_id="rag-engineering")["count"] == 0
+    )
+    assert (
+        second.list_datasets(ALICE, module_id="rag-engineering")["count"] == 0
+    )
+    with pytest.raises(Exception):
+        second.get_document(
+            ALICE, document["id"], module_id="rag-engineering"
+        )
+    # Unrelated experiment/run history remains persisted.
+    assert (
+        second.get_experiment(ALICE, experiment["id"])["experiment"]["name"]
+        == "HR hybrid experiment"
+    )
     restored_run = second.get_run(ALICE, run["id"])
     assert restored_run["run"]["status"] == "succeeded"
     assert restored_run["run"]["lineage"]["documents"][0]["id"] == document["id"]
@@ -622,8 +648,8 @@ def test_dashboard_aggregates_module_metadata_without_runtime_dependency(
 ) -> None:
     service = _service(tmp_path)
     dashboard = service.dashboard(ALICE)
-    assert len(dashboard["labs"]) == 17
-    assert dashboard["capabilities"]["labs"] == 17
+    assert len(dashboard["labs"]) == 18
+    assert dashboard["capabilities"]["labs"] == 18
     assert dashboard["totals"]["documents"] == 0
     assert dashboard["totals"]["datasets"] == 0
     # A failure in one module does not stop the dashboard from assembling.
@@ -646,11 +672,12 @@ def test_http_modules_catalog_and_document_dataset_lifecycle(temp_db) -> None:
     modules = client.get("/api/playground/modules")
     assert modules.status_code == 200
     body = modules.json()
-    assert body["count"] == 18
+    assert body["count"] == 19
     expected_order = [
         "rag",
         "rag-engineering",
         "query-transformation",
+        "rag-evaluation",
         "dashboard",
         "llm-internals",
         "agent-engineering",
@@ -680,7 +707,9 @@ def test_http_modules_catalog_and_document_dataset_lifecycle(temp_db) -> None:
     assert body["modules"][0]["label"] == "RAG Studio"
     assert body["modules"][1]["label"] == "Reranking"
     assert body["modules"][2]["label"] == "Query Transformation Playground"
-    assert len({item["id"] for item in body["modules"]}) == 18
+    assert body["modules"][3]["label"] == "RAG Evaluation"
+    assert len({item["id"] for item in body["modules"]}) == 19
+    client.headers.update({"X-Studio-Module-Id": "rag-engineering"})
 
     uploaded = client.post(
         "/api/playground/documents",
@@ -757,7 +786,10 @@ def test_async_job_executes_user_document_experiment(tmp_path) -> None:
         runtime=None, platform=platform, db_path=db_path
     )
     document = service.upload_document(
-        ALICE, filename="hr-policy.md", content=HR_POLICY
+        ALICE,
+        filename="hr-policy.md",
+        content=HR_POLICY,
+        module_id="rag-engineering",
     )["document"]
     queued = service.execute_lab(
         ALICE,
@@ -794,4 +826,4 @@ def test_committed_studio_baseline_is_independent_and_complete() -> None:
     assert payload["not_quality_evidence"] is True
     assert "vpn" not in json.dumps(payload).casefold()
     assert [row["lab_id"] for row in payload["labs"]] == list(LAB_ORDER)
-    assert len(payload["labs"]) == 17
+    assert len(payload["labs"]) == 18

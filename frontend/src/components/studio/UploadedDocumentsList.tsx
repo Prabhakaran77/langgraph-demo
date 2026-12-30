@@ -13,6 +13,7 @@ export interface UploadedDocumentsListProps {
   busy?: boolean
   canClear?: boolean
   onToggle: (documentId: string) => void
+  onRemove?: (documentId: string) => void
   onClear: () => void
   onReset: () => void
 }
@@ -24,6 +25,7 @@ export default function UploadedDocumentsList({
   busy = false,
   canClear,
   onToggle,
+  onRemove,
   onClear,
   onReset,
 }: UploadedDocumentsListProps) {
@@ -120,6 +122,16 @@ export default function UploadedDocumentsList({
                   >
                     {selected ? 'Selected' : 'Not selected'}
                   </span>
+                ) : null}
+                {onRemove ? (
+                  <button
+                    type="button"
+                    className="studio__button studio__button--ghost studio__button--small"
+                    disabled={busy}
+                    onClick={() => onRemove(document.id)}
+                  >
+                    Remove
+                  </button>
                 ) : null}
                 {failed ? (
                   <small className="rerank-engineering__failed">

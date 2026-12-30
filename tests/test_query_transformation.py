@@ -227,7 +227,10 @@ def test_user_document_is_used_and_cross_user_access_is_rejected(
 ) -> None:
     service = _service(tmp_path)
     uploaded = service.upload_document(
-        ALICE, filename="hr-policy.md", content=HR_POLICY
+        ALICE,
+        filename="hr-policy.md",
+        content=HR_POLICY,
+        module_id="query-transformation",
     )["document"]
     query = "What is the equipment allowance and when are travel expenses reimbursed?"
     run = _run(

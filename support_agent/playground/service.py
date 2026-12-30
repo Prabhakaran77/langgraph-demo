@@ -20,7 +20,12 @@ from .common import (
     now_iso,
     round4,
 )
-from .document_store import DocumentService, DocumentStore
+from .document_store import (
+    DocumentService,
+    DocumentStore,
+    SessionDocumentRegistry,
+    purge_persisted_document_storage,
+)
 from .errors import (
     PlaygroundConflictError,
     PlaygroundError,
@@ -39,6 +44,7 @@ MODULE_NAV_ORDER = (
     "rag",
     "rag-engineering",
     "query-transformation",
+    "rag-evaluation",
     "dashboard",
     "llm-internals",
     "agent-engineering",
@@ -475,12 +481,59 @@ class PlaygroundService:
             resolved_db = get_db_path()
         self.store = store or PlaygroundStore(resolved_db)
         document_db = getattr(self.store, "db_path", None) or resolved_db
-        self.documents = DocumentService(DocumentStore(document_db))
+        purge_persisted_document_storage(document_db)
+        self._document_registry = SessionDocumentRegistry()
+        self.documents = DocumentService(DocumentStore())
         self.documents.run_store = self.store
         self.retrieval_sessions = RetrievalSessionStore()
         if self.jobs is not None:
             self.register_jobs()
 
+
+
+    def _documents_for(
+        self,
+        access: RetrievalAccess,
+        *,
+        session_id: str = "",
+        module_id: str = "default",
+    ) -> DocumentService:
+        return self._document_registry.for_scope(
+            access, session_id=session_id, module_id=module_id
+        )
+
+    def clear_session_documents(
+        self, access: RetrievalAccess, *, session_id: str = ""
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        removed = self._document_registry.clear_session(
+            access, session_id=session_id
+        )
+        return {
+            "cleared": True,
+            "documents_removed": int(removed),
+            "scope": "session_access",
+        }
+
+    def clear_module_documents(
+        self,
+        access: RetrievalAccess,
+        *,
+        session_id: str = "",
+        module_id: str = "default",
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        removed = self._document_registry.clear_module(
+            access, session_id=session_id, module_id=module_id
+        )
+        return {
+            "cleared": True,
+            "module_id": module_id,
+            "documents_removed": int(removed),
+        }
+
+    def shutdown(self) -> None:
+        self._document_registry.clear_all()
 
     # -- two-action reranking demo ----------------------------------------
     def rerank_strategy_availability(self) -> Dict[str, Any]:
@@ -491,14 +544,20 @@ class PlaygroundService:
         access: RetrievalAccess,
         *,
         config: Optional[Mapping[str, Any]] = None,
+        session_id: str = "",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         if config is not None and not isinstance(config, Mapping):
             raise PlaygroundValidationError("config must be an object.")
-        payload, hits = run_retrieve_candidates(
-            config or {}, access=access, documents=self.documents
+        scoped_documents = self._documents_for(
+            access, session_id=session_id, module_id="rag-engineering"
         )
-        token = self.retrieval_sessions.save(access, payload, hits)
+        payload, hits = run_retrieve_candidates(
+            config or {}, access=access, documents=scoped_documents
+        )
+        token = self.retrieval_sessions.save(
+            access, payload, hits, session_id=session_id
+        )
         payload["retrieval_id"] = token
         return {"available": True, "action": "retrieve", "retrieval": payload}
 
@@ -508,9 +567,12 @@ class PlaygroundService:
         *,
         retrieval_id: str,
         rerank_strategy: Any = "lexical",
+        session_id: str = "",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        session = self.retrieval_sessions.get(access, retrieval_id)
+        session = self.retrieval_sessions.get(
+            access, retrieval_id, session_id=session_id
+        )
         payload = run_rerank_candidates(
             session,
             rerank_strategy=rerank_strategy,
@@ -520,16 +582,26 @@ class PlaygroundService:
         return {"available": True, "action": "rerank", "rerank": payload}
 
     def delete_retrieval_session(
-        self, access: RetrievalAccess, retrieval_id: str
+        self, access: RetrievalAccess, retrieval_id: str, *, session_id: str = ""
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        deleted = self.retrieval_sessions.delete(access, retrieval_id)
+        deleted = self.retrieval_sessions.delete(
+            access, retrieval_id, session_id=session_id
+        )
         return {"deleted": bool(deleted), "retrieval_id": str(retrieval_id)}
 
     # -- documents and datasets ------------------------------------------
-    def list_documents(self, access: RetrievalAccess) -> Dict[str, Any]:
+    def list_documents(
+        self,
+        access: RetrievalAccess,
+        *,
+        session_id: str = "",
+        module_id: str = "default",
+    ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        return self.documents.list_documents(access)
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).list_documents(access)
 
     def get_document(
         self,
@@ -537,11 +609,13 @@ class PlaygroundService:
         document_id: str,
         *,
         include_chunks: bool = True,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        return self.documents.get_document(
-            access, document_id, include_chunks=include_chunks
-        )
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).get_document(access, document_id, include_chunks=include_chunks)
 
     def upload_document(
         self,
@@ -554,9 +628,13 @@ class PlaygroundService:
         chunk_size: Optional[int] = None,
         chunk_overlap: Optional[int] = None,
         process_embeddings: bool = True,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        document = self.documents.upload_document(
+        document = self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).upload_document(
             access,
             filename=filename,
             content=content,
@@ -571,16 +649,30 @@ class PlaygroundService:
         return {"document": document}
 
     def upload_documents_batch(
-        self, access: RetrievalAccess, documents: Sequence[Mapping[str, Any]]
+        self,
+        access: RetrievalAccess,
+        documents: Sequence[Mapping[str, Any]],
+        *,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        return self.documents.upload_batch(access, documents)
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).upload_batch(access, documents)
 
     def delete_document(
-        self, access: RetrievalAccess, document_id: str
+        self,
+        access: RetrievalAccess,
+        document_id: str,
+        *,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        return self.documents.delete_document(access, document_id)
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).delete_document(access, document_id)
 
     def reprocess_document(
         self,
@@ -591,9 +683,13 @@ class PlaygroundService:
         chunk_size: Optional[int] = None,
         chunk_overlap: Optional[int] = None,
         process_embeddings: bool = True,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        return self.documents.reprocess_document(
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).reprocess_document(
             access,
             document_id,
             chunk_strategy=chunk_strategy,
@@ -610,6 +706,8 @@ class PlaygroundService:
         query: str,
         strategy: str = "hybrid",
         top_k: int = 5,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         from .documents import (
             normalize_retrieval_strategy,
@@ -618,7 +716,10 @@ class PlaygroundService:
         )
 
         access = ensure_retrieval_access(access)
-        document = self.documents.store.get_document(
+        scoped_documents = self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        )
+        document = scoped_documents.store.get_document(
             access, document_id, include_chunks=False
         )
         if document is None:
@@ -626,7 +727,9 @@ class PlaygroundService:
         if not str(query or "").strip():
             raise PlaygroundValidationError("query is required.")
         normalized = normalize_retrieval_strategy(strategy)
-        chunks = self.documents.store.chunks_for_documents(access, [document_id])
+        chunks = scoped_documents.store.chunks_for_documents(
+            access, [document_id]
+        )
         for chunk in chunks:
             chunk["document_title"] = document["title"] or document["filename"]
         hits = retrieve_chunks(
@@ -641,15 +744,30 @@ class PlaygroundService:
             "hit_count": len(hits),
         }
 
-    def list_datasets(self, access: RetrievalAccess) -> Dict[str, Any]:
-        access = ensure_retrieval_access(access)
-        return self.documents.list_datasets(access)
-
-    def get_dataset(
-        self, access: RetrievalAccess, dataset_id: str
+    def list_datasets(
+        self,
+        access: RetrievalAccess,
+        *,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        return self.documents.get_dataset(access, dataset_id)
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).list_datasets(access)
+
+    def get_dataset(
+        self,
+        access: RetrievalAccess,
+        dataset_id: str,
+        *,
+        session_id: str = "",
+        module_id: str = "default",
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).get_dataset(access, dataset_id)
 
     def create_dataset(
         self,
@@ -660,9 +778,13 @@ class PlaygroundService:
         kind: str = "qa",
         items: Any = None,
         document_ids: Optional[Sequence[str]] = None,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        return self.documents.create_dataset(
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).create_dataset(
             access,
             name=name,
             description=description,
@@ -676,17 +798,27 @@ class PlaygroundService:
         access: RetrievalAccess,
         dataset_id: str,
         document_ids: Sequence[str],
+        *,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        return self.documents.attach_documents(
-            access, dataset_id, document_ids
-        )
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).attach_documents(access, dataset_id, document_ids)
 
     def delete_dataset(
-        self, access: RetrievalAccess, dataset_id: str
+        self,
+        access: RetrievalAccess,
+        dataset_id: str,
+        *,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        return self.documents.delete_dataset(access, dataset_id)
+        return self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).delete_dataset(access, dataset_id)
 
     # -- metadata ----------------------------------------------------------
     def _meta(self, lab_id: str) -> Dict[str, Any]:
@@ -766,17 +898,25 @@ class PlaygroundService:
         return True
 
     def _run_lab(
-        self, lab_id: str, config: Mapping[str, Any], access: RetrievalAccess
+        self,
+        lab_id: str,
+        config: Mapping[str, Any],
+        access: RetrievalAccess,
+        *,
+        session_id: str = "",
     ) -> Dict[str, Any]:
         module = get_lab_module(lab_id)
         if module is None:
             raise PlaygroundNotFoundError("Playground lab not found.")
+        documents = self._documents_for(
+            access, session_id=session_id, module_id=lab_id
+        )
         result = module.run(
             config,
             access=access,
             platform=self.platform,
             project_root=self.project_root,
-            documents=self.documents,
+            documents=documents,
         )
         if not isinstance(result, dict):
             raise PlaygroundUnavailableError("Lab returned an invalid result payload.")
@@ -793,7 +933,12 @@ class PlaygroundService:
             context.progress("running playground lab")
             self.store.mark_run_running(run_id)
             started = time.perf_counter()
-            result = self._run_lab(run["lab_id"], run["config"], access)
+            result = self._run_lab(
+                run["lab_id"],
+                run["config"],
+                access,
+                session_id=str(payload.get("session_id") or ""),
+            )
             context.check()
             duration = float(result.get("duration_ms") or elapsed_ms(started))
             self.store.complete_run(run_id, result=result, duration_ms=duration)
@@ -953,7 +1098,12 @@ class PlaygroundService:
 
 
     def _lineage_for_config(
-        self, access: RetrievalAccess, config: Mapping[str, Any]
+        self,
+        access: RetrievalAccess,
+        config: Mapping[str, Any],
+        *,
+        session_id: str = "",
+        module_id: str = "default",
     ) -> Dict[str, Any]:
         """Capture selected document/dataset versions before execution."""
 
@@ -969,9 +1119,9 @@ class PlaygroundService:
                 "source": "builtin_sample_or_input",
                 "captured_at": now_iso(),
             }
-        snapshot = self.documents.lineage(
-            access, document_ids=ids, dataset_id=dataset_id
-        )
+        snapshot = self._documents_for(
+            access, session_id=session_id, module_id=module_id
+        ).lineage(access, document_ids=ids, dataset_id=dataset_id)
         snapshot["source"] = "user"
         return snapshot
 
@@ -999,6 +1149,7 @@ class PlaygroundService:
         name: str = "",
         async_mode: bool = True,
         trigger: str = "manual",
+        session_id: str = "",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         self._meta(lab_id)
@@ -1022,7 +1173,12 @@ class PlaygroundService:
             name,
             default=(experiment["name"] if experiment else ""),
         )
-        lineage = self._lineage_for_config(access, normalized)
+        lineage = self._lineage_for_config(
+            access,
+            normalized,
+            session_id=session_id,
+            module_id=lab_id,
+        )
         run = self.store.create_run(
             access,
             lab_id=lab_id,
@@ -1037,13 +1193,16 @@ class PlaygroundService:
 
         if async_mode and self.jobs is not None:
             try:
+                job_payload: Dict[str, Any] = {
+                    "run_id": run_id,
+                    "lab_id": lab_id,
+                    "config": normalized,
+                }
+                if session_id:
+                    job_payload["session_id"] = session_id
                 job = self.jobs.submit(
                     JOB_KIND,
-                    {
-                        "run_id": run_id,
-                        "lab_id": lab_id,
-                        "config": normalized,
-                    },
+                    job_payload,
                     access=access,
                     idempotency_key=f"playground-run-{run_id}",
                     max_attempts=1,
@@ -1069,7 +1228,9 @@ class PlaygroundService:
         self.store.mark_run_running(run_id)
         started = time.perf_counter()
         try:
-            result = self._run_lab(lab_id, normalized, access)
+            result = self._run_lab(
+                lab_id, normalized, access, session_id=session_id
+            )
         except Exception as exc:
             self.store.fail_run(run_id, error=_safe_error_detail(exc))
             if isinstance(exc, PlaygroundError):
@@ -1092,6 +1253,7 @@ class PlaygroundService:
         *,
         name: str = "",
         async_mode: bool = True,
+        session_id: str = "",
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         experiment = self.store.get_experiment(access, experiment_id)
@@ -1105,6 +1267,7 @@ class PlaygroundService:
             name=name or experiment["name"],
             async_mode=async_mode,
             trigger="experiment",
+            session_id=session_id,
         )
 
     # -- runs --------------------------------------------------------------
@@ -1580,7 +1743,9 @@ class PlaygroundService:
             )
         return rows
 
-    def dashboard(self, access: RetrievalAccess) -> Dict[str, Any]:
+    def dashboard(
+        self, access: RetrievalAccess, *, session_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         counts = self.store.aggregate_counts(access)
         lab_status = self.store.lab_status_counts(access)
@@ -1600,8 +1765,11 @@ class PlaygroundService:
         )
         progress = self.get_progress(access)
         benchmarks = benchmark_reports(self.project_root)
-        document_total = self.documents.store.document_count(access)
-        dataset_total = self.documents.store.dataset_count(access)
+        scoped_counts = self._document_registry.counts(
+            access, session_id=session_id
+        )
+        document_total = int(scoped_counts.get("documents") or 0)
+        dataset_total = int(scoped_counts.get("datasets") or 0)
 
         status_counts = counts.get("status_counts", {})
         total_runs = int(counts.get("total_runs") or 0)

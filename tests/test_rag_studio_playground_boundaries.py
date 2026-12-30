@@ -72,6 +72,7 @@ def test_rag_studio_and_playground_documents_are_storage_separated(
     temp_db,
 ) -> None:
     client = _client()
+    client.headers.update({"X-Studio-Module-Id": "rag-engineering"})
 
     studio_document = _upload_studio_document(client)
     studio_id = studio_document["document_id"]

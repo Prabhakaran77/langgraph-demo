@@ -19,6 +19,7 @@ import {
   STUDIO_NAV_COLLAPSED_KEY,
 } from './lib/layout'
 import type { StudioModuleId } from './lib/studio'
+import { studioSessionHeaders } from './lib/studioSession'
 
 export default function App() {
   const chat = useChat()
@@ -54,6 +55,28 @@ export default function App() {
     document.title =
       view === 'studio' ? 'NEXUS Studio' : `${activeTitle} · NEXUS`
   }, [activeTitle, view])
+
+  useEffect(() => {
+    function handlePageHide(): void {
+      const headers = studioSessionHeaders()
+      try {
+        void fetch('/api/playground/session', {
+          method: 'DELETE',
+          headers,
+          keepalive: true,
+        }).catch(() => undefined)
+        void fetch('/api/studio/rag/session', {
+          method: 'DELETE',
+          headers,
+          keepalive: true,
+        }).catch(() => undefined)
+      } catch {
+        // Best-effort session cleanup; the server also expires sessions.
+      }
+    }
+    window.addEventListener('pagehide', handlePageHide)
+    return () => window.removeEventListener('pagehide', handlePageHide)
+  }, [])
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {

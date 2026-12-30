@@ -1,16 +1,24 @@
-"""Access-scoped persistence for NEXUS Studio documents and datasets."""
+"""Session-only, module-scoped in-memory document storage for NEXUS Studio.
+
+Documents, chunks, embeddings, and datasets exist only in process memory for a
+browser session and one playground module. Nothing is written to SQLite or disk,
+and nothing survives an application restart. ``DocumentStore`` keeps the same
+public API as the earlier SQLite store so existing lab modules continue to work
+without sharing state.
+"""
 
 from __future__ import annotations
 
-import atexit
+import copy
 import json
-import tempfile
+import sqlite3
 import threading
+import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from ..db import db_connection
+from ..db import get_db_path
 from ..rag.access import RetrievalAccess, ensure_retrieval_access
 from .common import now_iso
 from .documents import (
@@ -26,86 +34,13 @@ from .documents import (
 )
 from .errors import PlaygroundNotFoundError, PlaygroundValidationError
 
-DOCUMENT_SCHEMA = """
-CREATE TABLE IF NOT EXISTS playground_documents (
-    id                   TEXT PRIMARY KEY,
-    access_fingerprint TEXT NOT NULL,
-    filename             TEXT NOT NULL,
-    title                TEXT NOT NULL DEFAULT '',
-    source_type          TEXT NOT NULL,
-    status               TEXT NOT NULL DEFAULT 'uploaded',
-    error                TEXT NOT NULL DEFAULT '',
-    size_bytes           INTEGER NOT NULL DEFAULT 0,
-    checksum             TEXT NOT NULL DEFAULT '',
-    text                 TEXT NOT NULL DEFAULT '',
-    metadata             TEXT NOT NULL DEFAULT '{}',
-    chunk_strategy       TEXT NOT NULL DEFAULT 'recursive',
-    chunk_size           INTEGER NOT NULL DEFAULT 800,
-    chunk_overlap        INTEGER NOT NULL DEFAULT 120,
-    chunk_count          INTEGER NOT NULL DEFAULT 0,
-    embedding_model      TEXT NOT NULL DEFAULT '',
-    embedding_dimensions INTEGER NOT NULL DEFAULT 0,
-    indexed              INTEGER NOT NULL DEFAULT 0,
-    version              INTEGER NOT NULL DEFAULT 1,
-    pipeline             TEXT NOT NULL DEFAULT '[]',
-    created_at           TEXT NOT NULL,
-    updated_at           TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_playground_documents_access
-    ON playground_documents(access_fingerprint, updated_at DESC);
-
-CREATE TABLE IF NOT EXISTS playground_document_chunks (
-    id                   TEXT PRIMARY KEY,
-    document_id          TEXT NOT NULL,
-    access_fingerprint TEXT NOT NULL,
-    ordinal              INTEGER NOT NULL,
-    content              TEXT NOT NULL,
-    section              TEXT NOT NULL DEFAULT '',
-    page                 INTEGER,
-    char_start           INTEGER NOT NULL DEFAULT 0,
-    char_end             INTEGER NOT NULL DEFAULT 0,
-    char_count           INTEGER NOT NULL DEFAULT 0,
-    token_estimate       INTEGER NOT NULL DEFAULT 0,
-    embedding            TEXT NOT NULL DEFAULT '[]',
-    indexed              INTEGER NOT NULL DEFAULT 0,
-    metadata             TEXT NOT NULL DEFAULT '{}'
-);
-CREATE INDEX IF NOT EXISTS idx_playground_chunks_document
-    ON playground_document_chunks(access_fingerprint, document_id, ordinal);
-
-CREATE TABLE IF NOT EXISTS playground_datasets (
-    id                   TEXT PRIMARY KEY,
-    access_fingerprint TEXT NOT NULL,
-    name                 TEXT NOT NULL,
-    description          TEXT NOT NULL DEFAULT '',
-    kind                 TEXT NOT NULL DEFAULT 'qa',
-    version              INTEGER NOT NULL DEFAULT 1,
-    created_at           TEXT NOT NULL,
-    updated_at           TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_playground_datasets_access
-    ON playground_datasets(access_fingerprint, updated_at DESC);
-
-CREATE TABLE IF NOT EXISTS playground_dataset_items (
-    id                   TEXT PRIMARY KEY,
-    dataset_id           TEXT NOT NULL,
-    access_fingerprint TEXT NOT NULL,
-    ordinal              INTEGER NOT NULL,
-    input                TEXT NOT NULL,
-    expected             TEXT NOT NULL DEFAULT '',
-    context              TEXT NOT NULL DEFAULT '',
-    metadata             TEXT NOT NULL DEFAULT '{}'
-);
-CREATE INDEX IF NOT EXISTS idx_playground_dataset_items_dataset
-    ON playground_dataset_items(access_fingerprint, dataset_id, ordinal);
-
-CREATE TABLE IF NOT EXISTS playground_dataset_documents (
-    dataset_id           TEXT NOT NULL,
-    document_id          TEXT NOT NULL,
-    access_fingerprint TEXT NOT NULL,
-    PRIMARY KEY (dataset_id, document_id)
-);
-"""
+LEGACY_DOCUMENT_TABLES = (
+    "playground_documents",
+    "playground_document_chunks",
+    "playground_datasets",
+    "playground_dataset_items",
+    "playground_dataset_documents",
+)
 
 
 def _dump(value: Any) -> str:
@@ -122,85 +57,84 @@ def _loads(value: Any, fallback: Any) -> Any:
 
 
 class DocumentStore:
-    """SQLite-backed, access-scoped documents, chunks, and datasets."""
+    """In-memory, access-scoped documents, chunks, and datasets.
+
+    Each instance represents one ``(session_id, module_id)`` document
+    collection. ``db_path`` is accepted only for backwards compatibility and is
+    intentionally ignored.
+    """
 
     def __init__(self, db_path: Optional[Path | str] = None) -> None:
-        self.db_path = Path(db_path) if db_path is not None else None
-        self._lock = threading.Lock()
-        self._ready = False
-
-    def _ensure(self) -> None:
-        if self._ready:
-            return
-        with self._lock:
-            if self._ready:
-                return
-            with db_connection(self.db_path) as conn:
-                conn.executescript(DOCUMENT_SCHEMA)
-            self._ready = True
+        del db_path
+        self.db_path = None
+        self._lock = threading.RLock()
+        self._documents: Dict[str, Dict[str, Any]] = {}
+        self._chunks: Dict[str, List[Dict[str, Any]]] = {}
+        self._datasets: Dict[str, Dict[str, Any]] = {}
+        self._dataset_items_map: Dict[str, List[Dict[str, Any]]] = {}
+        self._dataset_documents: Dict[str, List[str]] = {}
 
     # -- documents ---------------------------------------------------------
     @staticmethod
     def _document_public(
-        row: Mapping[str, Any], *, include_chunks: bool = False
+        document: Mapping[str, Any], *, include_chunks: bool = False
     ) -> Dict[str, Any]:
-        document = {
-            "id": str(row["id"]),
-            "access_fingerprint": str(row["access_fingerprint"]),
-            "filename": str(row["filename"]),
-            "title": str(row["title"] or ""),
-            "source_type": str(row["source_type"]),
-            "status": str(row["status"]),
-            "error": str(row["error"] or ""),
-            "size_bytes": int(row["size_bytes"] or 0),
-            "checksum": str(row["checksum"] or ""),
-            "text": str(row["text"] or ""),
-            "metadata": _loads(row["metadata"], {}),
-            "chunk_strategy": str(row["chunk_strategy"] or ""),
-            "chunk_size": int(row["chunk_size"] or 0),
-            "chunk_overlap": int(row["chunk_overlap"] or 0),
-            "chunk_count": int(row["chunk_count"] or 0),
-            "embedding_model": str(row["embedding_model"] or ""),
-            "embedding_dimensions": int(row["embedding_dimensions"] or 0),
-            "indexed": bool(row["indexed"]),
-            "version": int(row["version"] or 1),
-            "pipeline": _loads(row["pipeline"], []),
-            "created_at": str(row["created_at"] or ""),
-            "updated_at": str(row["updated_at"] or ""),
+        payload = {
+            "id": str(document["id"]),
+            "access_fingerprint": str(document["access_fingerprint"]),
+            "filename": str(document["filename"]),
+            "title": str(document.get("title") or ""),
+            "source_type": str(document.get("source_type") or ""),
+            "status": str(document.get("status") or ""),
+            "error": str(document.get("error") or ""),
+            "size_bytes": int(document.get("size_bytes") or 0),
+            "checksum": str(document.get("checksum") or ""),
+            "text": str(document.get("text") or ""),
+            "metadata": copy.deepcopy(document.get("metadata") or {}),
+            "chunk_strategy": str(document.get("chunk_strategy") or ""),
+            "chunk_size": int(document.get("chunk_size") or 0),
+            "chunk_overlap": int(document.get("chunk_overlap") or 0),
+            "chunk_count": int(document.get("chunk_count") or 0),
+            "embedding_model": str(document.get("embedding_model") or ""),
+            "embedding_dimensions": int(document.get("embedding_dimensions") or 0),
+            "indexed": bool(document.get("indexed")),
+            "version": int(document.get("version") or 1),
+            "pipeline": copy.deepcopy(document.get("pipeline") or []),
+            "created_at": str(document.get("created_at") or ""),
+            "updated_at": str(document.get("updated_at") or ""),
         }
         if include_chunks:
-            document["chunks"] = list(row.get("chunks") or [])
-        return document
+            payload["chunks"] = copy.deepcopy(document.get("chunks") or [])
+        return payload
 
     @staticmethod
-    def _chunk_public(row: Mapping[str, Any]) -> Dict[str, Any]:
+    def _chunk_public(chunk: Mapping[str, Any]) -> Dict[str, Any]:
         return {
-            "chunk_id": str(row["id"]),
-            "document_id": str(row["document_id"]),
-            "ordinal": int(row["ordinal"] or 0),
-            "content": str(row["content"] or ""),
-            "section": str(row["section"] or ""),
-            "page": row["page"],
-            "char_start": int(row["char_start"] or 0),
-            "char_end": int(row["char_end"] or 0),
-            "char_count": int(row["char_count"] or 0),
-            "token_estimate": int(row["token_estimate"] or 0),
-            "embedding": _loads(row["embedding"], []),
-            "indexed": bool(row["indexed"]),
-            "metadata": _loads(row["metadata"], {}),
+            "chunk_id": str(chunk["chunk_id"]),
+            "document_id": str(chunk["document_id"]),
+            "ordinal": int(chunk.get("ordinal") or 0),
+            "content": str(chunk.get("content") or ""),
+            "section": str(chunk.get("section") or ""),
+            "page": chunk.get("page"),
+            "char_start": int(chunk.get("char_start") or 0),
+            "char_end": int(chunk.get("char_end") or 0),
+            "char_count": int(chunk.get("char_count") or 0),
+            "token_estimate": int(chunk.get("token_estimate") or 0),
+            "embedding": copy.deepcopy(chunk.get("embedding") or []),
+            "indexed": bool(chunk.get("indexed")),
+            "metadata": copy.deepcopy(chunk.get("metadata") or {}),
         }
 
     def _chunks_for(
         self, access: RetrievalAccess, document_id: str
     ) -> List[Dict[str, Any]]:
-        with db_connection(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT * FROM playground_document_chunks "
-                "WHERE document_id = ? AND access_fingerprint = ? "
-                "ORDER BY ordinal, id",
-                (str(document_id), access.fingerprint()),
-            ).fetchall()
-        return [self._chunk_public(row) for row in rows]
+        document = self._documents.get(str(document_id))
+        if document is None or document.get("access_fingerprint") != access.fingerprint():
+            return []
+        return [
+            self._chunk_public(chunk)
+            for chunk in self._chunks.get(str(document_id), [])
+        ]
 
     def create_document(
         self,
@@ -210,9 +144,30 @@ class DocumentStore:
         chunks: Sequence[Mapping[str, Any]],
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        self._ensure()
         timestamp = now_iso()
         document_id = str(document.get("id") or f"pg_doc_{uuid.uuid4().hex}")
+        stored_chunks = []
+        for ordinal, chunk in enumerate(chunks, start=1):
+            stored_chunks.append(
+                {
+                    "chunk_id": str(chunk.get("chunk_id") or f"pg_chk_{uuid.uuid4().hex}"),
+                    "document_id": document_id,
+                    "ordinal": int(chunk.get("ordinal") or ordinal),
+                    "content": str(chunk.get("content") or ""),
+                    "section": str(chunk.get("section") or ""),
+                    "page": chunk.get("page"),
+                    "char_start": int(chunk.get("char_start") or 0),
+                    "char_end": int(chunk.get("char_end") or 0),
+                    "char_count": int(
+                        chunk.get("char_count")
+                        or len(str(chunk.get("content") or ""))
+                    ),
+                    "token_estimate": int(chunk.get("token_estimate") or 0),
+                    "embedding": copy.deepcopy(chunk.get("embedding") or []),
+                    "indexed": bool(chunk.get("indexed")),
+                    "metadata": copy.deepcopy(chunk.get("metadata") or {}),
+                }
+            )
         record = {
             "id": document_id,
             "access_fingerprint": access.fingerprint(),
@@ -224,7 +179,7 @@ class DocumentStore:
             "size_bytes": int(document.get("size_bytes") or 0),
             "checksum": str(document.get("checksum") or ""),
             "text": str(document.get("text") or ""),
-            "metadata": _dump(document.get("metadata") or {}),
+            "metadata": copy.deepcopy(document.get("metadata") or {}),
             "chunk_strategy": str(
                 document.get("chunk_strategy") or DEFAULT_CHUNK_STRATEGY
             ),
@@ -232,92 +187,22 @@ class DocumentStore:
             "chunk_overlap": int(
                 document.get("chunk_overlap") or DEFAULT_CHUNK_OVERLAP
             ),
-            "chunk_count": int(document.get("chunk_count") or len(chunks)),
+            "chunk_count": int(document.get("chunk_count") or len(stored_chunks)),
             "embedding_model": str(document.get("embedding_model") or ""),
             "embedding_dimensions": int(
                 document.get("embedding_dimensions") or 0
             ),
-            "indexed": int(bool(document.get("indexed"))),
+            "indexed": bool(document.get("indexed")),
             "version": int(document.get("version") or 1),
-            "pipeline": _dump(document.get("pipeline") or []),
+            "pipeline": copy.deepcopy(document.get("pipeline") or []),
             "created_at": str(document.get("created_at") or timestamp),
             "updated_at": timestamp,
+            "chunks": stored_chunks,
         }
-        with db_connection(self.db_path) as conn:
-            conn.execute(
-                "INSERT INTO playground_documents "
-                "(id, access_fingerprint, filename, title, source_type, status, "
-                "error, size_bytes, checksum, text, metadata, chunk_strategy, "
-                "chunk_size, chunk_overlap, chunk_count, embedding_model, "
-                "embedding_dimensions, indexed, version, pipeline, created_at, "
-                "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    record["id"],
-                    record["access_fingerprint"],
-                    record["filename"],
-                    record["title"],
-                    record["source_type"],
-                    record["status"],
-                    record["error"],
-                    record["size_bytes"],
-                    record["checksum"],
-                    record["text"],
-                    record["metadata"],
-                    record["chunk_strategy"],
-                    record["chunk_size"],
-                    record["chunk_overlap"],
-                    record["chunk_count"],
-                    record["embedding_model"],
-                    record["embedding_dimensions"],
-                    record["indexed"],
-                    record["version"],
-                    record["pipeline"],
-                    record["created_at"],
-                    record["updated_at"],
-                ),
-            )
-            for chunk in chunks:
-                self._insert_chunk(conn, access, document_id, chunk)
-        return self.get_document(access, document_id, include_chunks=True) or {
-            **record,
-            "chunks": list(chunks),
-        }
-
-    def _insert_chunk(
-        self,
-        conn: Any,
-        access: RetrievalAccess,
-        document_id: str,
-        chunk: Mapping[str, Any],
-        *,
-        ordinal: Optional[int] = None,
-    ) -> None:
-        ordinal_value = int(ordinal if ordinal is not None else chunk.get("ordinal") or 0)
-        conn.execute(
-            "INSERT INTO playground_document_chunks "
-            "(id, document_id, access_fingerprint, ordinal, content, section, page, "
-            "char_start, char_end, char_count, token_estimate, embedding, indexed, metadata) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                str(chunk.get("chunk_id") or f"pg_chk_{uuid.uuid4().hex}"),
-                document_id,
-                access.fingerprint(),
-                ordinal_value,
-                str(chunk.get("content") or ""),
-                str(chunk.get("section") or ""),
-                chunk.get("page"),
-                int(chunk.get("char_start") or 0),
-                int(chunk.get("char_end") or 0),
-                int(
-                    chunk.get("char_count")
-                    or len(str(chunk.get("content") or ""))
-                ),
-                int(chunk.get("token_estimate") or 0),
-                _dump(chunk.get("embedding") or []),
-                int(bool(chunk.get("indexed"))),
-                _dump(chunk.get("metadata") or {}),
-            ),
-        )
+        with self._lock:
+            self._documents[document_id] = record
+            self._chunks[document_id] = stored_chunks
+        return self._document_public(record, include_chunks=True)
 
     def get_document(
         self,
@@ -327,30 +212,32 @@ class DocumentStore:
         include_chunks: bool = False,
     ) -> Optional[Dict[str, Any]]:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        with db_connection(self.db_path) as conn:
-            row = conn.execute(
-                "SELECT * FROM playground_documents "
-                "WHERE id = ? AND access_fingerprint = ?",
-                (str(document_id), access.fingerprint()),
-            ).fetchone()
-        if row is None:
-            return None
-        document = self._document_public(row)
-        if include_chunks:
-            document["chunks"] = self._chunks_for(access, document["id"])
-        return document
+        with self._lock:
+            document = self._documents.get(str(document_id))
+            if (
+                document is None
+                or document.get("access_fingerprint") != access.fingerprint()
+            ):
+                return None
+            payload = dict(document)
+            if include_chunks:
+                payload["chunks"] = self._chunks_for(access, str(document_id))
+            return self._document_public(payload, include_chunks=include_chunks)
 
     def list_documents(self, access: RetrievalAccess) -> List[Dict[str, Any]]:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        with db_connection(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT * FROM playground_documents "
-                "WHERE access_fingerprint = ? ORDER BY created_at DESC, id DESC",
-                (access.fingerprint(),),
-            ).fetchall()
-        return [self._document_public(row) for row in rows]
+        fingerprint = access.fingerprint()
+        with self._lock:
+            rows = [
+                document
+                for document in self._documents.values()
+                if document.get("access_fingerprint") == fingerprint
+            ]
+        rows.sort(
+            key=lambda item: (str(item.get("created_at") or ""), str(item.get("id") or "")),
+            reverse=True,
+        )
+        return [self._document_public(item) for item in rows]
 
     def update_document(
         self,
@@ -361,87 +248,111 @@ class DocumentStore:
         chunks: Sequence[Mapping[str, Any]],
     ) -> Optional[Dict[str, Any]]:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        existing = self.get_document(access, document_id)
-        if existing is None:
-            return None
-        timestamp = now_iso()
-        version = int(existing.get("version") or 1) + 1
-        with db_connection(self.db_path) as conn:
-            conn.execute(
-                "UPDATE playground_documents SET title = ?, status = ?, error = ?, "
-                "size_bytes = ?, checksum = ?, text = ?, metadata = ?, "
-                "chunk_strategy = ?, chunk_size = ?, chunk_overlap = ?, "
-                "chunk_count = ?, embedding_model = ?, embedding_dimensions = ?, "
-                "indexed = ?, version = ?, pipeline = ?, updated_at = ? "
-                "WHERE id = ? AND access_fingerprint = ?",
-                (
-                    str(document.get("title") or existing["title"]),
-                    str(document.get("status") or existing["status"]),
-                    str(document.get("error") or ""),
-                    int(document.get("size_bytes") or existing["size_bytes"]),
-                    str(document.get("checksum") or existing["checksum"]),
-                    str(document.get("text") or ""),
-                    _dump(document.get("metadata") or {}),
-                    str(
-                        document.get("chunk_strategy") or existing["chunk_strategy"]
+        with self._lock:
+            existing = self._documents.get(str(document_id))
+            if (
+                existing is None
+                or existing.get("access_fingerprint") != access.fingerprint()
+            ):
+                return None
+            timestamp = now_iso()
+            stored_chunks = []
+            for ordinal, chunk in enumerate(chunks, start=1):
+                stored_chunks.append(
+                    {
+                        "chunk_id": str(
+                            chunk.get("chunk_id") or f"pg_chk_{uuid.uuid4().hex}"
+                        ),
+                        "document_id": str(document_id),
+                        "ordinal": int(chunk.get("ordinal") or ordinal),
+                        "content": str(chunk.get("content") or ""),
+                        "section": str(chunk.get("section") or ""),
+                        "page": chunk.get("page"),
+                        "char_start": int(chunk.get("char_start") or 0),
+                        "char_end": int(chunk.get("char_end") or 0),
+                        "char_count": int(
+                            chunk.get("char_count")
+                            or len(str(chunk.get("content") or ""))
+                        ),
+                        "token_estimate": int(chunk.get("token_estimate") or 0),
+                        "embedding": copy.deepcopy(chunk.get("embedding") or []),
+                        "indexed": bool(chunk.get("indexed")),
+                        "metadata": copy.deepcopy(chunk.get("metadata") or {}),
+                    }
+                )
+            updated = dict(existing)
+            updated.update(
+                {
+                    "title": str(document.get("title") or existing.get("title") or ""),
+                    "status": str(document.get("status") or existing.get("status") or ""),
+                    "error": str(document.get("error") or ""),
+                    "size_bytes": int(
+                        document.get("size_bytes") or existing.get("size_bytes") or 0
                     ),
-                    int(document.get("chunk_size") or existing["chunk_size"]),
-                    int(document.get("chunk_overlap") or existing["chunk_overlap"]),
-                    int(document.get("chunk_count") or len(chunks)),
-                    str(document.get("embedding_model") or ""),
-                    int(document.get("embedding_dimensions") or 0),
-                    int(bool(document.get("indexed"))),
-                    version,
-                    _dump(document.get("pipeline") or []),
-                    timestamp,
-                    str(document_id),
-                    access.fingerprint(),
-                ),
+                    "checksum": str(
+                        document.get("checksum") or existing.get("checksum") or ""
+                    ),
+                    "text": str(document.get("text") or ""),
+                    "metadata": copy.deepcopy(document.get("metadata") or {}),
+                    "chunk_strategy": str(
+                        document.get("chunk_strategy")
+                        or existing.get("chunk_strategy")
+                        or DEFAULT_CHUNK_STRATEGY
+                    ),
+                    "chunk_size": int(
+                        document.get("chunk_size") or existing.get("chunk_size") or DEFAULT_CHUNK_SIZE
+                    ),
+                    "chunk_overlap": int(
+                        document.get("chunk_overlap")
+                        or existing.get("chunk_overlap")
+                        or DEFAULT_CHUNK_OVERLAP
+                    ),
+                    "chunk_count": int(document.get("chunk_count") or len(stored_chunks)),
+                    "embedding_model": str(document.get("embedding_model") or ""),
+                    "embedding_dimensions": int(
+                        document.get("embedding_dimensions") or 0
+                    ),
+                    "indexed": bool(document.get("indexed")),
+                    "version": int(existing.get("version") or 1) + 1,
+                    "pipeline": copy.deepcopy(document.get("pipeline") or []),
+                    "updated_at": timestamp,
+                    "chunks": stored_chunks,
+                }
             )
-            conn.execute(
-                "DELETE FROM playground_document_chunks "
-                "WHERE document_id = ? AND access_fingerprint = ?",
-                (str(document_id), access.fingerprint()),
-            )
-            for chunk in chunks:
-                self._insert_chunk(conn, access, document_id, chunk)
-        return self.get_document(access, document_id, include_chunks=True)
+            self._documents[str(document_id)] = updated
+            self._chunks[str(document_id)] = stored_chunks
+        return self.get_document(access, str(document_id), include_chunks=True)
 
     def delete_document(
         self, access: RetrievalAccess, document_id: str
     ) -> bool:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        with db_connection(self.db_path) as conn:
-            conn.execute(
-                "DELETE FROM playground_document_chunks "
-                "WHERE document_id = ? AND access_fingerprint = ?",
-                (str(document_id), access.fingerprint()),
-            )
-            conn.execute(
-                "DELETE FROM playground_dataset_documents "
-                "WHERE document_id = ? AND access_fingerprint = ?",
-                (str(document_id), access.fingerprint()),
-            )
-            cursor = conn.execute(
-                "DELETE FROM playground_documents "
-                "WHERE id = ? AND access_fingerprint = ?",
-                (str(document_id), access.fingerprint()),
-            )
-        return bool(cursor.rowcount)
+        with self._lock:
+            document = self._documents.get(str(document_id))
+            if (
+                document is None
+                or document.get("access_fingerprint") != access.fingerprint()
+            ):
+                return False
+            self._documents.pop(str(document_id), None)
+            self._chunks.pop(str(document_id), None)
+            for dataset_id, document_ids in list(self._dataset_documents.items()):
+                if str(document_id) in document_ids:
+                    self._dataset_documents[dataset_id] = [
+                        item for item in document_ids if item != str(document_id)
+                    ]
+        return True
 
     def chunks_for_documents(
         self, access: RetrievalAccess, document_ids: Sequence[str]
     ) -> List[Dict[str, Any]]:
         access = ensure_retrieval_access(access)
-        self._ensure()
         chunks: List[Dict[str, Any]] = []
         for document_id in document_ids:
             document = self.get_document(access, document_id)
             if document is None:
                 raise PlaygroundNotFoundError("Selected document was not found.")
-            for chunk in self._chunks_for(access, document_id):
+            for chunk in self._chunks_for(access, str(document_id)):
                 chunk["document_title"] = (
                     document["title"] or document["filename"] or "Unnamed document"
                 )
@@ -463,68 +374,41 @@ class DocumentStore:
     # -- datasets ----------------------------------------------------------
     @staticmethod
     def _dataset_public(
-        row: Mapping[str, Any],
+        dataset: Mapping[str, Any],
         items: Optional[Sequence[Mapping[str, Any]]] = None,
         document_ids: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
-            "id": str(row["id"]),
-            "name": str(row["name"]),
-            "description": str(row["description"] or ""),
-            "kind": str(row["kind"] or "qa"),
-            "version": int(row["version"] or 1),
-            "created_at": str(row["created_at"] or ""),
-            "updated_at": str(row["updated_at"] or ""),
+            "id": str(dataset["id"]),
+            "name": str(dataset["name"]),
+            "description": str(dataset.get("description") or ""),
+            "kind": str(dataset.get("kind") or "qa"),
+            "version": int(dataset.get("version") or 1),
+            "created_at": str(dataset.get("created_at") or ""),
+            "updated_at": str(dataset.get("updated_at") or ""),
         }
         if items is not None:
-            payload["items"] = [dict(item) for item in items]
+            payload["items"] = [copy.deepcopy(dict(item)) for item in items]
             payload["item_count"] = len(payload["items"])
         if document_ids is not None:
             payload["document_ids"] = list(document_ids)
         return payload
 
-    @staticmethod
-    def _item_public(row: Mapping[str, Any]) -> Dict[str, Any]:
-        metadata = _loads(row["metadata"], {})
-        item: Dict[str, Any] = {
-            "id": str(row["id"]),
-            "dataset_id": str(row["dataset_id"]),
-            "ordinal": int(row["ordinal"] or 0),
-            "input": str(row["input"] or ""),
-            "expected": str(row["expected"] or ""),
-            "context": str(row["context"] or ""),
-            "metadata": metadata,
-        }
-        if isinstance(metadata, Mapping):
-            if metadata.get("expected_terms"):
-                item["expected_terms"] = list(metadata["expected_terms"])
-            if metadata.get("document_id"):
-                item["document_id"] = str(metadata["document_id"])
-        return item
-
     def _dataset_items(
         self, access: RetrievalAccess, dataset_id: str
     ) -> List[Dict[str, Any]]:
-        with db_connection(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT * FROM playground_dataset_items "
-                "WHERE dataset_id = ? AND access_fingerprint = ? "
-                "ORDER BY ordinal, id",
-                (str(dataset_id), access.fingerprint()),
-            ).fetchall()
-        return [self._item_public(row) for row in rows]
+        dataset = self._datasets.get(str(dataset_id))
+        if dataset is None or dataset.get("access_fingerprint") != access.fingerprint():
+            return []
+        return copy.deepcopy(self._dataset_items_map.get(str(dataset_id), []))
 
     def _dataset_document_ids(
         self, access: RetrievalAccess, dataset_id: str
     ) -> List[str]:
-        with db_connection(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT document_id FROM playground_dataset_documents "
-                "WHERE dataset_id = ? AND access_fingerprint = ? "
-                "ORDER BY document_id",
-                (str(dataset_id), access.fingerprint()),
-            ).fetchall()
-        return [str(row["document_id"]) for row in rows]
+        dataset = self._datasets.get(str(dataset_id))
+        if dataset is None or dataset.get("access_fingerprint") != access.fingerprint():
+            return []
+        return list(self._dataset_documents.get(str(dataset_id), []))
 
     def create_dataset(
         self,
@@ -537,118 +421,100 @@ class DocumentStore:
         document_ids: Sequence[str] = (),
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        # Validate ownership of attached documents before writing anything.
         for document_id in document_ids:
             if self.get_document(access, document_id) is None:
                 raise PlaygroundNotFoundError("Selected document was not found.")
         timestamp = now_iso()
         dataset_id = f"pg_ds_{uuid.uuid4().hex}"
-        with db_connection(self.db_path) as conn:
-            conn.execute(
-                "INSERT INTO playground_datasets "
-                "(id, access_fingerprint, name, description, kind, version, "
-                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-                (
-                    dataset_id,
-                    access.fingerprint(),
-                    name,
-                    description,
-                    kind,
-                    timestamp,
-                    timestamp,
-                ),
+        stored_items = []
+        for index, item in enumerate(items, start=1):
+            metadata = dict(item.get("metadata") or {})
+            if item.get("expected_terms"):
+                metadata["expected_terms"] = list(item["expected_terms"])
+            if item.get("document_id"):
+                metadata["document_id"] = str(item["document_id"])
+            stored_items.append(
+                {
+                    "id": f"pg_dsitem_{uuid.uuid4().hex}",
+                    "dataset_id": dataset_id,
+                    "ordinal": index,
+                    "input": str(item.get("input") or ""),
+                    "expected": str(item.get("expected") or ""),
+                    "context": str(item.get("context") or ""),
+                    "metadata": metadata,
+                }
             )
-            for index, item in enumerate(items, start=1):
-                metadata = dict(item.get("metadata") or {})
-                if item.get("expected_terms"):
-                    metadata["expected_terms"] = list(item["expected_terms"])
-                if item.get("document_id"):
-                    metadata["document_id"] = str(item["document_id"])
-                conn.execute(
-                    "INSERT INTO playground_dataset_items "
-                    "(id, dataset_id, access_fingerprint, ordinal, input, expected, "
-                    "context, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        f"pg_dsitem_{uuid.uuid4().hex}",
-                        dataset_id,
-                        access.fingerprint(),
-                        index,
-                        str(item.get("input") or ""),
-                        str(item.get("expected") or ""),
-                        str(item.get("context") or ""),
-                        _dump(metadata),
-                    ),
-                )
-            for document_id in document_ids:
-                conn.execute(
-                    "INSERT OR IGNORE INTO playground_dataset_documents "
-                    "(dataset_id, document_id, access_fingerprint) VALUES (?, ?, ?)",
-                    (dataset_id, str(document_id), access.fingerprint()),
-                )
+        with self._lock:
+            self._datasets[dataset_id] = {
+                "id": dataset_id,
+                "access_fingerprint": access.fingerprint(),
+                "name": name,
+                "description": description,
+                "kind": kind,
+                "version": 1,
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+            self._dataset_items_map[dataset_id] = stored_items
+            self._dataset_documents[dataset_id] = [str(item) for item in document_ids]
         return self.get_dataset(access, dataset_id) or {}
 
     def get_dataset(
         self, access: RetrievalAccess, dataset_id: str
     ) -> Optional[Dict[str, Any]]:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        with db_connection(self.db_path) as conn:
-            row = conn.execute(
-                "SELECT * FROM playground_datasets "
-                "WHERE id = ? AND access_fingerprint = ?",
-                (str(dataset_id), access.fingerprint()),
-            ).fetchone()
-        if row is None:
-            return None
-        return self._dataset_public(
-            row,
-            self._dataset_items(access, str(dataset_id)),
-            self._dataset_document_ids(access, str(dataset_id)),
-        )
+        with self._lock:
+            dataset = self._datasets.get(str(dataset_id))
+            if (
+                dataset is None
+                or dataset.get("access_fingerprint") != access.fingerprint()
+            ):
+                return None
+            return self._dataset_public(
+                dataset,
+                self._dataset_items(access, str(dataset_id)),
+                self._dataset_document_ids(access, str(dataset_id)),
+            )
 
     def list_datasets(self, access: RetrievalAccess) -> List[Dict[str, Any]]:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        with db_connection(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT * FROM playground_datasets "
-                "WHERE access_fingerprint = ? ORDER BY updated_at DESC, id DESC",
-                (access.fingerprint(),),
-            ).fetchall()
-        result: List[Dict[str, Any]] = []
-        for row in rows:
-            dataset_id = str(row["id"])
-            result.append(
-                self._dataset_public(
-                    row,
-                    self._dataset_items(access, dataset_id),
-                    self._dataset_document_ids(access, dataset_id),
-                )
+        fingerprint = access.fingerprint()
+        with self._lock:
+            datasets = [
+                dataset
+                for dataset in self._datasets.values()
+                if dataset.get("access_fingerprint") == fingerprint
+            ]
+        datasets.sort(
+            key=lambda item: (str(item.get("updated_at") or ""), str(item.get("id") or "")),
+            reverse=True,
+        )
+        return [
+            self._dataset_public(
+                item,
+                self._dataset_items(access, str(item["id"])),
+                self._dataset_document_ids(access, str(item["id"])),
             )
-        return result
+            for item in datasets
+        ]
 
     def dataset_count(self, access: RetrievalAccess) -> int:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        with db_connection(self.db_path) as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) AS total FROM playground_datasets "
-                "WHERE access_fingerprint = ?",
-                (access.fingerprint(),),
-            ).fetchone()
-        return int(row["total"] or 0)
+        fingerprint = access.fingerprint()
+        return sum(
+            1
+            for dataset in self._datasets.values()
+            if dataset.get("access_fingerprint") == fingerprint
+        )
 
     def document_count(self, access: RetrievalAccess) -> int:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        with db_connection(self.db_path) as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) AS total FROM playground_documents "
-                "WHERE access_fingerprint = ?",
-                (access.fingerprint(),),
-            ).fetchone()
-        return int(row["total"] or 0)
+        fingerprint = access.fingerprint()
+        return sum(
+            1
+            for document in self._documents.values()
+            if document.get("access_fingerprint") == fingerprint
+        )
 
     def attach_dataset_documents(
         self,
@@ -662,35 +528,63 @@ class DocumentStore:
         for document_id in document_ids:
             if self.get_document(access, document_id) is None:
                 raise PlaygroundNotFoundError("Selected document was not found.")
-        with db_connection(self.db_path) as conn:
+        with self._lock:
+            existing = self._dataset_documents.setdefault(str(dataset_id), [])
             for document_id in document_ids:
-                conn.execute(
-                    "INSERT OR IGNORE INTO playground_dataset_documents "
-                    "(dataset_id, document_id, access_fingerprint) VALUES (?, ?, ?)",
-                    (str(dataset_id), str(document_id), access.fingerprint()),
-                )
+                if str(document_id) not in existing:
+                    existing.append(str(document_id))
         return self.get_dataset(access, dataset_id)
 
     def delete_dataset(self, access: RetrievalAccess, dataset_id: str) -> bool:
         access = ensure_retrieval_access(access)
-        self._ensure()
-        with db_connection(self.db_path) as conn:
-            conn.execute(
-                "DELETE FROM playground_dataset_items "
-                "WHERE dataset_id = ? AND access_fingerprint = ?",
-                (str(dataset_id), access.fingerprint()),
+        with self._lock:
+            dataset = self._datasets.get(str(dataset_id))
+            if (
+                dataset is None
+                or dataset.get("access_fingerprint") != access.fingerprint()
+            ):
+                return False
+            self._datasets.pop(str(dataset_id), None)
+            self._dataset_items_map.pop(str(dataset_id), None)
+            self._dataset_documents.pop(str(dataset_id), None)
+        return True
+
+    def delete_all_for_access(self, access: RetrievalAccess) -> Dict[str, int]:
+        access = ensure_retrieval_access(access)
+        fingerprint = access.fingerprint()
+        with self._lock:
+            doc_ids = [
+                doc_id
+                for doc_id, document in self._documents.items()
+                if document.get("access_fingerprint") == fingerprint
+            ]
+            dataset_ids = [
+                ds_id
+                for ds_id, dataset in self._datasets.items()
+                if dataset.get("access_fingerprint") == fingerprint
+            ]
+            chunks_removed = sum(
+                len(self._chunks.pop(doc_id, [])) for doc_id in doc_ids
             )
-            conn.execute(
-                "DELETE FROM playground_dataset_documents "
-                "WHERE dataset_id = ? AND access_fingerprint = ?",
-                (str(dataset_id), access.fingerprint()),
-            )
-            cursor = conn.execute(
-                "DELETE FROM playground_datasets "
-                "WHERE id = ? AND access_fingerprint = ?",
-                (str(dataset_id), access.fingerprint()),
-            )
-        return bool(cursor.rowcount)
+            for doc_id in doc_ids:
+                self._documents.pop(doc_id, None)
+            for ds_id in dataset_ids:
+                self._datasets.pop(ds_id, None)
+                self._dataset_items_map.pop(ds_id, None)
+                self._dataset_documents.pop(ds_id, None)
+            return {
+                "documents": len(doc_ids),
+                "chunks": chunks_removed,
+                "datasets": len(dataset_ids),
+            }
+
+    def snapshot_counts(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "documents": len(self._documents),
+                "chunks": sum(len(items) for items in self._chunks.values()),
+                "datasets": len(self._datasets),
+            }
 
 
 class DocumentService:
@@ -940,6 +834,13 @@ class DocumentService:
             raise PlaygroundNotFoundError("Document not found.")
         return {"document": serialize_document(updated, include_chunks=True)}
 
+    def clear_documents(self, access: RetrievalAccess) -> Dict[str, Any]:
+        """Remove every document, chunk, and dataset in this module scope."""
+
+        access = ensure_retrieval_access(access)
+        removed = self.store.delete_all_for_access(access)
+        return {"cleared": True, "removed": removed, "module_scoped": True}
+
     # -- datasets ----------------------------------------------------------
     def create_dataset(
         self,
@@ -1135,21 +1036,186 @@ class DocumentService:
         }
 
 
+
+
+class SessionDocumentRegistry:
+    """One independent in-memory document collection per session + module."""
+
+    def __init__(self, *, ttl_seconds: int = 3600, max_scopes: int = 256) -> None:
+        self.ttl_seconds = int(ttl_seconds)
+        self.max_scopes = int(max_scopes)
+        self._lock = threading.RLock()
+        self._scopes: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        self._sequence = 0
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [
+            key
+            for key, entry in self._scopes.items()
+            if now - float(entry.get("last_used") or 0.0) > self.ttl_seconds
+        ]
+        for key in expired:
+            self._scopes.pop(key, None)
+        while len(self._scopes) > self.max_scopes:
+            oldest = min(
+                self._scopes.items(),
+                key=lambda item: float(item[1].get("last_used") or 0.0),
+            )[0]
+            self._scopes.pop(oldest, None)
+
+    def for_scope(
+        self,
+        access: RetrievalAccess,
+        *,
+        session_id: str = "",
+        module_id: str = "default",
+    ) -> DocumentService:
+        access = ensure_retrieval_access(access)
+        key = (
+            access.fingerprint(),
+            str(session_id or "default").strip()[:128] or "default",
+            str(module_id or "default").strip()[:80] or "default",
+        )
+        now = time.time()
+        with self._lock:
+            self._prune_locked(now)
+            entry = self._scopes.get(key)
+            if entry is None:
+                service = DocumentService(DocumentStore())
+                entry = {"service": service, "created_at": now}
+                self._scopes[key] = entry
+            entry["last_used"] = now
+            return entry["service"]
+
+    def clear_module(
+        self,
+        access: RetrievalAccess,
+        *,
+        session_id: str = "",
+        module_id: str = "default",
+    ) -> int:
+        access = ensure_retrieval_access(access)
+        key = (
+            access.fingerprint(),
+            str(session_id or "default").strip()[:128] or "default",
+            str(module_id or "default").strip()[:80] or "default",
+        )
+        with self._lock:
+            entry = self._scopes.get(key)
+            if entry is None:
+                return 0
+            removed = entry["service"].store.delete_all_for_access(access)
+            if entry["service"].store.snapshot_counts()["documents"] == 0 and entry["service"].store.snapshot_counts()["datasets"] == 0:
+                self._scopes.pop(key, None)
+            return int(removed.get("documents") or 0)
+
+    def clear_session(
+        self, access: RetrievalAccess, *, session_id: str = ""
+    ) -> int:
+        access = ensure_retrieval_access(access)
+        fingerprint = access.fingerprint()
+        session = str(session_id or "default").strip()[:128] or "default"
+        with self._lock:
+            keys = [
+                key
+                for key in self._scopes
+                if key[0] == fingerprint and key[1] == session
+            ]
+            removed = 0
+            for key in keys:
+                entry = self._scopes.pop(key, None)
+                if entry is not None:
+                    removed += int(entry["service"].store.snapshot_counts()["documents"])
+            return removed
+
+    def counts(
+        self,
+        access: RetrievalAccess,
+        *,
+        session_id: str | None = None,
+    ) -> Dict[str, int]:
+        access = ensure_retrieval_access(access)
+        fingerprint = access.fingerprint()
+        totals = {"documents": 0, "chunks": 0, "datasets": 0}
+        with self._lock:
+            self._prune_locked(time.time())
+            for key, entry in self._scopes.items():
+                if key[0] != fingerprint:
+                    continue
+                if session_id is not None and key[1] != (str(session_id or "default").strip()[:128] or "default"):
+                    continue
+                snapshot = entry["service"].store.snapshot_counts()
+                for name in totals:
+                    totals[name] += int(snapshot.get(name) or 0)
+        return totals
+
+    def clear_all(self) -> None:
+        with self._lock:
+            self._scopes.clear()
+
+    def scope_count(self) -> int:
+        with self._lock:
+            self._prune_locked(time.time())
+            return len(self._scopes)
+
+
+def purge_persisted_document_storage(
+    db_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Drop legacy persistent NEXUS Studio document tables from SQLite."""
+
+    path = Path(db_path) if db_path is not None else get_db_path()
+    report: Dict[str, Any] = {
+        "database": str(path),
+        "tables_dropped": [],
+        "rows_removed": 0,
+    }
+    if not path.exists():
+        return report
+    conn = sqlite3.connect(path)
+    try:
+        existing = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        for table in LEGACY_DOCUMENT_TABLES:
+            if table not in existing:
+                continue
+            try:
+                report["rows_removed"] += int(
+                    conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                )
+            except Exception:
+                pass
+            conn.execute(f'DROP TABLE IF EXISTS "{table}"')
+            report["tables_dropped"].append(table)
+        conn.commit()
+    finally:
+        conn.close()
+    if report["tables_dropped"]:
+        try:
+            conn = sqlite3.connect(path)
+            conn.execute("VACUUM")
+            conn.close()
+        except Exception:
+            pass
+    return report
+
+
+_DEFAULT_REGISTRY = SessionDocumentRegistry()
 _EPHEMERAL_LOCK = threading.Lock()
 _EPHEMERAL_SERVICE: Optional[DocumentService] = None
 
 
 def default_document_service() -> DocumentService:
-    """Process-local document service used when a module is invoked directly."""
+    """Process-local in-memory service for direct module calls."""
 
     global _EPHEMERAL_SERVICE
     with _EPHEMERAL_LOCK:
         if _EPHEMERAL_SERVICE is None:
-            temporary = tempfile.TemporaryDirectory(prefix="nexus-studio-docs-")
-            atexit.register(temporary.cleanup)
-            _EPHEMERAL_SERVICE = DocumentService(
-                DocumentStore(Path(temporary.name) / "documents.sqlite3")
-            )
+            _EPHEMERAL_SERVICE = DocumentService(DocumentStore())
         return _EPHEMERAL_SERVICE
 
 

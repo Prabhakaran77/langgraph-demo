@@ -51,6 +51,7 @@ TOOL_IDS = [
     "infrastructure",
     "analytics",
     "query-transformation",
+    "rag-evaluation",
 ]
 
 LAB_IDS = CORE_LAB_IDS + TOOL_IDS
@@ -106,12 +107,12 @@ def _execute_sync(
 # ---------------------------------------------------------------------------
 
 
-def test_labs_catalog_exposes_all_seventeen_executable_modules(temp_db) -> None:
+def test_labs_catalog_exposes_all_eighteen_executable_modules(temp_db) -> None:
     client = _client()
     response = client.get("/api/playground/labs")
     assert response.status_code == 200
     body = response.json()
-    assert body["count"] == 17
+    assert body["count"] == 18
     assert [lab["id"] for lab in body["labs"]] == LAB_IDS
     for lab in body["labs"]:
         assert lab["label"]
@@ -756,7 +757,7 @@ def test_progress_tracking(temp_db) -> None:
     client = _client()
     initial = client.get("/api/playground/progress").json()
     assert initial["steps"] == list(PROGRESS_STEPS)
-    assert initial["overall"] == {"completed": 0, "total": 136, "ratio": 0.0}
+    assert initial["overall"] == {"completed": 0, "total": 144, "ratio": 0.0}
     assert list(initial["labs"]) == LAB_IDS
 
     recorded = client.post(
@@ -775,8 +776,8 @@ def test_progress_tracking(temp_db) -> None:
     assert lab["completions"]["learn"] == 1
     assert body["progress"]["overall"] == {
         "completed": 3,
-        "total": 136,
-        "ratio": 0.0221,
+        "total": 144,
+        "ratio": 0.0208,
     }
 
     # Repeating a step increments completions without double counting.
@@ -880,7 +881,7 @@ def test_dashboard_totals_progress_failures_performance_and_benchmarks(temp_db) 
         "cancelled": 1,
     }
     assert dash["scope"] == "caller_access"
-    assert len(dash["labs"]) == 17
+    assert len(dash["labs"]) == 18
     memory_lab = next(lab for lab in dash["labs"] if lab["id"] == "memory-knowledge")
     assert memory_lab["run_count"] == 2
     assert memory_lab["succeeded_runs"] == 2
@@ -896,11 +897,11 @@ def test_dashboard_totals_progress_failures_performance_and_benchmarks(temp_db) 
         item["id"] == queued_fail["id"] for item in dash["recent_failures"]
     )
     assert dash["learning_progress"]["overall_completed"] == 2
-    assert dash["learning_progress"]["overall_ratio"] == pytest.approx(2 / 136, abs=1e-4)
+    assert dash["learning_progress"]["overall_ratio"] == pytest.approx(2 / 144, abs=1e-4)
     assert dash["learning_progress"]["overall"] == {
         "completed": 2,
-        "total": 136,
-        "ratio": 0.0147,
+        "total": 144,
+        "ratio": 0.0139,
     }
 
     performance = {row["lab_id"]: row for row in dash["performance"]["latest_by_lab"]}
@@ -920,7 +921,7 @@ def test_dashboard_totals_progress_failures_performance_and_benchmarks(temp_db) 
     assert first["id"] in {
         item["id"] for item in dash["performance"]["recent_succeeded"]
     }
-    assert dash["capabilities"]["labs"] == 17
+    assert dash["capabilities"]["labs"] == 18
     assert dash["capabilities"]["benchmark_reports"] is True
     assert set(dash["capabilities"]["evidence_kinds"]) == set(EVIDENCE_KINDS)
 

@@ -32,6 +32,7 @@ from ...rag.reranking import (
     require_strategy_available,
 )
 from ...rag.settings import RagSettings
+from ...session_context import normalize_session_id
 from ..common import (
     as_bool,
     as_choice,
@@ -1417,6 +1418,8 @@ class RetrievalSessionStore:
         access: RetrievalAccess,
         payload: Mapping[str, Any],
         hits: Sequence[RetrievalHit],
+        *,
+        session_id: str = "",
     ) -> str:
         access = ensure_retrieval_access(access)
         token = f"pg_ret_{uuid.uuid4().hex}"
@@ -1424,6 +1427,7 @@ class RetrievalSessionStore:
         record = {
             "retrieval_id": token,
             "access_fingerprint": access.fingerprint(),
+            "browser_session_id": normalize_session_id(session_id),
             "created_at": now,
             "expires_at": now + self.ttl_seconds,
             "payload": dict(payload),
@@ -1434,15 +1438,23 @@ class RetrievalSessionStore:
             self._sessions[token] = record
         return token
 
-    def get(self, access: RetrievalAccess, retrieval_id: str) -> Dict[str, Any]:
+    def get(
+        self,
+        access: RetrievalAccess,
+        retrieval_id: str,
+        *,
+        session_id: str = "",
+    ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         token = str(retrieval_id or "").strip()
+        expected_session = normalize_session_id(session_id)
         now = time.time()
         with self._lock:
             record = self._sessions.get(token)
             if (
                 record is None
                 or record.get("access_fingerprint") != access.fingerprint()
+                or record.get("browser_session_id") != expected_session
             ):
                 raise PlaygroundNotFoundError("Retrieval session not found.")
             if float(record.get("expires_at") or 0.0) <= now:
@@ -1450,14 +1462,22 @@ class RetrievalSessionStore:
                 raise PlaygroundNotFoundError("Retrieval session expired.")
             return record
 
-    def delete(self, access: RetrievalAccess, retrieval_id: str) -> bool:
+    def delete(
+        self,
+        access: RetrievalAccess,
+        retrieval_id: str,
+        *,
+        session_id: str = "",
+    ) -> bool:
         access = ensure_retrieval_access(access)
         token = str(retrieval_id or "").strip()
+        expected_session = normalize_session_id(session_id)
         with self._lock:
             record = self._sessions.get(token)
             if (
                 record is None
                 or record.get("access_fingerprint") != access.fingerprint()
+                or record.get("browser_session_id") != expected_session
             ):
                 return False
             self._sessions.pop(token, None)

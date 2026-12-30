@@ -1618,6 +1618,25 @@ def create_app(
     )
     app.state.playground = playground
 
+    def _shutdown_studio_sessions() -> None:
+        try:
+            playground.shutdown()
+        except Exception:  # noqa: BLE001 - shutdown must stay best effort
+            pass
+        for lab in (
+            getattr(studio, "rag", None),
+            getattr(studio, "agent_rag", None),
+        ):
+            uploads = getattr(lab, "uploads", None)
+            clear = getattr(uploads, "clear", None)
+            if callable(clear):
+                try:
+                    clear()
+                except Exception:  # noqa: BLE001 - shutdown must stay best effort
+                    pass
+
+    app.router.on_shutdown.append(_shutdown_studio_sessions)
+
     @app.middleware("http")
     async def observe_http(request: Request, call_next: Any) -> Any:
         HTTP_IN_FLIGHT.inc()

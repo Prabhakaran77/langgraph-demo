@@ -24,6 +24,7 @@ import {
   listPlaygroundRuns,
   queryPlaygroundDocument,
   recordPlaygroundProgress,
+  runRagEvaluation,
   deleteRagEngineeringRetrieval,
   rerankRagEngineeringCandidates,
   retrieveRagEngineeringCandidates,
@@ -105,7 +106,10 @@ describe('playground client: reads and lab execution', () => {
     const call = lastCall()
     expect(call.url).toBe('/api/playground/labs/rag-engineering/execute')
     expect(methodOf(call)).toBe('POST')
-    expect(call.init?.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(call.init?.headers).toMatchObject({
+      'Content-Type': 'application/json',
+      'X-Studio-Session-Id': expect.any(String),
+    })
     expect(bodyOf(call)).toEqual(input)
   })
 })
@@ -315,9 +319,13 @@ describe('playground client: errors', () => {
 describe('playground client: documents and datasets', () => {
   it('lists, uploads, inspects, reprocesses, queries, and deletes documents', async () => {
     mockFetch({ documents: [], count: 0 })
-    await listPlaygroundDocuments()
+    await listPlaygroundDocuments('rag-engineering')
     expect(lastCall().url).toBe('/api/playground/documents')
     expect(methodOf(lastCall())).toBe('GET')
+    expect(lastCall().init?.headers).toMatchObject({
+      'X-Studio-Module-Id': 'rag-engineering',
+      'X-Studio-Session-Id': expect.any(String),
+    })
 
     mockFetch({ document: { id: 'doc_1' } })
     await uploadPlaygroundDocument({
@@ -434,5 +442,25 @@ describe('playground client: reranking strategy availability', () => {
       '/api/playground/labs/rag-engineering/rerank-strategies',
     )
     expect(methodOf(lastCall())).toBe('GET')
+  })
+})
+
+
+describe('playground client: RAG Evaluation Playground', () => {
+  it('posts evaluation config to the rag-evaluation lab', async () => {
+    mockFetch({ run: { id: 'run_eval' }, async: false, job: null, fallback_reason: '' })
+    const config = {
+      mode: 'single' as const,
+      query: 'What are the benefits of hybrid search?',
+      expected_documents: 'Hybrid Search Overview',
+      expected_document_ids: ['pg_doc_1'],
+      top_k: 3,
+      document_ids: [],
+      dataset_id: '',
+    }
+    await runRagEvaluation(config)
+    expect(lastCall().url).toBe('/api/playground/labs/rag-evaluation/execute')
+    expect(methodOf(lastCall())).toBe('POST')
+    expect(bodyOf(lastCall())).toEqual({ config, async: false })
   })
 })

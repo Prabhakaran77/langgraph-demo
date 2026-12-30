@@ -12,6 +12,7 @@ from . import (
     memory,
     query_transformation,
     rag,
+    rag_evaluation,
     security,
     tool_explorer,
     tracing,
@@ -30,6 +31,7 @@ TOOL_MODULES: Dict[str, Any] = {
     infrastructure.LAB_ID: infrastructure,
     analytics.LAB_ID: analytics,
     query_transformation.LAB_ID: query_transformation,
+    rag_evaluation.LAB_ID: rag_evaluation,
 }
 
 TOOL_ORDER = tuple(TOOL_MODULES.keys())

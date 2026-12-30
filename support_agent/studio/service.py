@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from ..db import PROJECT_ROOT
 from ..rag.access import RetrievalAccess
 from ..rag.settings import RagSettings
+from ..session_context import set_studio_session_id
 from . import inspector_kb
 from .analytics import inspect_analytics
 from .errors import StudioNotFoundError, StudioRequestError
@@ -498,6 +499,9 @@ def register_studio_routes(
     def context(http_request: Request) -> RetrievalAccess:
         access = resolve_access(http_request)
         enforce_rate_limit(access)
+        set_studio_session_id(
+            http_request.headers.get("X-Studio-Session-Id")
+        )
         return access
 
     @app.get("/api/studio/overview")
