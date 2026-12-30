@@ -19,9 +19,9 @@ BOB = RetrievalAccess(
     tenant_id="demo", principal_id="employee:bob", acl_tags=("employee",)
 )
 
-TANGLISH_QUERY = (
-    "VPN connect aagala. Password correct-ah irukku, but office network "
-    "access panna mudiyala."
+COMPOUND_QUERY = (
+    "VPN connection is not working. My password is correct, but I cannot "
+    "access the office network."
 )
 
 HR_POLICY = """# Employee Leave Policy
@@ -71,9 +71,9 @@ def _run(
     return run
 
 
-def test_real_pipeline_handles_multilingual_compound_query(tmp_path) -> None:
+def test_real_pipeline_handles_compound_query(tmp_path) -> None:
     service = _service(tmp_path)
-    run = _run(service, {"query": TANGLISH_QUERY})
+    run = _run(service, {"query": COMPOUND_QUERY})
     payload = run["result"]["result"]
 
     assert payload["pipeline"]["stage_order"] == STAGE_ORDER
@@ -89,11 +89,11 @@ def test_real_pipeline_handles_multilingual_compound_query(tmp_path) -> None:
 
     # Query Rewriting uses the existing deterministic implementation.
     rewriting = payload["rewriting"]
-    assert rewriting["before"] == TANGLISH_QUERY
+    assert rewriting["before"] == COMPOUND_QUERY
     assert rewriting["method"] == "support_agent.rag.advanced.rewrite_query"
     assert rewriting["transformation_source"] == "deterministic_code"
     assert rewriting["llm_used"] is False
-    assert rewriting["after"] != TANGLISH_QUERY
+    assert rewriting["after"] != COMPOUND_QUERY
     assert "virtual" in rewriting["after"]
     assert "private" in rewriting["after"]
     assert "credential" in rewriting["after"]
@@ -106,7 +106,7 @@ def test_real_pipeline_handles_multilingual_compound_query(tmp_path) -> None:
     }
     assert "virtual" in improvements["vpn"]
     assert "credential" in improvements["password"]
-    assert rewriting["before"] == TANGLISH_QUERY
+    assert rewriting["before"] == COMPOUND_QUERY
 
     # Query Decomposition uses decompose_query plus deterministic clause split.
     decomposition = payload["decomposition"]
@@ -114,9 +114,9 @@ def test_real_pipeline_handles_multilingual_compound_query(tmp_path) -> None:
     assert decomposition["subquery_count"] == 3
     subqueries = decomposition["subqueries"]
     assert [item["subquery"] for item in subqueries] == [
-        "VPN connect aagala",
-        "Password correct-ah irukku",
-        "office network access panna mudiyala",
+        "VPN connection is not working",
+        "My password is correct",
+        "I cannot access the office network",
     ]
     for item in subqueries:
         assert item["why_generated"]
@@ -134,8 +134,8 @@ def test_real_pipeline_handles_multilingual_compound_query(tmp_path) -> None:
     assert agent["llm_call_made"] is False
     assert agent["prompt_sent"] is None
     assert agent["model_response"] is None
-    assert agent["structured_input"]["query"] == TANGLISH_QUERY
-    assert agent["structured_response"]["original"] == TANGLISH_QUERY
+    assert agent["structured_input"]["query"] == COMPOUND_QUERY
+    assert agent["structured_response"]["original"] == COMPOUND_QUERY
     assert "AgenticRagRouter.plan" in agent["tools_invoked"]
     assert "BM25Index.search" in agent["tools_planned_next"]
     assert payload["execution"]["llm_call_made"] is False
@@ -288,7 +288,7 @@ def test_llm_boundary_reports_configuration_without_calling_llm(
         discover_mcp=False,
     )
     service = _service(tmp_path, platform=platform)
-    run = _run(service, {"query": TANGLISH_QUERY})
+    run = _run(service, {"query": COMPOUND_QUERY})
     agent = run["result"]["result"]["llm_agent"]
     assert agent["llm_call_made"] is False
     assert agent["llm_configuration"]["configured"] is True

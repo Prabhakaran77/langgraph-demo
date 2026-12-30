@@ -6,7 +6,6 @@ import type {
   QueryTransformationSubquery,
   QueryTransformationResult,
 } from '../../api/playground'
-import { formatMs, humanizeKey, valueText } from '../../lib/studio'
 import {
   asArray,
   asNumber,
@@ -14,16 +13,25 @@ import {
   asText,
   formatMetricValue,
 } from '../../lib/playground'
+import { formatMs, humanizeKey, valueText } from '../../lib/studio'
+import type { Tone } from '../../lib/studio'
 import { JsonBlock } from './PlaygroundUi'
 import { StudioPill } from './StudioUi'
-import type { Tone } from '../../lib/studio'
 
 function statusTone(status: string): Tone {
   const normalized = String(status || '').toLowerCase()
-  if (normalized === 'completed' || normalized === 'succeeded' || normalized === 'ok') {
+  if (
+    normalized === 'completed' ||
+    normalized === 'succeeded' ||
+    normalized === 'ok'
+  ) {
     return 'ok'
   }
-  if (normalized === 'fallback' || normalized === 'warn' || normalized === 'warning') {
+  if (
+    normalized === 'fallback' ||
+    normalized === 'warn' ||
+    normalized === 'warning'
+  ) {
     return 'warn'
   }
   if (normalized === 'error' || normalized === 'failed') return 'danger'
@@ -33,6 +41,76 @@ function statusTone(status: string): Tone {
 
 function StatusPill({ status }: { status: string }) {
   return <StudioPill tone={statusTone(status)}>{status || 'pending'}</StudioPill>
+}
+
+const STAGE_GUIDE: Record<string, { what: string; why: string }> = {
+  user_query: {
+    what: 'Your question enters the playground exactly as typed.',
+    why: 'It is the source for every transformation and retrieval step that follows.',
+  },
+  query_analysis: {
+    what: 'The query is checked for content words, known domain terms, and clause boundaries.',
+    why: 'The pipeline needs this to decide how to rewrite and split the query.',
+  },
+  query_rewriting: {
+    what: 'The query is normalized into search-friendly terms with related synonyms.',
+    why: 'Search can match related terminology while keeping the original intent.',
+  },
+  query_decomposition: {
+    what: 'The query is split into focused subqueries.',
+    why: 'Each part can be retrieved independently instead of mixing different needs in one search.',
+  },
+  llm_agent_processing: {
+    what: 'A local routing policy decides how the transformed query will be handled.',
+    why: 'The pipeline records whether an AI model is called; this pipeline uses deterministic local code.',
+  },
+  retrieval_for_each_subquery: {
+    what: 'Each subquery searches the documents you are allowed to access.',
+    why: 'Every subquery needs its own supporting evidence before results can be combined.',
+  },
+  result_aggregation: {
+    what: 'Retrieved passages are deduplicated, scored, shortened, and limited to the final result count.',
+    why: 'The final context should contain the strongest unique evidence without duplicates.',
+  },
+  final_output: {
+    what: 'The consolidated retrieval context is assembled as the final result.',
+    why: 'This is the evidence passed to the next stage; no natural-language answer is generated here.',
+  },
+}
+
+function stageSummary(
+  stage: QueryTransformationStage,
+  result: QueryTransformationResult,
+): string {
+  const output = asRecord(stage.output)
+  switch (stage.id) {
+    case 'user_query': {
+      const query = asText(output.query, result.query)
+      return `${query.length} character(s) received`
+    }
+    case 'query_analysis':
+      return `${formatMetricValue(asNumber(output.token_count))} content term(s) · ${formatMetricValue(asNumber(output.clause_markers ? asArray(output.clause_markers).length : 0))} clause marker(s)`
+    case 'query_rewriting': {
+      const added = asArray(output.added_terms).length
+      return added
+        ? `${added} related search term(s) added`
+        : 'Query normalized into search terms'
+    }
+    case 'query_decomposition':
+      return `${formatMetricValue(asNumber(output.subquery_count))} focused subquery/subqueries`
+    case 'llm_agent_processing':
+      return output.llm_call_made
+        ? 'LLM call made'
+        : 'No LLM call · local routing plan'
+    case 'retrieval_for_each_subquery':
+      return `${formatMetricValue(asNumber(output.total_hits))} hit(s) across ${formatMetricValue(asArray(output.per_subquery).length)} subquery/subqueries`
+    case 'result_aggregation':
+      return `${formatMetricValue(asNumber(output.total_hits_collected))} hit(s) → ${formatMetricValue(asNumber(output.unique_hits_before_ranking))} unique → ${formatMetricValue(asArray(output.final_results).length)} final`
+    case 'final_output':
+      return `${formatMetricValue(asNumber(output.final_result_count))} final result(s)`
+    default:
+      return stage.purpose
+  }
 }
 
 function StructuredValue({ value }: { value: unknown }) {
@@ -48,11 +126,7 @@ function StructuredValue({ value }: { value: unknown }) {
   }
   if (Array.isArray(value)) {
     if (!value.length) return <span className="qt-muted">No items.</span>
-    if (
-      value.every(
-        (item) => item === null || typeof item !== 'object',
-      )
-    ) {
+    if (value.every((item) => item === null || typeof item !== 'object')) {
       return (
         <div className="qt-chips">
           {value.map((item, index) => (
@@ -107,183 +181,168 @@ function StructuredValue({ value }: { value: unknown }) {
   )
 }
 
-function StageDetail({
+function StageKeyOutput({
   stage,
-  index,
-  total,
+  result,
 }: {
   stage: QueryTransformationStage
-  index: number
-  total: number
+  result: QueryTransformationResult
 }) {
-  return (
-    <section
-      className="learn-panel qt-stage-detail"
-      aria-label={`Stage details: ${stage.name}`}
-    >
-      <header className="qt-stage-detail__head">
-        <div>
-          <p className="learn-kicker">
-            Stage {index + 1} of {total}
-          </p>
-          <h3>{stage.name}</h3>
-          <p className="qt-purpose">{stage.purpose}</p>
-        </div>
-        <div className="qt-badge-row">
-          <StatusPill status={stage.status} />
-          <StudioPill tone="info">{formatMs(stage.duration_ms)}</StudioPill>
-        </div>
-      </header>
-      <div className="qt-stage-grid">
-        <section className="qt-stage-card" aria-label="Input received">
-          <h4>Input received</h4>
-          <StructuredValue value={stage.input} />
-        </section>
-        <section className="qt-stage-card" aria-label="Processing performed">
-          <h4>Processing performed</h4>
-          <StructuredValue value={stage.processing} />
-        </section>
-        <section className="qt-stage-card" aria-label="Output generated">
-          <h4>Output generated</h4>
-          <StructuredValue value={stage.output} />
-        </section>
-      </div>
-      <details className="studio__details">
-        <summary>Technical payload: input / processing / output</summary>
-        <JsonBlock
-          value={{
-            input: stage.input,
-            processing: stage.processing,
-            output: stage.output,
-          }}
-          label={`Stage ${index + 1} technical payload`}
-        />
-      </details>
-    </section>
-  )
-}
-
-function ArchitectureDiagram({
-  architecture,
-}: {
-  architecture: QueryTransformationResult['architecture']
-}) {
-  const nodes = architecture?.nodes ?? []
-  const edges = architecture?.edges ?? []
-  return (
-    <section
-      className="learn-panel qt-section"
-      aria-label="Architecture diagram"
-    >
-      <header className="learn-panel__head">
-        <div>
-          <h3>Architecture</h3>
-          <p>
-            Actual data flow and component boundaries for this execution.
-            Inactive components are explicitly marked.
-          </p>
-        </div>
-      </header>
-      <div className="qt-architecture__flow" role="list">
-        {nodes.map((node, index) => (
-          <Fragment key={node.id}>
-            <article
-              role="listitem"
-              className={
-                node.active
-                  ? 'qt-arch-node'
-                  : 'qt-arch-node qt-arch-node--inactive'
-              }
-            >
-              <header>
-                <strong>{node.label}</strong>
-                <span
-                  className={
-                    node.active
-                      ? 'qt-arch-state qt-arch-state--active'
-                      : 'qt-arch-state'
-                  }
-                >
-                  {node.active ? 'Active' : 'Not invoked'}
-                </span>
-              </header>
-              <p>{node.detail}</p>
-            </article>
-            {index < nodes.length - 1 ? (
-              <span className="qt-arch-arrow" aria-hidden="true">
-                →
-              </span>
-            ) : null}
-          </Fragment>
-        ))}
-      </div>
-      <details className="studio__details">
-        <summary>Architecture edges and Mermaid source</summary>
-        <ul className="qt-edge-list">
-          {edges.map((edge, index) => (
-            <li key={index}>
-              <code>{edge.source}</code> → <code>{edge.target}</code>
-              {edge.label ? ` (${edge.label})` : ''}
-            </li>
+  const output = asRecord(stage.output)
+  switch (stage.id) {
+    case 'user_query':
+      return (
+        <p className="qt-stage-output-text">
+          {asText(output.query, result.query)}
+        </p>
+      )
+    case 'query_analysis': {
+      const tokens = asArray(output.content_tokens).map((item) =>
+        asText(item),
+      )
+      return (
+        <div className="qt-chips">
+          {tokens.slice(0, 12).map((token, index) => (
+            <span className="qt-chip" key={`${token}-${index}`}>
+              {token}
+            </span>
           ))}
+          {tokens.length > 12 ? (
+            <span className="qt-muted">+{tokens.length - 12} more</span>
+          ) : null}
+        </div>
+      )
+    }
+    case 'query_rewriting': {
+      const added = asArray(output.added_terms).map((item) =>
+        asText(item),
+      )
+      return added.length ? (
+        <div className="qt-chips">
+          {added.slice(0, 12).map((term, index) => (
+            <span className="qt-chip qt-chip--added" key={`${term}-${index}`}>
+              {term}
+            </span>
+          ))}
+        </div>
+      ) : (
+        <p className="qt-muted">
+          No synonym expansion was available; content terms were preserved.
+        </p>
+      )
+    }
+    case 'query_decomposition':
+      return (
+        <p className="qt-stage-output-text">
+          {formatMetricValue(asNumber(output.subquery_count))} focused
+          subquery/subqueries were created for individual retrieval.
+        </p>
+      )
+    case 'llm_agent_processing':
+      return (
+        <div className="qt-stage-output-stack">
+          <p>
+            <strong>LLM call made:</strong>{' '}
+            {output.llm_call_made ? 'Yes' : 'No'}
+          </p>
+          <p className="qt-muted">{asText(output.decision)}</p>
+        </div>
+      )
+    case 'retrieval_for_each_subquery': {
+      const perSubquery = asArray(output.per_subquery)
+      return (
+        <ul className="qt-compact-list">
+          {perSubquery.slice(0, 8).map((raw, index) => {
+            const item = asRecord(raw)
+            return (
+              <li key={index}>
+                <strong>{asText(item.subquery)}</strong> —{' '}
+                {formatMetricValue(asNumber(item.hit_count))} hit(s)
+              </li>
+            )
+          })}
         </ul>
-        <JsonBlock value={architecture?.mermaid ?? ''} label="Mermaid source" />
-      </details>
-    </section>
-  )
+      )
+    }
+    case 'result_aggregation':
+      return (
+        <p className="qt-stage-output-text">
+          {formatMetricValue(asNumber(output.total_hits_collected))} hit(s)
+          collected →{' '}
+          {formatMetricValue(asNumber(output.unique_hits_before_ranking))}{' '}
+          unique → {formatMetricValue(asArray(output.final_results).length)}{' '}
+          selected for the final result.
+        </p>
+      )
+    case 'final_output': {
+      const finalResults = asArray(
+        asRecord(result.aggregation).final_results,
+      )
+      return (
+        <div className="qt-stage-output-stack">
+          <p>
+            <strong>
+              {formatMetricValue(asNumber(output.final_result_count))}
+            </strong>{' '}
+            final result(s) · Answer generated:{' '}
+            <strong>{output.answer_generated ? 'Yes' : 'No'}</strong>
+          </p>
+          {finalResults.length ? (
+            <p className="qt-muted">
+              {asText(asRecord(finalResults[0]).title, 'Untitled document')}
+              {asText(asRecord(finalResults[0]).snippet)
+                ? `: ${asText(asRecord(finalResults[0]).snippet)}`
+                : ''}
+            </p>
+          ) : (
+            <p className="qt-muted">No context was selected.</p>
+          )}
+        </div>
+      )
+    }
+    default:
+      return <p className="qt-stage-output-text">{stage.purpose}</p>
+  }
 }
 
-function RewritingDetails({ result }: { result: QueryTransformationResult }) {
+// ---------------------------------------------------------------------------
+// Technical detail sections (rendered only inside collapsed details)
+// ---------------------------------------------------------------------------
+
+function RewritingTechnical({ result }: { result: QueryTransformationResult }) {
   const rewriting = asRecord(result.rewriting)
   const improvements = asArray(rewriting.terminology_improvements)
   return (
-    <section
-      className="learn-panel qt-section"
-      aria-label="Query Rewriting details"
-    >
-      <header className="learn-panel__head">
+    <section className="qt-technical-section" aria-label="Query Rewriting details">
+      <h4>Query Rewriting</h4>
+      <dl className="qt-kv">
         <div>
-          <h3>Query Rewriting</h3>
-          <p>
-            The deterministic rewriter keeps the original content terms and adds
-            searchable synonyms from the existing catalog.
-          </p>
-        </div>
-        <StudioPill tone="info">Deterministic code</StudioPill>
-      </header>
-      <div className="qt-before-after">
-        <article className="qt-query-box">
-          <h4>Original Query</h4>
-          <p>{asText(rewriting.before)}</p>
-        </article>
-        <span className="qt-before-after__arrow" aria-hidden="true">
-          →
-        </span>
-        <article className="qt-query-box qt-query-box--after">
-          <h4>Rewritten Query</h4>
-          <p>{asText(rewriting.after)}</p>
-        </article>
-      </div>
-      <div className="qt-fact-grid">
-        <div>
-          <span>Why the query was rewritten</span>
-          <p>{asText(rewriting.why_rewritten)}</p>
+          <dt>Original query</dt>
+          <dd>{asText(rewriting.before)}</dd>
         </div>
         <div>
-          <span>How intent was preserved</span>
-          <p>{asText(rewriting.intent_preserved)}</p>
+          <dt>Rewritten query</dt>
+          <dd>{asText(rewriting.after)}</dd>
         </div>
         <div>
-          <span>Transformation source</span>
-          <p>
-            {asText(rewriting.method)} — LLM used:{' '}
+          <dt>Why rewritten</dt>
+          <dd>{asText(rewriting.why_rewritten)}</dd>
+        </div>
+        <div>
+          <dt>Intent preserved</dt>
+          <dd>{asText(rewriting.intent_preserved)}</dd>
+        </div>
+        <div>
+          <dt>Method</dt>
+          <dd>
+            {asText(rewriting.method)} · LLM used:{' '}
             {rewriting.llm_used ? 'yes' : 'no'}
-          </p>
+          </dd>
         </div>
-      </div>
+      </dl>
       {improvements.length ? (
         <div className="qt-improvements">
-          <h4>Terminology improvements</h4>
+          <h5>Terminology improvements</h5>
           {improvements.map((raw, index) => {
             const item = asRecord(raw)
             return (
@@ -318,7 +377,7 @@ function RewritingDetails({ result }: { result: QueryTransformationResult }) {
   )
 }
 
-function DecompositionDetails({
+function DecompositionTechnical({
   result,
   retrievalRevealed,
 }: {
@@ -329,19 +388,15 @@ function DecompositionDetails({
   const subqueries = asArray(decomposition.subqueries)
   return (
     <section
-      className="learn-panel qt-section"
+      className="qt-technical-section"
       aria-label="Query Decomposition details"
     >
-      <header className="learn-panel__head">
-        <div>
-          <h3>Query Decomposition</h3>
-          <p>
-            Method: {asText(decomposition.method, 'decompose_query')} ·{' '}
-            {formatMetricValue(asNumber(decomposition.subquery_count))}{' '}
-            subquery/subqueries
-          </p>
-        </div>
-      </header>
+      <h4>Query Decomposition</h4>
+      <p className="qt-muted">
+        Method: {asText(decomposition.method, 'decompose_query')} ·{' '}
+        {formatMetricValue(asNumber(decomposition.subquery_count))}{' '}
+        subquery/subqueries
+      </p>
       <div className="qt-subquery-grid">
         {subqueries.map((raw, index) => {
           const item = raw as QueryTransformationSubquery
@@ -394,63 +449,57 @@ function DecompositionDetails({
   )
 }
 
-function LlmAgentDetails({ result }: { result: QueryTransformationResult }) {
+function LlmAgentTechnical({ result }: { result: QueryTransformationResult }) {
   const agent = asRecord(result.llm_agent)
   const llmConfig = asRecord(agent.llm_configuration)
   const promptSent = agent.prompt_sent
   const modelResponse = agent.model_response
   return (
-    <section
-      className="learn-panel qt-section"
-      aria-label="LLM and Agent Processing details"
-    >
-      <header className="learn-panel__head">
+    <section className="qt-technical-section" aria-label="LLM and Agent details">
+      <h4>LLM / Agent Processing</h4>
+      <dl className="qt-kv">
         <div>
-          <h3>LLM / Agent Processing</h3>
-          <p>
-            This pipeline uses deterministic agent planning. It reports
-            explicitly when no LLM call is made.
-          </p>
-        </div>
-        <StudioPill tone={agent.llm_call_made ? 'ok' : 'info'}>
-          {agent.llm_call_made ? 'LLM called' : 'No LLM call'}
-        </StudioPill>
-      </header>
-      <div className="qt-fact-grid">
-        <div>
-          <span>Component receiving the query</span>
-          <strong>{asText(agent.component)}</strong>
-          <p>{asText(agent.component_role)}</p>
+          <dt>Component</dt>
+          <dd>{asText(agent.component)}</dd>
         </div>
         <div>
-          <span>LLM call made</span>
-          <strong>{agent.llm_call_made ? 'Yes' : 'No'}</strong>
-          <p>{asText(llmConfig.reason)}</p>
+          <dt>Component role</dt>
+          <dd>{asText(agent.component_role)}</dd>
         </div>
         <div>
-          <span>Agent decision</span>
-          <p>{asText(agent.decision)}</p>
+          <dt>LLM call made</dt>
+          <dd>{agent.llm_call_made ? 'Yes' : 'No'}</dd>
         </div>
         <div>
-          <span>Tools invoked</span>
-          <strong>
+          <dt>LLM availability reason</dt>
+          <dd>{asText(llmConfig.reason)}</dd>
+        </div>
+        <div>
+          <dt>Agent decision</dt>
+          <dd>{asText(agent.decision)}</dd>
+        </div>
+        <div>
+          <dt>Tools invoked</dt>
+          <dd>
             {asArray(agent.tools_invoked)
               .map((item) => asText(item))
               .join(', ') || 'None'}
-          </strong>
-          <p>
-            Planned next:{' '}
+          </dd>
+        </div>
+        <div>
+          <dt>Tools planned next</dt>
+          <dd>
             {asArray(agent.tools_planned_next)
               .map((item) => asText(item))
-              .join(', ') || 'none'}
-          </p>
+              .join(', ') || 'None'}
+          </dd>
         </div>
-      </div>
-      <details className="studio__details" open>
+      </dl>
+      <details className="studio__details">
         <summary>Structured input sent to AgenticRagRouter</summary>
         <JsonBlock value={agent.structured_input} />
       </details>
-      <details className="studio__details" open>
+      <details className="studio__details">
         <summary>AgenticRagRouter structured response</summary>
         <JsonBlock value={agent.structured_response} />
       </details>
@@ -475,30 +524,21 @@ function LlmAgentDetails({ result }: { result: QueryTransformationResult }) {
   )
 }
 
-function RetrievalDetails({
+function RetrievalTechnical({
   result,
-  subqueries,
 }: {
   result: QueryTransformationResult
-  subqueries: QueryTransformationSubquery[]
 }) {
   const retrieval = asRecord(result.retrieval)
   const perSubquery = asArray(retrieval.per_subquery)
   return (
-    <section
-      className="learn-panel qt-section"
-      aria-label="Retrieval for each subquery"
-    >
-      <header className="learn-panel__head">
-        <div>
-          <h3>Retrieval for Each Subquery</h3>
-          <p>
-            {perSubquery.length} retrieval execution(s) · method:{' '}
-            {asText(retrieval.retrieval_method)} · {asText(retrieval.knowledge_source)}{' '}
-            knowledge source
-          </p>
-        </div>
-      </header>
+    <section className="qt-technical-section" aria-label="Retrieval details">
+      <h4>Retrieval for Each Subquery</h4>
+      <p className="qt-muted">
+        {perSubquery.length} retrieval execution(s) · method:{' '}
+        {asText(retrieval.retrieval_method)} · {asText(retrieval.knowledge_source)}{' '}
+        knowledge source
+      </p>
       {perSubquery.map((raw, index) => {
         const item = asRecord(raw)
         const hits = asArray(item.hits)
@@ -562,21 +602,23 @@ function RetrievalDetails({
                 })}
               </ol>
             ) : (
-              <p className="qt-muted">
-                0 results retrieved for this subquery.
-              </p>
+              <p className="qt-muted">0 results retrieved for this subquery.</p>
             )}
           </article>
         )
       })}
-      {!perSubquery.length && subqueries.length ? (
+      {!perSubquery.length ? (
         <p className="qt-muted">No retrieval executions were returned.</p>
       ) : null}
     </section>
   )
 }
 
-function AggregationDetails({ result }: { result: QueryTransformationResult }) {
+function AggregationTechnical({
+  result,
+}: {
+  result: QueryTransformationResult
+}) {
   const aggregation = asRecord(result.aggregation)
   const finalResults = asArray(aggregation.final_results)
   const duplicates = asArray(aggregation.duplicates)
@@ -585,52 +627,40 @@ function AggregationDetails({ result }: { result: QueryTransformationResult }) {
     aggregation.documents_selected_for_next_stage,
   )
   return (
-    <section
-      className="learn-panel qt-section"
-      aria-label="Result Aggregation details"
-    >
-      <header className="learn-panel__head">
+    <section className="qt-technical-section" aria-label="Aggregation details">
+      <h4>Result Aggregation</h4>
+      <dl className="qt-kv">
         <div>
-          <h3>Result Aggregation</h3>
-          <p>{asText(aggregation.label)}</p>
-        </div>
-      </header>
-      <div className="qt-fact-grid">
-        <div>
-          <span>Total hits collected</span>
-          <strong>
-            {formatMetricValue(asNumber(aggregation.total_hits_collected))}
-          </strong>
+          <dt>Total hits collected</dt>
+          <dd>{formatMetricValue(asNumber(aggregation.total_hits_collected))}</dd>
         </div>
         <div>
-          <span>Unique hits before ranking</span>
-          <strong>
+          <dt>Unique hits before ranking</dt>
+          <dd>
             {formatMetricValue(asNumber(aggregation.unique_hits_before_ranking))}
-          </strong>
+          </dd>
         </div>
         <div>
-          <span>Duplicates removed</span>
-          <strong>
-            {formatMetricValue(asNumber(aggregation.duplicates_removed))}
-          </strong>
+          <dt>Duplicates removed</dt>
+          <dd>{formatMetricValue(asNumber(aggregation.duplicates_removed))}</dd>
         </div>
         <div>
-          <span>Final results selected</span>
-          <strong>{formatMetricValue(finalResults.length)}</strong>
-        </div>
-      </div>
-      <div className="qt-fact-grid">
-        <div>
-          <span>Rerank function used</span>
-          <strong>{asText(aggregation.reranking_function)}</strong>
-          <p>{asText(aggregation.reranking_nature)}</p>
+          <dt>Final results selected</dt>
+          <dd>{formatMetricValue(finalResults.length)}</dd>
         </div>
         <div>
-          <span>Compression function used</span>
-          <strong>{asText(aggregation.compression_function)}</strong>
+          <dt>Rerank function</dt>
+          <dd>
+            {asText(aggregation.reranking_function)} —{' '}
+            {asText(aggregation.reranking_nature)}
+          </dd>
         </div>
-      </div>
-      <h4>Operations actually performed</h4>
+        <div>
+          <dt>Compression function</dt>
+          <dd>{asText(aggregation.compression_function)}</dd>
+        </div>
+      </dl>
+      <h5>Operations actually performed</h5>
       <ol className="qt-operations">
         {operations.map((operation, index) => (
           <li key={index}>{asText(operation)}</li>
@@ -642,7 +672,7 @@ function AggregationDetails({ result }: { result: QueryTransformationResult }) {
           <JsonBlock value={duplicates} />
         </details>
       ) : null}
-      <h4>Final consolidated results</h4>
+      <h5>Final consolidated results</h5>
       {finalResults.length ? (
         <ol className="qt-hit-list">
           {finalResults.map((raw, index) => {
@@ -650,7 +680,9 @@ function AggregationDetails({ result }: { result: QueryTransformationResult }) {
             return (
               <li className="qt-hit qt-hit--final" key={index}>
                 <header>
-                  <span className="qt-rank">#{asText(hit.rank, String(index + 1))}</span>
+                  <span className="qt-rank">
+                    #{asText(hit.rank, String(index + 1))}
+                  </span>
                   <strong>{asText(hit.title, 'Untitled document')}</strong>
                   <StudioPill tone="info">
                     score {formatMetricValue(asNumber(hit.score))}
@@ -674,7 +706,7 @@ function AggregationDetails({ result }: { result: QueryTransformationResult }) {
       )}
       {documentsSelected.length ? (
         <>
-          <h4>Documents selected for the next stage</h4>
+          <h5>Documents selected for the next stage</h5>
           <div className="qt-chips">
             {documentsSelected.map((raw, index) => {
               const doc = asRecord(raw)
@@ -687,7 +719,7 @@ function AggregationDetails({ result }: { result: QueryTransformationResult }) {
           </div>
         </>
       ) : null}
-      <h4>Final context text</h4>
+      <h5>Final context text</h5>
       <pre className="qt-context">
         {asText(aggregation.final_context_text, 'No context selected.')}
       </pre>
@@ -695,16 +727,200 @@ function AggregationDetails({ result }: { result: QueryTransformationResult }) {
   )
 }
 
+function SpecializedTechnical({
+  stageId,
+  result,
+  retrievalRevealed,
+}: {
+  stageId: string
+  result: QueryTransformationResult
+  retrievalRevealed: boolean
+}) {
+  if (stageId === 'query_rewriting') {
+    return <RewritingTechnical result={result} />
+  }
+  if (stageId === 'query_decomposition') {
+    return (
+      <DecompositionTechnical
+        result={result}
+        retrievalRevealed={retrievalRevealed}
+      />
+    )
+  }
+  if (stageId === 'llm_agent_processing') {
+    return <LlmAgentTechnical result={result} />
+  }
+  if (stageId === 'retrieval_for_each_subquery') {
+    return <RetrievalTechnical result={result} />
+  }
+  if (stageId === 'result_aggregation') {
+    return <AggregationTechnical result={result} />
+  }
+  return null
+}
+
+function StageDetail({
+  stage,
+  index,
+  total,
+  result,
+  retrievalRevealed,
+}: {
+  stage: QueryTransformationStage
+  index: number
+  total: number
+  result: QueryTransformationResult
+  retrievalRevealed: boolean
+}) {
+  const guide = STAGE_GUIDE[stage.id] ?? {
+    what: stage.purpose,
+    why: stage.purpose,
+  }
+  return (
+    <div
+      className="qt-stage-explain"
+      aria-label={`Stage ${index + 1} details: ${stage.name}`}
+    >
+      <div className="qt-stage-explain__grid">
+        <div className="qt-stage-answer">
+          <span>What is happening</span>
+          <p>{guide.what}</p>
+        </div>
+        <div className="qt-stage-answer">
+          <span>Why</span>
+          <p>{guide.why}</p>
+        </div>
+        <div className="qt-stage-answer qt-stage-answer--output">
+          <span>Output</span>
+          <StageKeyOutput stage={stage} result={result} />
+        </div>
+      </div>
+      <details className="studio__details qt-technical-details">
+        <summary>View Technical Details</summary>
+        <div className="qt-technical-body">
+          <dl className="qt-kv">
+            <div>
+              <dt>Stage</dt>
+              <dd>
+                {index + 1} of {total} · {stage.id}
+              </dd>
+            </div>
+            <div>
+              <dt>Status</dt>
+              <dd>{stage.status}</dd>
+            </div>
+            <div>
+              <dt>Execution time</dt>
+              <dd>{formatMs(stage.duration_ms)}</dd>
+            </div>
+            <div>
+              <dt>Stage purpose</dt>
+              <dd>{stage.purpose}</dd>
+            </div>
+          </dl>
+          <div className="qt-technical-grid">
+            <section>
+              <h4>Input received</h4>
+              <StructuredValue value={stage.input} />
+            </section>
+            <section>
+              <h4>Processing performed</h4>
+              <StructuredValue value={stage.processing} />
+            </section>
+            <section>
+              <h4>Output generated</h4>
+              <StructuredValue value={stage.output} />
+            </section>
+          </div>
+          <SpecializedTechnical
+            stageId={stage.id}
+            result={result}
+            retrievalRevealed={retrievalRevealed}
+          />
+          <details className="studio__details">
+            <summary>Raw stage JSON</summary>
+            <JsonBlock value={stage} label={`Stage ${index + 1} raw payload`} />
+          </details>
+        </div>
+      </details>
+    </div>
+  )
+}
+
+function ArchitectureDiagram({
+  architecture,
+}: {
+  architecture: QueryTransformationResult['architecture']
+}) {
+  const nodes = architecture?.nodes ?? []
+  const edges = architecture?.edges ?? []
+  return (
+    <section className="qt-technical-section" aria-label="Architecture diagram">
+      <h4>Architecture</h4>
+      <p className="qt-muted">
+        Actual data flow and component boundaries.
+Inactive components are marked.
+      </p>
+      <div className="qt-architecture__flow" role="list">
+        {nodes.map((node, index) => (
+          <Fragment key={node.id}>
+            <article
+              role="listitem"
+              className={
+                node.active
+                  ?
+'qt-arch-node'
+                  : 'qt-arch-node qt-arch-node--inactive'
+              }
+            >
+              <header>
+                <strong>{node.label}</strong>
+                <span
+                  className={
+                    node.active
+                      ?
+'qt-arch-state qt-arch-state--active'
+                      : 'qt-arch-state'
+                  }
+                >
+                  {node.active ?
+'Active' : 'Not invoked'}
+                </span>
+              </header>
+              <p>{node.detail}</p>
+            </article>
+            {index < nodes.length - 1 ?
+(
+              <span className="qt-arch-arrow" aria-hidden="true">
+                →
+              </span>
+            ) : null}
+          </Fragment>
+        ))}
+      </div>
+      <details className="studio__details">
+        <summary>Architecture edges and Mermaid source</summary>
+        <ul className="qt-edge-list">
+          {edges.map((edge, index) => (
+            <li key={index}>
+              <code>{edge.source}</code> → <code>{edge.target}</code>
+              {edge.label ?
+` (${edge.label})` : ''}
+            </li>
+          ))}
+        </ul>
+        <JsonBlock value={architecture?.mermaid ??
+''} label="Mermaid source" />
+      </details>
+    </section>
+  )
+}
+
 function ExecutionTrace({ trace }: { trace: PlaygroundTraceStep[] }) {
   if (!trace.length) return null
   return (
-    <section className="learn-panel qt-section" aria-label="Execution trace">
-      <header className="learn-panel__head">
-        <div>
-          <h3>Execution Trace</h3>
-          <p>Recorded stage steps from the actual backend run.</p>
-        </div>
-      </header>
+    <section className="qt-technical-section" aria-label="Execution trace">
+      <h4>Execution Trace</h4>
       <div className="pg-table-scroll">
         <table className="pg-table pg-table--compact">
           <thead>
@@ -725,10 +941,12 @@ function ExecutionTrace({ trace }: { trace: PlaygroundTraceStep[] }) {
                 <td>
                   <StatusPill status={step.status} />
                 </td>
-                <td>{step.evidence_kind ?? '—'}</td>
+                <td>{step.evidence_kind ??
+'—'}</td>
                 <td>
                   {typeof step.duration_ms === 'number'
-                    ? formatMs(step.duration_ms)
+                    ?
+formatMs(step.duration_ms)
                     : '—'}
                 </td>
                 <td>{step.summary}</td>
@@ -772,7 +990,10 @@ export default function QueryTransformationResultView({
   const subqueries = asArray(
     asRecord(result.decomposition).subqueries,
   ) as QueryTransformationSubquery[]
-  const finalRevealed = isRevealed('final_output')
+  const rewriting = asRecord(result.rewriting)
+  const rewritingRevealed = isRevealed('query_rewriting')
+  const decompositionRevealed = isRevealed('query_decomposition')
+  const retrievalRevealed = isRevealed('retrieval_for_each_subquery')
   if (!activeStage) return null
   return (
     <div className="qt-results">
@@ -802,80 +1023,121 @@ export default function QueryTransformationResultView({
             ) : null}
           </div>
         </header>
-        <div className="qt-stages" role="list">
+        <ol className="qt-flow" aria-label="Eight-stage query transformation pipeline">
           {stages.map((stage, index) => {
             const revealed = index < revealedCount
             const active = stage.id === activeStage.id
-            const className = [
-              'qt-stage',
-              !revealed ? 'qt-stage--pending' : '',
-              active ? 'qt-stage--active' : '',
-              revealed ? `qt-stage--${statusTone(stage.status)}` : '',
+            const itemClassName = [
+              'qt-flow__item',
+              active ? 'qt-flow__item--active' : '',
+              !revealed ? 'qt-flow__item--pending' : '',
+              revealed ? `qt-flow__item--${statusTone(stage.status)}` : '',
             ]
               .filter(Boolean)
               .join(' ')
             return (
-              <Fragment key={stage.id}>
+              <li className={itemClassName} key={stage.id}>
                 <button
                   type="button"
-                  role="listitem"
-                  className={className}
+                  className="qt-flow__head"
                   disabled={!revealed}
+                  aria-expanded={active}
                   aria-current={active ? 'step' : undefined}
                   onClick={() => onSelectStage(stage.id)}
                 >
-                  <span className="qt-stage__num">{index + 1}</span>
-                  <span className="qt-stage__body">
-                    <strong>{stage.name}</strong>
-                    <small>
+                  <span className="qt-flow__num">{index + 1}</span>
+                  <span className="qt-flow__main">
+                    <span className="qt-flow__title">
+                      <strong>{stage.name}</strong>
+                      <StatusPill status={revealed ? stage.status : 'pending'} />
+                    </span>
+                    <span className="qt-flow__summary">
                       {revealed
-                        ? `${stage.status} · ${formatMs(stage.duration_ms)}`
-                        : 'Pending'}
-                    </small>
+                        ? stageSummary(stage, result)
+                        : 'Waiting to run…'}
+                    </span>
+                  </span>
+                  <span className="qt-flow__chevron" aria-hidden="true">
+                    {active ? '▴' : '▾'}
                   </span>
                 </button>
+                {active && revealed ? (
+                  <StageDetail
+                    stage={stage}
+                    index={index}
+                    total={total}
+                    result={result}
+                    retrievalRevealed={retrievalRevealed}
+                  />
+                ) : null}
                 {index < stages.length - 1 ? (
-                  <span className="qt-stage-arrow" aria-hidden="true">
+                  <span className="qt-flow__arrow" aria-hidden="true">
                     ↓
                   </span>
                 ) : null}
-              </Fragment>
+              </li>
             )
           })}
+        </ol>
+      </section>
+
+      <section
+        className="learn-panel qt-query-focus"
+        aria-label="Query transformation overview"
+      >
+        <header className="learn-panel__head">
+          <div>
+            <h3>Query Transformation</h3>
+            <p>Original query → searchable rewrite → focused subqueries.</p>
+          </div>
+        </header>
+        {rewritingRevealed ? (
+          <div className="qt-before-after">
+            <article className="qt-query-box">
+              <h4>Original Query</h4>
+              <p>{asText(rewriting.before, result.query)}</p>
+            </article>
+            <span className="qt-before-after__arrow" aria-hidden="true">
+              →
+            </span>
+            <article className="qt-query-box qt-query-box--after">
+              <h4>Rewritten Query</h4>
+              <p>{asText(rewriting.after)}</p>
+            </article>
+          </div>
+        ) : (
+          <p className="qt-muted">
+            The rewritten query will appear after the Query Rewriting stage.
+          </p>
+        )}
+        <div className="qt-query-focus__subqueries">
+          <h4>Decomposed Subqueries</h4>
+          {decompositionRevealed ? (
+            subqueries.length ? (
+              <ol className="qt-subquery-summary-list">
+                {subqueries.map((raw, index) => {
+                  const item = raw as QueryTransformationSubquery
+                  return (
+                    <li key={index}>
+                      <span className="qt-rank">#{item.index}</span>
+                      <span>{item.subquery}</span>
+                    </li>
+                  )
+                })}
+              </ol>
+            ) : (
+              <p className="qt-muted">No subqueries were produced.</p>
+            )
+          ) : (
+            <p className="qt-muted">
+              Subqueries will appear after the Query Decomposition stage.
+            </p>
+          )}
         </div>
       </section>
 
-      {activeStage ? (
-        <StageDetail stage={activeStage} index={activeIndex} total={total} />
-      ) : null}
-
-      {result.rewriting && isRevealed('query_rewriting') ? (
-        <RewritingDetails result={result} />
-      ) : null}
-      {result.decomposition && isRevealed('query_decomposition') ? (
-        <DecompositionDetails
-          result={result}
-          retrievalRevealed={isRevealed('retrieval_for_each_subquery')}
-        />
-      ) : null}
-      {result.llm_agent && isRevealed('llm_agent_processing') ? (
-        <LlmAgentDetails result={result} />
-      ) : null}
-      {result.retrieval && isRevealed('retrieval_for_each_subquery') ? (
-        <RetrievalDetails result={result} subqueries={subqueries} />
-      ) : null}
-      {result.aggregation && isRevealed('result_aggregation') ? (
-        <AggregationDetails result={result} />
-      ) : null}
-      {result.architecture ? (
-        <ArchitectureDiagram architecture={result.architecture} />
-      ) : null}
-      {trace.length ? <ExecutionTrace trace={trace} /> : null}
       {warnings.length ? (
-        <section
-          className="learn-panel qt-section"
-          aria-label="Warnings"
-        >
+        <section className="learn-panel qt-section" aria-label="Warnings">
           <header className="learn-panel__head">
             <div>
               <h3>Warnings and fallbacks</h3>
@@ -888,42 +1150,14 @@ export default function QueryTransformationResultView({
           </ul>
         </section>
       ) : null}
-      {finalRevealed ? (
-        <section className="learn-panel qt-section" aria-label="Final Output">
-          <header className="learn-panel__head">
-            <div>
-              <h3>Final Output</h3>
-              <p>{asText(asRecord(result.final_output).note)}</p>
-            </div>
-            <StudioPill tone="info">
-              Answer generated:{' '}
-              {asRecord(result.final_output).answer_generated ? 'yes' : 'no'}
-            </StudioPill>
-          </header>
-          <div className="qt-fact-grid">
-            <div>
-              <span>Final results</span>
-              <strong>
-                {formatMetricValue(
-                  asNumber(asRecord(result.final_output).final_result_count),
-                )}
-              </strong>
-            </div>
-            <div>
-              <span>LLM call made</span>
-              <strong>
-                {asRecord(result.final_output).llm_call_made ? 'Yes' : 'No'}
-              </strong>
-            </div>
-          </div>
-          <pre className="qt-context">
-            {asText(
-              asRecord(result.final_output).final_context_text,
-              'No context selected.',
-            )}
-          </pre>
-        </section>
-      ) : null}
+
+      <details className="studio__details qt-global-details">
+        <summary>View Architecture &amp; Execution Trace</summary>
+        <div className="qt-global-details__body">
+          <ArchitectureDiagram architecture={result.architecture} />
+          {trace.length ? <ExecutionTrace trace={trace} /> : null}
+        </div>
+      </details>
     </div>
   )
 }

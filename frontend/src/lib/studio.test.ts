@@ -32,6 +32,7 @@ describe('STUDIO_MODULES', () => {
     expect(ids).toEqual([
       'rag',
       'rag-engineering',
+      'query-transformation',
       'dashboard',
       'llm-internals',
       'agent-engineering',
@@ -47,14 +48,15 @@ describe('STUDIO_MODULES', () => {
       'tracing',
       'infrastructure',
       'analytics',
-      'query-transformation',
     ])
     expect(STUDIO_MODULE_ORDER).toEqual(ids)
     expect(new Set(ids).size).toBe(18)
     expect(ids[0]).toBe('rag')
     expect(ids[1]).toBe('rag-engineering')
+    expect(ids[2]).toBe('query-transformation')
     expect(STUDIO_MODULES[0].label).toBe('RAG Studio')
     expect(STUDIO_MODULES[1].label).toBe('Reranking')
+    expect(STUDIO_MODULES[2].label).toBe('Query Transformation Playground')
     for (const module of STUDIO_MODULES) {
       expect(module.label.length).toBeGreaterThan(0)
       expect(module.description.length).toBeGreaterThan(0)

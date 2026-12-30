@@ -38,6 +38,7 @@ JOB_KIND = "playground.execute"
 MODULE_NAV_ORDER = (
     "rag",
     "rag-engineering",
+    "query-transformation",
     "dashboard",
     "llm-internals",
     "agent-engineering",
@@ -53,7 +54,6 @@ MODULE_NAV_ORDER = (
     "tracing",
     "infrastructure",
     "analytics",
-    "query-transformation",
 )
 MAX_COMPARE_ITEMS = 4
 MIN_COMPARE_ITEMS = 2

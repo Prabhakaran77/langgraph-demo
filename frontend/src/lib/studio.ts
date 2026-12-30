@@ -34,6 +34,7 @@ export interface StudioModuleDefinition {
 export const STUDIO_MODULE_ORDER: readonly StudioModuleId[] = [
   'rag',
   'rag-engineering',
+  'query-transformation',
   'dashboard',
   'llm-internals',
   'agent-engineering',
@@ -49,7 +50,6 @@ export const STUDIO_MODULE_ORDER: readonly StudioModuleId[] = [
   'tracing',
   'infrastructure',
   'analytics',
-  'query-transformation',
 ]
 
 const STUDIO_MODULE_DEFINITIONS: Record<

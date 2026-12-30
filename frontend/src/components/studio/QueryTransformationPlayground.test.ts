@@ -55,16 +55,16 @@ const STAGES: QueryTransformationStage[] = [
 
 const RESULT: QueryTransformationResult = {
   query:
-    'VPN connect aagala. Password correct-ah irukku, but office network access panna mudiyala.',
+    'VPN connection is not working. My password is correct, but I cannot access the office network.',
   pipeline: {
     stage_order: STAGES.map((item) => item.id),
     stages: STAGES,
   },
   rewriting: {
     before:
-      'VPN connect aagala. Password correct-ah irukku, but office network access panna mudiyala.',
+      'VPN connection is not working. My password is correct, but I cannot access the office network.',
     after:
-      'vpn virtual private network tunnel connect aagala password credential login correct-ah irukku office access panna mudiyala',
+      'vpn virtual private network tunnel connection working password credential login correct cannot access office network',
     method: 'support_agent.rag.advanced.rewrite_query',
     llm_used: false,
     why_rewritten:
@@ -84,8 +84,8 @@ const RESULT: QueryTransformationResult = {
     subqueries: [
       {
         index: 1,
-        subquery: 'VPN connect aagala',
-        search_query: 'vpn virtual private network tunnel connect aagala',
+        subquery: 'VPN connection is not working',
+        search_query: 'vpn virtual private network tunnel connection working',
         why_generated:
           'Separated from a compound query at a sentence/contrast boundary so it can be retrieved independently.',
  information_goal:
@@ -98,8 +98,8 @@ const RESULT: QueryTransformationResult = {
       },
       {
         index: 2,
-        subquery: 'Password correct-ah irukku',
-        search_query: 'password credential login correct-ah irukku',
+        subquery: 'My password is correct',
+        search_query: 'password credential login correct',
         why_generated:
           'Separated from a compound query at a sentence/contrast boundary so it can be retrieved independently.',
         information_goal:
@@ -112,8 +112,8 @@ const RESULT: QueryTransformationResult = {
       },
       {
         index: 3,
-        subquery: 'office network access panna mudiyala',
-        search_query: 'office network access panna mudiyala',
+        subquery: 'I cannot access the office network',
+        search_query: 'I cannot access the office network',
         why_generated:
           'Separated from a compound query at a sentence/contrast boundary so it can be retrieved independently.',
         information_goal:
@@ -139,15 +139,15 @@ const RESULT: QueryTransformationResult = {
     },
     structured_input: {
       query:
-        'VPN connect aagala. Password correct-ah irukku, but office network access panna mudiyala.',
+        'VPN connection is not working. My password is correct, but I cannot access the office network.',
       history: [],
       graph_enabled: true,
     },
     structured_response: {
       original:
-        'VPN connect aagala. Password correct-ah irukku, but office network access panna mudiyala.',
+        'VPN connection is not working. My password is correct, but I cannot access the office network.',
       queries: [
-        'VPN connect aagala. Password correct-ah irukku, but office network access panna mudiyala.',
+        'VPN connection is not working. My password is correct, but I cannot access the office network.',
       ],
       rewritten: false,
       decomposed: false,
@@ -171,8 +171,8 @@ const RESULT: QueryTransformationResult = {
     per_subquery: [
       {
         index: 1,
-        subquery: 'VPN connect aagala',
-        search_query: 'vpn virtual private network tunnel connect aagala',
+        subquery: 'VPN connection is not working',
+        search_query: 'vpn virtual private network tunnel connection working',
         retrieval_method: 'BM25 (support_agent.rag.advanced.BM25Index)',
         status: 'completed',
         duration_ms: 0.4,
@@ -196,8 +196,8 @@ const RESULT: QueryTransformationResult = {
       },
       {
         index: 2,
-        subquery: 'Password correct-ah irukku',
-        search_query: 'password credential login correct-ah irukku',
+        subquery: 'My password is correct',
+        search_query: 'password credential login correct',
         retrieval_method: 'BM25 (support_agent.rag.advanced.BM25Index)',
         status: 'completed',
         duration_ms: 0.2,
@@ -371,122 +371,150 @@ describe('QueryTransformationPlayground', () => {
   })
 })
 
+function renderResultView(
+  activeStageId: string,
+  overrides: Partial<{
+    revealedCount: number
+    autoRun: boolean
+    warnings: string[]
+    trace: PlaygroundTraceStep[]
+  }> = {},
+): { html: string; visible: string } {
+  const html = renderToStaticMarkup(
+    createElement(QueryTransformationResultView, {
+      result: RESULT,
+      trace: overrides.trace ?? TRACE,
+      warnings: overrides.warnings ?? [],
+      revealedCount: overrides.revealedCount ?? 8,
+      activeStageId,
+      onSelectStage: () => undefined,
+      onRevealNext: () => undefined,
+      autoRun: overrides.autoRun ?? true,
+    }),
+  )
+  return { html, visible: visibleText(html) }
+}
+
 describe('QueryTransformationResultView', () => {
-  it('renders the stage pipeline, active stage details, and technical payloads', () => {
-    const html = renderToStaticMarkup(
-      createElement(QueryTransformationResultView, {
-        result: RESULT,
-        trace: TRACE,
-        warnings: [],
-        revealedCount: 8,
-        activeStageId: 'query_rewriting',
-        onSelectStage: () => undefined,
-        onRevealNext: () => undefined,
-        autoRun: true,
-      }),
-    )
-    const visible = visibleText(html)
+  it('renders all eight stages with concise summaries and one active explanation', () => {
+    const { html, visible } = renderResultView('query_rewriting')
 
     expect(visible).toContain('8 of 8 stages revealed')
     expect(visible).toContain('Complete')
     for (const item of STAGES) {
       expect(visible).toContain(item.name)
     }
-    expect(visible).toContain('Stage 3 of 8')
-    expect(visible).toContain('Purpose of Query Rewriting.')
-    expect(visible).toContain('Input received')
-    expect(visible).toContain('Processing performed')
-    expect(visible).toContain('Output generated')
-    expect(visible).toContain('completed')
-    expect(visible).toContain('Technical payload: input / processing / output')
-    expect(html).toContain('aria-current="step"')
-  })
-  it('renders rewriting, decomposition, LLM boundary, retrieval, aggregation, architecture, trace, and final output', () => {
-    const visible = visibleText(
-      renderToStaticMarkup(
-        createElement(QueryTransformationResultView, {
-          result: RESULT,
-          trace: TRACE,
-          warnings: ['Sample warning for fallback visualization.'],
-          revealedCount: 8,
-          activeStageId: 'query_decomposition',
-          onSelectStage: () => undefined,
-          onRevealNext: () => undefined,
-          autoRun: true,
-        }),
-      ),
+    expect(visible).toContain(
+      'The query is normalized into search-friendly terms with related synonyms.',
     )
+    expect(visible).toContain('What is happening')
+    expect(visible).toContain('Why')
+    expect(visible).toContain('Output')
+    expect(visible).toContain('View Technical Details')
+    expect(visible.match(/What is happening/g) ?? []).toHaveLength(1)
+    expect(html).toContain('aria-current="step"')
+    expect(html).toContain(
+      '<details class="studio__details qt-technical-details"><summary>View Technical Details</summary>',
+    )
+    // Inactive stage technical sections are not shown in the default view.
+    expect(visible).not.toContain('Why generated')
+    expect(visible).not.toContain('score 0.51')
+  })
+
+  it('keeps the query transformation focus visible at the top level', () => {
+    const { visible } = renderResultView('user_query')
+    expect(visible).toContain('Query Transformation')
     expect(visible).toContain('Original Query')
     expect(visible).toContain('Rewritten Query')
-    expect(visible).toContain('Why the query was rewritten')
-    expect(visible).toContain('How intent was preserved')
-    expect(visible).toContain('Terminology improvements')
-    expect(visible).toContain('virtual')
-    expect(visible).toContain('credential')
-    expect(visible).toContain('Query Decomposition')
-    expect(visible).toContain('Why generated')
-    expect(visible).toContain('Information being retrieved')
+    expect(visible).toContain('Decomposed Subqueries')
+    expect(visible).toContain('VPN connection is not working')
     expect(visible).toContain(
+      'vpn virtual private network tunnel connection working password credential login correct cannot access office network',
+    )
+    expect(visible).toContain('My password is correct')
+    expect(visible).toContain('I cannot access the office network')
+
+    const early = renderResultView('user_query', { revealedCount: 1 })
+    expect(early.visible).toContain(
+      'The rewritten query will appear after the Query Rewriting stage.',
+    )
+    expect(early.visible).toContain(
+      'Subqueries will appear after the Query Decomposition stage.',
+    )
+  })
+
+  it('moves rewriting, decomposition, LLM, retrieval, and aggregation internals into technical details', () => {
+    const rewriting = renderResultView('query_rewriting').visible
+    expect(rewriting).toContain('Why rewritten')
+    expect(rewriting).toContain('Intent preserved')
+    expect(rewriting).toContain('Terminology improvements')
+    expect(rewriting).toContain('virtual')
+    expect(rewriting).toContain('credential')
+    expect(rewriting).toContain('Removed filler or punctuation tokens:')
+    expect(rewriting).toContain('Raw stage JSON')
+    expect(rewriting).toContain('Stage 3 raw payload')
+
+    const decomposition = renderResultView('query_decomposition').visible
+    expect(decomposition).toContain('Why generated')
+    expect(decomposition).toContain('Information being retrieved')
+    expect(decomposition).toContain('Search query used')
+    expect(decomposition).toContain('Retrieval status')
+    expect(decomposition).toContain(
       'Network connectivity troubleshooting and connection requirements.',
     )
-    expect(visible).toContain('LLM / Agent Processing')
-    expect(visible).toContain('No LLM call')
-    expect(visible).toContain(
-      'An LLM model is available in the runtime, but this pipeline uses deterministic code and does not invoke it.',
-    )
-    expect(visible).toContain(
-      'No prompt was sent because no LLM call was made in this pipeline.',
-    )
-    expect(visible).toContain(
-      'No model response exists because no LLM call was made.',
-    )
-    expect(visible).toContain('Structured input sent to AgenticRagRouter')
-    expect(visible).toContain('AgenticRagRouter structured response')
-    expect(visible).toContain('Retrieval for Each Subquery')
-    expect(visible).toContain(
-      'BM25 (support_agent.rag.advanced.BM25Index)',
-    )
-    expect(visible).toContain('score 0.51')
-    expect(visible).toContain('sample-product-handbook.md')
-    expect(visible).toContain(
+
+    const llm = renderResultView('llm_agent_processing').visible
+    expect(llm).toContain('LLM / Agent Processing')
+    expect(llm).toContain('LLM call made')
+    expect(llm).toContain('No prompt was sent because no LLM call was made in this pipeline.')
+    expect(llm).toContain('No model response exists because no LLM call was made.')
+    expect(llm).toContain('Structured input sent to AgenticRagRouter')
+    expect(llm).toContain('AgenticRagRouter structured response')
+
+    const retrieval = renderResultView('retrieval_for_each_subquery').visible
+    expect(retrieval).toContain('Retrieval for Each Subquery')
+    expect(retrieval).toContain('BM25 (support_agent.rag.advanced.BM25Index)')
+    expect(retrieval).toContain('score 0.51')
+    expect(retrieval).toContain('sample-product-handbook.md')
+    expect(retrieval).toContain(
       'If sync stops, check your network connection, confirm that the workspace storage quota is not full, and restart the desktop app.',
     )
-    expect(visible).toContain('0 results retrieved for this subquery.')
-    expect(visible).toContain('Result Aggregation')
-    expect(visible).toContain('Duplicates removed')
-    expect(visible).toContain('rerank_hits(original_query)')
-    expect(visible).toContain('compress_hits(query, max_chars=1200)')
-    expect(visible).toContain('Final consolidated results')
-    expect(visible).toContain('[1] Nimbus Notes Product Handbook (synthetic sample)')
+    expect(retrieval).toContain('0 results retrieved for this subquery.')
+
+    const aggregation = renderResultView('result_aggregation').visible
+    expect(aggregation).toContain('Operations actually performed')
+    expect(aggregation).toContain('rerank_hits(original_query)')
+    expect(aggregation).toContain('compress_hits(query, max_chars=1200)')
+    expect(aggregation).toContain('Final consolidated results')
+    expect(aggregation).toContain(
+      '[1] Nimbus Notes Product Handbook (synthetic sample)',
+    )
+  })
+
+  it('keeps architecture, execution trace, warnings, and final output accessible', () => {
+    const { visible } = renderResultView('final_output', {
+      warnings: ['Sample warning for fallback visualization.'],
+    })
+    expect(visible).toContain('Answer generated: No')
+    expect(visible).toContain('Sample warning for fallback visualization.')
+    expect(visible).toContain('View Architecture & Execution Trace')
     expect(visible).toContain('Architecture')
-    expect(visible).toContain('User')
     expect(visible).toContain('Query Transformation Pipeline')
     expect(visible).toContain('LLM or Agent')
     expect(visible).toContain('Not invoked')
     expect(visible).toContain('Execution Trace')
     expect(visible).toContain('retrieval_for_each_subquery')
-    expect(visible).toContain('Sample warning for fallback visualization.')
-    expect(visible).toContain('Final Output')
-    expect(visible).toContain('Answer generated: no')
   })
+
   it('offers manual Next Stage progression when auto-run is off', () => {
-    const visible = visibleText(
-      renderToStaticMarkup(
-        createElement(QueryTransformationResultView, {
-          result: RESULT,
-          trace: [],
-          warnings: [],
-          revealedCount: 2,
-          activeStageId: 'query_analysis',
-          onSelectStage: () => undefined,
-          onRevealNext: () => undefined,
-          autoRun: false,
-        }),
-      ),
-    )
+    const { visible } = renderResultView('query_analysis', {
+      revealedCount: 2,
+      autoRun: false,
+    })
     expect(visible).toContain('2 of 8 stages revealed')
     expect(visible).toContain('Use Next Stage to continue the walkthrough.')
     expect(visible).toContain('Next Stage')
     expect(visible).toContain('In progress')
+    expect(visible).toContain('Waiting to run…')
   })
 })

@@ -650,6 +650,7 @@ def test_http_modules_catalog_and_document_dataset_lifecycle(temp_db) -> None:
     expected_order = [
         "rag",
         "rag-engineering",
+        "query-transformation",
         "dashboard",
         "llm-internals",
         "agent-engineering",
@@ -665,7 +666,6 @@ def test_http_modules_catalog_and_document_dataset_lifecycle(temp_db) -> None:
         "tracing",
         "infrastructure",
         "analytics",
-        "query-transformation",
     ]
     assert [item["id"] for item in body["modules"]] == expected_order
     dashboard_entry = next(
@@ -679,7 +679,8 @@ def test_http_modules_catalog_and_document_dataset_lifecycle(temp_db) -> None:
     )
     assert body["modules"][0]["label"] == "RAG Studio"
     assert body["modules"][1]["label"] == "Reranking"
-    assert body["modules"][-1]["label"] == "Query Transformation Playground"
+    assert body["modules"][2]["label"] == "Query Transformation Playground"
+    assert len({item["id"] for item in body["modules"]}) == 18
 
     uploaded = client.post(
         "/api/playground/documents",

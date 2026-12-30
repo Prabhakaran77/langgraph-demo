@@ -6,10 +6,10 @@ export interface QueryTransformationSample {
 
 export const QUERY_TRANSFORMATION_SAMPLES: QueryTransformationSample[] = [
   {
-    id: 'tanglish-network',
-    label: 'Connection issue (Tanglish example)',
+    id: 'connection-issue',
+    label: 'Connection issue (sample)',
     query:
-      'VPN connect aagala. Password correct-ah irukku, but office network access panna mudiyala.',
+      'VPN connection is not working. My password is correct, but I cannot access the office network.',
   },
   {
     id: 'billing-sync',

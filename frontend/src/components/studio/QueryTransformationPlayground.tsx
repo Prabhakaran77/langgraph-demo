@@ -10,7 +10,7 @@ import { QUERY_TRANSFORMATION_SAMPLES } from '../../lib/queryTransformationSampl
 import { InlineError } from './StudioUi'
 import QueryTransformationResultView from './QueryTransformationResultView'
 
-const REVEAL_INTERVAL_MS = 420
+const REVEAL_INTERVAL_MS = 550
 const DEFAULT_SAMPLE = QUERY_TRANSFORMATION_SAMPLES[0]
 
 export default function QueryTransformationPlayground() {
