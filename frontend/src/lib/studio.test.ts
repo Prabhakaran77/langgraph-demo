@@ -25,10 +25,17 @@ import {
 } from './studio'
 
 describe('STUDIO_MODULES', () => {
-  it('defines the ten requested modules exactly once', () => {
+  it('defines the dashboard, six playground labs, and ten legacy modules exactly once', () => {
     const ids = STUDIO_MODULES.map((module) => module.id)
 
     expect(ids).toEqual([
+      'dashboard',
+      'llm-internals',
+      'rag-engineering',
+      'agent-engineering',
+      'evaluation-optimization',
+      'memory-knowledge',
+      'infrastructure-performance',
       'rag',
       'workflow',
       'tools',
@@ -40,7 +47,7 @@ describe('STUDIO_MODULES', () => {
       'infrastructure',
       'analytics',
     ])
-    expect(new Set(ids).size).toBe(10)
+    expect(new Set(ids).size).toBe(17)
     for (const module of STUDIO_MODULES) {
       expect(module.label.length).toBeGreaterThan(0)
       expect(module.description.length).toBeGreaterThan(0)

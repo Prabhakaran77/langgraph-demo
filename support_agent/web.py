@@ -81,6 +81,8 @@ from .platform.providers import (
 )
 from .platform.services import PlatformServices
 from .platform.sessions import SessionAccessError, create_session_store
+from .playground.routes import register_playground_routes
+from .playground.service import PlaygroundService
 from .prompts import prompt_set_for_profile
 from .public_payloads import (
     CONTENT_CHARS,
@@ -1610,6 +1612,11 @@ def create_app(
     )
     app.state.studio = studio
     app.state.traces = studio.traces
+    playground = PlaygroundService(
+        runtime=runtime,
+        platform=getattr(runtime, "platform", None),
+    )
+    app.state.playground = playground
 
     @app.middleware("http")
     async def observe_http(request: Request, call_next: Any) -> Any:
@@ -1726,6 +1733,12 @@ def create_app(
     register_studio_routes(
         app,
         studio,
+        resolve_access=resolve_access,
+        enforce_rate_limit=enforce_rate_limit,
+    )
+    register_playground_routes(
+        app,
+        playground,
         resolve_access=resolve_access,
         enforce_rate_limit=enforce_rate_limit,
     )
