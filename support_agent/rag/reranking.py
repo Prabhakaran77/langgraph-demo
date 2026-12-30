@@ -85,13 +85,16 @@ def _hit_key(hit: RetrievalHit) -> str:
 
 def _hit_record(hit: RetrievalHit) -> Dict[str, Any]:
     metadata = hit.metadata if isinstance(hit.metadata, Mapping) else {}
+    snippet = " ".join(str(hit.content or "").split())[:240]
     return {
         "chunk_id": hit.chunk_id,
         "document_id": hit.document_id,
         "title": hit.title,
+        "filename": str(metadata.get("filename") or ""),
         "page": hit.page,
         "section": hit.section,
         "source": str(metadata.get("source") or ""),
+        "snippet": snippet,
         "rank": hit.rank,
         "score": None if hit.score is None else round(float(hit.score), 6),
         "backend": hit.backend,
@@ -1041,14 +1044,300 @@ def build_reranking_retriever(
     )
 
 
+RERANK_STRATEGIES = ("lexical", "cross_encoder", "llm")
+DEFAULT_LLM_PROVIDER = "gemini"
+DEFAULT_LLM_MODEL = "gemini-3.1-flash-lite"
+
+RERANK_STRATEGY_CATALOG: Dict[str, Dict[str, str]] = {
+    "lexical": {
+        "label": "Lexical Reranking",
+        "description": "Uses keyword and text overlap to estimate query-document relevance.",
+        "how_it_works": (
+            "Compares query terms with document content and related metadata, "
+            "then calculates a relevance score."
+        ),
+        "requirement": "No external model required.",
+        "best_for": "Fast, lightweight reranking.",
+    },
+    "cross_encoder": {
+        "label": "Cross-Encoder Reranking",
+        "description": (
+            "Uses a neural model to evaluate the query and each document together."
+        ),
+        "how_it_works": (
+            "Scores each query-document pair and orders documents based on the "
+            "model's relevance scores."
+        ),
+        "requirement": "Configured Cross-Encoder model and required dependencies.",
+        "best_for": "More semantic relevance evaluation.",
+    },
+    "llm": {
+        "label": "LLM Reranking",
+        "description": "Uses an LLM to assess and reorder retrieved documents.",
+        "how_it_works": (
+            "Provides the query and retrieved candidates to the LLM and obtains "
+            "a relevance-based ordering."
+        ),
+        "requirement": "Configured LLM provider, API credentials and model.",
+        "best_for": "Flexible relevance evaluation using language understanding.",
+    },
+}
+
+
+class RerankStrategyUnavailable(ConfigurationError):
+    """A requested reranking strategy is not configured in this runtime."""
+
+    def __init__(
+        self,
+        strategy: str,
+        label: str,
+        missing: Sequence[str] = (),
+        setup_instructions: Sequence[str] = (),
+    ) -> None:
+        self.strategy = strategy
+        self.label = label
+        self.missing = tuple(missing)
+        self.setup_instructions = tuple(setup_instructions)
+        detail = f"{label} is not configured."
+        if self.missing:
+            detail += " Missing: " + " ".join(self.missing)
+        if self.setup_instructions:
+            detail += " Setup: " + " ".join(self.setup_instructions)
+        super().__init__(detail[:1000])
+
+
+def _truthy_env(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def llm_rerank_model_name() -> str:
+    value = (
+        os.getenv("RERANK_LLM_MODEL")
+        or os.getenv("GEMINI_MODEL")
+        or DEFAULT_LLM_MODEL
+    ).strip()
+    return value or DEFAULT_LLM_MODEL
+
+
+def cross_encoder_model_name() -> str:
+    value = (
+        os.getenv("RERANK_CROSS_ENCODER_MODEL")
+        or DEFAULT_CROSS_ENCODER_MODEL
+    ).strip()
+    return value or DEFAULT_CROSS_ENCODER_MODEL
+
+
+class ProviderLLM:
+    """Adapt the platform ProviderRegistry to the ``LLMReranker`` contract."""
+
+    def __init__(self, providers: Any, model: str) -> None:
+        self.providers = providers
+        self.model = model
+        self.model_name = model
+
+    def invoke(self, messages: Sequence[Any]) -> str:
+        formatted: List[Dict[str, str]] = []
+        for message in messages:
+            if isinstance(message, Mapping):
+                role = str(
+                    message.get("role") or message.get("type") or "user"
+                )
+                content = message.get("content")
+            else:
+                role = str(getattr(message, "type", "user") or "user")
+                content = getattr(message, "content", message)
+            if role == "human":
+                role = "user"
+            elif role == "ai":
+                role = "assistant"
+            if isinstance(content, list):
+                content = "".join(
+                    str(
+                        item.get("text")
+                        if isinstance(item, Mapping)
+                        else item
+                    )
+                    for item in content
+                )
+            formatted.append(
+                {
+                    "role": role,
+                    "content": str(content if content is not None else ""),
+                }
+            )
+        response = self.providers.complete(
+            self.model,
+            formatted,
+            max_tokens=800,
+            temperature=0.0,
+        )
+        return str(getattr(response, "text", "") or "")
+
+
+def provider_llm_status(
+    platform: Any,
+) -> Tuple[Optional[ProviderLLM], str, List[str]]:
+    """Return an adapter when the configured LLM provider/model is usable."""
+
+    model = llm_rerank_model_name()
+    providers = getattr(platform, "providers", None) if platform is not None else None
+    missing: List[str] = []
+    if providers is None:
+        missing.append("No LLM provider registry is available in this runtime.")
+    else:
+        available_names: set[str] = set()
+        try:
+            for spec in providers.available_models():
+                if bool(getattr(spec, "local", False)):
+                    continue
+                name = str(getattr(spec, "name", "") or "")
+                if name:
+                    available_names.add(name)
+        except Exception as exc:  # noqa: BLE001 - report availability honestly
+            missing.append(
+                f"Provider availability check failed ({type(exc).__name__})."
+            )
+        else:
+            if model not in available_names:
+                missing.append(
+                    f"Provider model '{model}' is not available in the configured provider registry."
+                )
+    if not os.getenv("GEMINI_API_KEY"):
+        missing.append("GEMINI_API_KEY is not set.")
+    if not _truthy_env("ALLOW_LIVE_PROVIDER_CALLS"):
+        missing.append(
+            "ALLOW_LIVE_PROVIDER_CALLS=1 is required for live LLM calls."
+        )
+    if missing:
+        return None, model, list(dict.fromkeys(missing))
+    return ProviderLLM(providers, model), model, []
+
+
+def cross_encoder_status() -> Tuple[bool, List[str], List[str]]:
+    model = cross_encoder_model_name()
+    setup = [
+        "Install the optional dependency: pip install '.[rerank]' "
+        "(installs sentence-transformers).",
+        (
+            f"Cross-Encoder model: {model}. Set RERANK_CROSS_ENCODER_MODEL "
+            "to override; the model initializes/downloads on first scoring."
+        ),
+    ]
+    try:
+        create_default_cross_encoder(model_name=model)
+    except Exception as exc:  # noqa: BLE001 - missing optional dependency/model
+        return False, [str(exc)], setup
+    return True, [], setup
+
+
+def strategy_availability(platform: Any = None) -> Dict[str, Any]:
+    """Return educational metadata and live availability for all three strategies."""
+
+    llm_adapter, llm_model, llm_missing = provider_llm_status(platform)
+    cross_ok, cross_missing, cross_setup = cross_encoder_status()
+    llm_setup = [
+        (
+            f"Provider: {DEFAULT_LLM_PROVIDER}; model: {llm_model}. "
+            "The app registers gemini-3.1-flash-lite as its default remote model."
+        ),
+        "Set GEMINI_API_KEY in .env using a Google AI Studio API key.",
+        "Set ALLOW_LIVE_PROVIDER_CALLS=1 in .env to allow live LLM calls.",
+        "Optional: set RERANK_LLM_MODEL to override the model name.",
+    ]
+    strategies: List[Dict[str, Any]] = []
+    for strategy in RERANK_STRATEGIES:
+        catalog = dict(RERANK_STRATEGY_CATALOG[strategy])
+        if strategy == "lexical":
+            available = True
+            missing: List[str] = []
+            setup: List[str] = []
+            model = "lexical-overlap-v1"
+        elif strategy == "cross_encoder":
+            available = cross_ok
+            missing = cross_missing
+            setup = cross_setup
+            model = cross_encoder_model_name()
+        else:
+            available = llm_adapter is not None
+            missing = llm_missing
+            setup = llm_setup
+            model = llm_model
+        strategies.append(
+            {
+                "id": strategy,
+                **catalog,
+                "available": available,
+                "status": "Ready" if available else "Not configured",
+                "model": model,
+                "missing": missing,
+                "setup_instructions": setup,
+            }
+        )
+    return {
+        "strategies": strategies,
+        "llm_provider": DEFAULT_LLM_PROVIDER,
+        "llm_model": llm_model,
+        "cross_encoder_model": cross_encoder_model_name(),
+    }
+
+
+def require_strategy_available(
+    strategy: str, platform: Any = None
+) -> Dict[str, Any]:
+    availability = strategy_availability(platform)
+    selected = next(
+        item for item in availability["strategies"] if item["id"] == strategy
+    )
+    if selected["available"]:
+        return selected
+    raise RerankStrategyUnavailable(
+        strategy,
+        str(selected["label"]),
+        selected.get("missing") or (),
+        selected.get("setup_instructions") or (),
+    )
+
+
+def build_configured_reranker(
+    strategy: str, platform: Any = None
+) -> Reranker:
+    """Build a validated reranker for lexical, Cross-Encoder, or LLM."""
+
+    require_strategy_available(strategy, platform)
+    settings = RagSettings(rerank_strategy=strategy)
+    if strategy == "llm":
+        adapter, _model, _missing = provider_llm_status(platform)
+        return build_reranker(settings, llm=adapter)
+    if strategy == "cross_encoder":
+        return build_reranker(
+            settings,
+            cross_encoder_model=cross_encoder_model_name(),
+        )
+    return build_reranker(settings)
+
+
 __all__ = [
     "CrossEncoderReranker",
+    "DEFAULT_CROSS_ENCODER_MODEL",
+    "DEFAULT_LLM_MODEL",
+    "DEFAULT_LLM_PROVIDER",
     "LLMReranker",
     "LexicalCrossEncoderReranker",
+    "ProviderLLM",
     "RERANK_BACKEND",
+    "RERANK_STRATEGIES",
+    "RERANK_STRATEGY_CATALOG",
     "RerankError",
+    "RerankStrategyUnavailable",
     "Reranker",
     "RerankingRetriever",
+    "build_configured_reranker",
     "build_reranker",
     "build_reranking_retriever",
+    "cross_encoder_model_name",
+    "cross_encoder_status",
+    "llm_rerank_model_name",
+    "provider_llm_status",
+    "require_strategy_available",
+    "strategy_availability",
 ]

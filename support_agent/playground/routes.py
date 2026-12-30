@@ -47,6 +47,15 @@ class ExperimentExecuteRequest(BaseModel):
     run_async: bool = Field(default=True, alias="async")
 
 
+class RetrieveCandidatesRequest(BaseModel):
+    config: Optional[Dict[str, Any]] = None
+
+
+class RerankCandidatesRequest(BaseModel):
+    retrieval_id: str = Field(min_length=1, max_length=80)
+    rerank_strategy: Optional[str] = Field(default=None, max_length=40)
+
+
 class CompareRequest(BaseModel):
     run_ids: List[str] = Field(default_factory=list)
     experiment_ids: List[str] = Field(default_factory=list)
@@ -159,6 +168,36 @@ def register_playground_routes(
             async_mode=payload.run_async,
             trigger="manual",
         )
+
+    @router.get("/labs/rag-engineering/rerank-strategies")
+    def playground_rerank_strategies(http_request: Request) -> Dict[str, Any]:
+        context(http_request)
+        return service.rerank_strategy_availability()
+
+    @router.post("/labs/rag-engineering/retrieve")
+    def playground_retrieve_rerank_candidates(
+        payload: RetrieveCandidatesRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.retrieve_rerank_candidates(access, config=payload.config)
+
+    @router.post("/labs/rag-engineering/rerank")
+    def playground_rerank_candidates(
+        payload: RerankCandidatesRequest, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.rerank_retrieved_candidates(
+            access,
+            retrieval_id=payload.retrieval_id.strip(),
+            rerank_strategy=payload.rerank_strategy or "lexical",
+        )
+
+    @router.delete("/labs/rag-engineering/retrievals/{retrieval_id}")
+    def playground_delete_rerank_retrieval(
+        retrieval_id: str, http_request: Request
+    ) -> Dict[str, Any]:
+        access = context(http_request)
+        return service.delete_retrieval_session(access, retrieval_id)
 
     @router.get("/experiments")
     def playground_experiments(

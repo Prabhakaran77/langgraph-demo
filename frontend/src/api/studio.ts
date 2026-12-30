@@ -939,6 +939,8 @@ export interface StudioEmbeddingProvider {
   live_allowed?: boolean
   reachable: boolean
   available: boolean
+  auth_failed?: boolean
+  error_code?: string
   reason: string
   setup: string
   models: StudioEmbeddingModel[]
@@ -1165,9 +1167,11 @@ export interface StudioRerankRecord {
   chunk_id?: string
   document_id?: string
   title?: string
+  filename?: string
   page?: number | null
   section?: string
   source?: string
+  snippet?: string
   rank?: number | null
   score?: number | null
   backend?: string
@@ -1195,6 +1199,9 @@ export interface StudioRerankSummary {
   rejected_outputs: number
   latency_ms: number
   prompt_chars?: number
+  initial_order_simulated?: boolean
+  demo_permutation?: string
+  original_retrieval_order?: StudioRerankRecord[]
   before?: StudioRerankRecord[]
   after?: StudioRerankRecord[]
 }
@@ -1221,6 +1228,17 @@ export interface StudioRetrievalResponse {
   fallback_used?: boolean
   primary_error_category?: string
   rerank?: StudioRerankSummary | null
+  optional_reranking?: {
+    enabled: boolean
+    strategy: string
+    retrieval_top_k: number
+    rerank_top_n: number
+    fallback_used: boolean
+    fallback_reason: string
+    proxy: boolean
+    initial_count: number
+    final_count: number
+  }
   policy_version: string
   corpus?: { size: number; configured_backend: string }
   notes?: string[]
@@ -2144,6 +2162,29 @@ export interface StudioRetrievalRequest {
   document_id?: string
   retrieval_top_k?: number
   rerank_top_n?: number
+  rerank_strategy?: string
+  enable_reranking?: boolean
+}
+
+export interface StudioRerankStrategyInfo {
+  id: string
+  label: string
+  description: string
+  how_it_works: string
+  requirement: string
+  best_for: string
+  available: boolean
+  status: string
+  model: string
+  missing: string[]
+  setup_instructions: string[]
+}
+
+export interface StudioRerankStrategiesResponse {
+  strategies: StudioRerankStrategyInfo[]
+  llm_provider: string
+  llm_model: string
+  cross_encoder_model: string
 }
 
 function withQuery(
@@ -2169,6 +2210,12 @@ export async function getStudioOverview(): Promise<StudioOverview> {
 
 export async function getStudioRag(): Promise<StudioRagOverview> {
   return readJson<StudioRagOverview>(await fetch('/api/studio/rag'))
+}
+
+export async function getStudioRerankStrategies(): Promise<StudioRerankStrategiesResponse> {
+  return readJson<StudioRerankStrategiesResponse>(
+    await fetch('/api/studio/rag/rerank-strategies'),
+  )
 }
 
 export async function getStudioDocument(

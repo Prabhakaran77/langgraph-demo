@@ -104,7 +104,7 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 | `RETRIEVAL_RERANK_ENABLED` | No | `false` | Enable candidate reranking after retrieval (`RERANK_ENABLED` is also accepted). Disabled keeps the existing retriever wiring and call counts unchanged. |
 | `RETRIEVAL_TOP_K` | No | `20` | Broader candidate count fetched before reranking (1–20). |
 | `RERANK_TOP_N` | No | `4` | Maximum reranked hits returned (1–20 and not more than `RETRIEVAL_TOP_K`). |
-| `RERANK_STRATEGY` | No | `lexical` | `lexical`, `cross_encoder`, or `llm`. `cross_encoder` uses an injected scorer or loads the optional `sentence-transformers` CrossEncoder model; `llm` uses an injected LLM. When the requested backend is unavailable or fails, the deterministic lexical fallback runs and is labeled in `result.rerank`/tool evidence (`fallback_used`, `fallback_reason`, `fallback_reranker`, `proxy`). |
+| `RERANK_STRATEGY` | No | `lexical` | `lexical`, `cross_encoder`, or `llm`. `cross_encoder` uses an injected scorer or loads the optional `sentence-transformers` CrossEncoder model; `llm` uses an injected LLM. In the NEXUS Studio Reranking Demo, strategy availability is validated before execution and unavailable strategies return clear setup instructions instead of silently substituting Lexical. At runtime, provider/scorer failures still use the deterministic lexical fallback and are labeled in `result.rerank`/tool evidence (`fallback_used`, `fallback_reason`, `fallback_reranker`, `proxy`). |
 | `RERANK_CROSS_ENCODER_MODEL` | No | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Model name used by the optional neural cross-encoder backend when `RERANK_STRATEGY=cross_encoder` and no scorer is injected. |
 | `RETRIEVAL_TENANT_ID` | CLI; local web fallback optional | — | Explicit authenticated tenant for the local bootstrap. |
 | `RETRIEVAL_PRINCIPAL_ID` | CLI; local web fallback optional | — | Explicit authenticated principal for the local bootstrap. |
@@ -131,24 +131,68 @@ Do **not** commit `.env`. It is ignored by `.gitignore`.
 
 The safe template (`.env.example`) contains placeholders only.
 
-### Optional neural cross-encoder reranker
+### Reranking strategy requirements
 
-`RERANK_STRATEGY=cross_encoder` uses an injected scorer when the runtime
-provides one. Without an injected scorer it loads
-`sentence_transformers.CrossEncoder` lazily on the first rerank call using
-`RERANK_CROSS_ENCODER_MODEL`. The dependency is optional and is not installed
-in the default backend image:
+The NEXUS Studio Reranking Demo exposes three strategies and validates their
+availability before execution (`GET /api/playground/labs/rag-engineering/rerank-strategies`).
 
-```bash
-pip install '.[rerank]'
-```
+1. **Lexical Reranking** (`lexical`)
+   - Implementation: `LexicalCrossEncoderReranker` (`lexical-overlap-v1`).
+   - Requirements: none — no external model or API key required.
+   - It always runs locally and is the lightweight default.
 
-When `sentence-transformers` or the model is unavailable, retrieval still
-works: the deterministic lexical proxy is used and the fallback is exposed in
-`result.rerank` metadata (`fallback_used=true`, `fallback_reason`, `proxy=true`,
-`fallback_reranker`). The offline test suite exercises this fallback and the
-injected-scorer path; a live neural model download/call is not part of the
-default CI run.
+2. **Cross-Encoder Reranking** (`cross_encoder`)
+   - Implementation: `CrossEncoderReranker` around
+     `sentence_transformers.CrossEncoder`.
+   - Required dependency: the optional `rerank` extra:
+
+     ```bash
+     pip install '.[rerank]'
+     ```
+
+   - Model configuration: `RERANK_CROSS_ENCODER_MODEL` (default
+     `cross-encoder/ms-marco-MiniLM-L-6-v2`).
+   - The model is created lazily and initializes/downloads on the first scoring
+     call; this requires model access or a local model cache.
+   - If `sentence-transformers` is missing, the demo reports **Not configured**
+     with the install instruction before execution. If scoring subsequently
+     fails at runtime (for example a model download error), the existing
+     deterministic lexical fallback runs and `result.rerank` reports
+     `fallback_used=true`, `proxy=true`, `fallback_reason`, and
+     `fallback_reranker=lexical_fallback`.
+
+3. **LLM Reranking** (`llm`)
+   - Implementation: `LLMReranker`, adapted to the runtime
+     `ProviderRegistry` (`ProviderLLM` wraps `ProviderRegistry.complete`).
+   - Provider/model: provider `gemini`, default model
+     `gemini-3.1-flash-lite` (overridable with `RERANK_LLM_MODEL`). The model
+     must exist in the runtime provider registry as an available, non-local
+     model.
+   - Required environment:
+     ```dotenv
+     GEMINI_API_KEY=your-google-ai-studio-api-key
+     ALLOW_LIVE_PROVIDER_CALLS=1
+     ```
+   - If the provider registry, credentials, live-call opt-in, or model is
+     missing, the demo reports **Not configured** with the exact missing
+     requirements and setup instructions before execution. If the provider call
+     fails at runtime, `LLMReranker` uses the existing lexical fallback and
+     reports `fallback_used=true`, `proxy=true`, and
+     `fallback_reason="LLM reranking failed (...)"`.
+
+RAG Studio's Retrieval stage also provides an optional **Enable Reranking**
+toggle. When OFF, the existing retrieval request/response and result order are
+unchanged. When ON, the retrieval request accepts `enable_reranking`,
+`rerank_strategy`, `retrieval_top_k`, and `rerank_top_n`, runs the initial
+retrieval, passes the authorized candidates to `RerankingRetriever`, and
+returns both initial and final rankings. Availability is available from
+`GET /api/studio/rag/rerank-strategies`.
+
+The demo also offers **Simulate Poor Initial Ranking** (off by default), which
+deterministically reverses the retrieved candidate order after real retrieval
+and before reranking. It never changes the candidate set, scores, metadata, or
+authorization, and the original retrieval order is kept in
+`rerank.original_retrieval_order`.
 
 ### RAG performance and large-document benchmark
 
@@ -239,6 +283,57 @@ same panel. Ingestion probes the real model dimension before starting a run and
 fails explicitly if it does not match `EMBEDDING_DIM` / the pgvector schema.
 The fake provider remains clearly labeled as offline plumbing and is never a
 silent fallback when Ollama fails.
+
+### RAG Studio embedding model discovery
+
+The Embeddings stage calls `GET /api/studio/rag/embedding/models`; the
+**Refresh models** button calls `GET /api/studio/rag/embedding/models?refresh=true`,
+which clears the discovery/probe caches and re-checks every provider. A model is
+only marked `Available` after a real embedding probe succeeds.
+
+**Gemini**
+- Required variables:
+  ```dotenv
+  GEMINI_API_KEY=your-google-ai-studio-api-key
+  ALLOW_LIVE_PROVIDER_CALLS=1
+  ```
+- `GEMINI_API_KEY` must be a Google AI Studio API key. A Google OAuth access
+  token or another unsupported credential type fails with HTTP 401 and the
+  provider reports `error_code="authentication_failed"` /
+  `auth_failed=true`. The raw credential is never returned.
+- The models list comes from the Generative Language `v1beta/models` endpoint;
+  embedding-capable entries are probed with a real embedding request before
+  being marked available.
+- The current `.env` contains a credential that Google rejects with
+  `ACCESS_TOKEN_TYPE_UNSUPPORTED`; replace it with a valid AI Studio key
+  before expecting Gemini models. Do not commit real keys.
+- `EMBEDDING_PROVIDER` selects the default workflow embedding provider but does
+  not gate model discovery. Set `EMBEDDING_PROVIDER=gemini` when you want the
+  default ingestion/chunking workflow to use Gemini; `fake` remains the
+  explicitly labelled offline plumbing option only.
+
+**Ollama**
+- Local Ollama needs no API key or live-call flag:
+  ```bash
+  ollama serve
+  ollama pull nomic-embed-text
+  ```
+- Optional variables: `OLLAMA_BASE_URL` (default
+  `http://127.0.0.1:11434`), `OLLAMA_HOST`, `OLLAMA_EMBEDDING_MODEL`, and
+  `OLLAMA_TIMEOUT`. Models appear after `/api/tags` and a real embedding probe
+  succeed.
+
+**Provider status fields**
+- `error_code`: `credentials_missing`, `authentication_failed`,
+  `live_calls_disabled`, `dependency_missing`, `model_unavailable`,
+  `provider_unavailable`, `rate_limited`, or empty when ready.
+- `reason` describes the observed failure; `setup` contains provider-specific
+  setup instructions. The UI shows these instead of claiming a model is usable.
+
+**Out-of-process missing credentials**
+The offline hash probe (`fake:fake-hash-v1`) remains clearly labelled
+non-semantic and is hidden unless `VITE_OFFLINE_HASHING_ENABLED=1`; it is never
+substituted for a real semantic model.
 
 ### Optional M4 pgvector path
 

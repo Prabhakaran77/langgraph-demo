@@ -63,7 +63,7 @@ state or requires another module to execute first.
 | --- | --- | --- | --- | --- |
 | 1 | AI Engineering Dashboard | `dashboard` | `playground/service.py`, `DashboardView.tsx` | Implemented (aggregates caller's metadata from every module) |
 | 2 | LLM Internals & Inference | `llm-internals` | `labs/llm_internals.py` | Implemented |
-| 3 | RAG Engineering | `rag-engineering` | `labs/rag_engineering.py` | Implemented |
+| 3 | Reranking — Reranking Demo | `rag-engineering` | `labs/rag_engineering.py` + `RagEngineeringRerankDemo.tsx` | Focused two-step reranking demo active; full eight-step workspace retained as `RagEngineeringFullLabView` |
 | 4 | Agent Engineering | `agent-engineering` | `labs/agent_engineering.py` | Implemented |
 | 5 | LLM Evaluation & Optimization | `evaluation-optimization` | `labs/evaluation_optimization.py` | Implemented |
 | 6 | Memory & Knowledge Systems | `memory-knowledge` | `labs/memory_knowledge.py` | Implemented |
@@ -174,9 +174,16 @@ warnings, and evidence items). The UI never upgrades a label.
 - **LLM Internals & Inference** — tokenization/counting, prompt and context
   window experiments, toy n-gram sampling simulation, KV-cache/FLOP estimates,
   optional deterministic/live provider.
-- **RAG Engineering** — user document ingestion, chunking strategy comparison,
-  dense/sparse/hybrid retrieval, reranking, dataset evaluation, retrieved chunk
-  scores and evidence.
+- **Reranking (active demo, formerly RAG Engineering)** — focused two-action reranking demo:
+  Step 1 **Search** runs only the initial retrieval pipeline and shows
+  **Initial Retrieval Results**; Step 2 **Run Reranking** sends the exact
+  stored candidate set from Search to the existing reranker and shows
+  **After Reranking** with rank-movement indicators. Includes optional document
+  upload, sample-document fallback, Lexical/Cross-Encoder/LLM strategies, and
+  the optional deterministic **Simulate Poor Initial Ranking** toggle. The
+  backend still supports the full chunking/retrieval/evaluation feature set
+  and the full eight-step workspace remains available as
+  `RagEngineeringFullLabView`.
 - **Agent Engineering** — real LangGraph `StateGraph` topologies (plan-execute,
   ReAct, reflection, multi-agent), configurable task/instructions, optional
   document knowledge, guardrails, critique/revise.

@@ -34,6 +34,7 @@ import { humanizeKey } from '../../lib/studio'
 import Icon from '../Icon'
 import DocumentManager from './DocumentManager'
 import LabVisualization, { VisualizationMeta } from './LabVisualization'
+import RagEngineeringRerankDemo from './RagEngineeringRerankDemo'
 import { ComparisonPanel } from './PlaygroundCompare'
 import {
   EvidencePill,
@@ -1606,6 +1607,15 @@ export function LlmInternalsLabView() {
 }
 
 export function RagEngineeringLabView() {
+  return <RagEngineeringRerankDemo />
+}
+
+/**
+ * Full eight-step RAG Engineering workspace, retained for future general RAG
+ * demonstrations while the active Studio navigation uses the focused
+ * two-step Reranking Demo.
+ */
+export function RagEngineeringFullLabView() {
   return <LabWorkbench labId="rag-engineering" />
 }
 

@@ -123,6 +123,17 @@ def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> Optional
 class ProviderRequestError(RuntimeError):
     """Raised when a live provider HTTP request fails."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        detail: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.detail = str(detail or "")[:240]
+
 
 def _http_json(
     url: str,
@@ -153,7 +164,21 @@ def _http_json(
             raw = response.read().decode("utf-8")
         return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
-        raise ProviderRequestError(f"HTTP {exc.code}") from exc
+        detail = ""
+        try:
+            raw_error = exc.read().decode("utf-8", errors="replace")
+            payload_error = json.loads(raw_error)
+            if isinstance(payload_error, Mapping):
+                error_obj = payload_error.get("error")
+                if isinstance(error_obj, Mapping):
+                    detail = str(error_obj.get("message") or "")
+        except Exception:  # noqa: BLE001 - error detail is best-effort only
+            detail = ""
+        raise ProviderRequestError(
+            f"HTTP {exc.code}",
+            status_code=int(exc.code),
+            detail=detail,
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - report failure type only
         raise ProviderRequestError(type(exc).__name__) from exc
 
@@ -260,6 +285,8 @@ def discover_ollama_models(
         "local": True,
         "reachable": False,
         "available": False,
+        "auth_failed": False,
+        "error_code": "",
         "reason": "",
         "setup": (
             "Start Ollama on this machine, then refresh models. Models are "
@@ -272,6 +299,7 @@ def discover_ollama_models(
     try:
         payload = _http_json(f"{base}/api/tags", timeout=timeout)
     except ProviderRequestError as exc:
+        result["error_code"] = "provider_unavailable"
         result["reason"] = (
             "Local Ollama is not reachable right now "
             f"({type(exc.__cause__).__name__ if exc.__cause__ else exc})."
@@ -648,22 +676,48 @@ def discover_gemini_models(*, timeout: float = 5.0) -> Dict[str, Any]:
         "live_allowed": live_allowed,
         "reachable": False,
         "available": False,
+        "auth_failed": False,
+        "error_code": "",
         "reason": "",
         "setup": (
-            "Add a Google Gemini API key to this environment and allow live "
-            "provider calls to embed with Gemini. The key itself is never "
-            "shown here."
+            "Get an API key from Google AI Studio, set it in the server "
+            "environment, enable live provider calls, then refresh models. "
+            "An OAuth access token is not a Gemini API key."
         ),
         "models": [],
     }
     if not key:
+        result["error_code"] = "credentials_missing"
         result["reason"] = (
             "Google Gemini credentials are not configured on this server."
         )
         return result
     try:
         discovered = _gemini_models(key, timeout)
+    except ProviderRequestError as exc:
+        status = exc.status_code
+        if status in {401, 403}:
+            result["auth_failed"] = True
+            result["error_code"] = "authentication_failed"
+            result["reason"] = (
+                f"Google Gemini authentication failed (HTTP {status}). "
+                "The configured credential is invalid, expired, or is not a "
+                "Google AI Studio API key."
+            )
+        elif status == 429:
+            result["error_code"] = "rate_limited"
+            result["reason"] = (
+                "Google Gemini rate-limited the model-list request (HTTP 429)."
+            )
+        else:
+            result["error_code"] = "provider_unavailable"
+            result["reason"] = (
+                "Could not list Gemini embedding models"
+                + (f" ({exc})." if str(exc) else ".")
+            )
+        return result
     except Exception as exc:  # noqa: BLE001 - honest availability
+        result["error_code"] = "provider_unavailable"
         result["reason"] = (
             f"Could not list Gemini embedding models ({type(exc).__name__})."
         )
@@ -729,17 +783,29 @@ def discover_gemini_models(*, timeout: float = 5.0) -> Dict[str, Any]:
     result["models"] = models
     result["available"] = any(item["available"] for item in models)
     if not models:
+        result["error_code"] = "model_unavailable"
         result["reason"] = (
             "The Gemini account returned no embedding-capable models."
         )
     elif not result["available"]:
-        result["reason"] = (
-            "Gemini models were discovered, but live provider calls are "
-            "disabled on this server."
-            if not live_allowed
-            else "Gemini models were discovered, but none passed a real "
-            "embedding probe."
-        )
+        if not live_allowed:
+            result["error_code"] = "live_calls_disabled"
+            result["reason"] = (
+                "Gemini models were discovered, but live provider calls are "
+                "disabled on this server."
+            )
+        else:
+            result["error_code"] = "model_unavailable"
+            probe_reasons = [
+                str(item.get("reason") or "")
+                for item in models
+                if str(item.get("reason") or "")
+            ]
+            result["reason"] = (
+                "Gemini models were discovered, but none passed a real "
+                "embedding probe."
+                + (f" {probe_reasons[0]}" if probe_reasons else "")
+            )
     return result
 
 
@@ -783,6 +849,8 @@ def discover_openai_compat_models(*, timeout: float = 5.0) -> Dict[str, Any]:
         "configured": bool(config["api_key"]),
         "reachable": False,
         "available": False,
+        "auth_failed": False,
+        "error_code": "",
         "reason": "",
         "setup": (
             "Configure an OpenAI-compatible embeddings endpoint and key on the "
@@ -791,6 +859,7 @@ def discover_openai_compat_models(*, timeout: float = 5.0) -> Dict[str, Any]:
         "models": [],
     }
     if not config["api_key"]:
+        result["error_code"] = "credentials_missing"
         result["reason"] = (
             "No OpenAI-compatible embeddings credentials are configured."
         )
@@ -813,7 +882,16 @@ def discover_openai_compat_models(*, timeout: float = 5.0) -> Dict[str, Any]:
                         discovered.append(model_id)
         result["reachable"] = True
     except ProviderRequestError as exc:
+        if exc.status_code in {401, 403}:
+            result["auth_failed"] = True
+            result["error_code"] = "authentication_failed"
+            result["reason"] = (
+                "OpenAI-compatible endpoint authentication failed "
+                f"(HTTP {exc.status_code})."
+            )
+            return result
         if not config["model"]:
+            result["error_code"] = "provider_unavailable"
             result["reason"] = (
                 "Could not list models from the configured endpoint "
                 f"({exc})."
@@ -875,10 +953,12 @@ def discover_openai_compat_models(*, timeout: float = 5.0) -> Dict[str, Any]:
     result["models"] = models
     result["available"] = any(item["available"] for item in models)
     if not models:
+        result["error_code"] = "model_unavailable"
         result["reason"] = (
             "The configured endpoint returned no embedding models."
         )
     elif not result["available"] and not result["reason"]:
+        result["error_code"] = "model_unavailable"
         result["reason"] = (
             "Embedding models were listed, but none confirmed embedding "
             "support with a probe."
@@ -940,6 +1020,8 @@ def discover_sentence_transformers() -> Dict[str, Any]:
         "installed": module is not None,
         "reachable": module is not None,
         "available": False,
+        "auth_failed": False,
+        "error_code": "",
         "reason": "",
         "setup": (
             "Install the optional sentence-transformers runtime and cache a "
@@ -948,6 +1030,7 @@ def discover_sentence_transformers() -> Dict[str, Any]:
         "models": [],
     }
     if module is None:
+        result["error_code"] = "dependency_missing"
         result["reason"] = (
             "The local Sentence Transformers runtime is not installed on "
             "this server."
@@ -991,6 +1074,7 @@ def discover_sentence_transformers() -> Dict[str, Any]:
         )
     result["models"] = models
     if not models:
+        result["error_code"] = "model_unavailable"
         result["reason"] = (
             "The runtime is installed, but no local Sentence Transformers "
             "models were found in the Hugging Face cache."

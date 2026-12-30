@@ -1,13 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
-import { queryStudioRetrieval } from '../../api/studio'
+import {
+  getStudioRerankStrategies,
+  queryStudioRetrieval,
+} from '../../api/studio'
 import type {
+  StudioRerankStrategiesResponse,
   StudioRetrievalHit,
   StudioRetrievalResponse,
   StudioUploadDocument,
 } from '../../api/studio'
 import { classNames, truncate } from '../../lib/format'
+import {
+  DEFAULT_RERANK_STRATEGIES,
+  findRerankStrategy,
+} from '../../lib/rerankStrategies'
 import { formatNumber, humanizeKey } from '../../lib/studio'
 import { readStageState, writeStageState } from '../../lib/stageState'
 import {
@@ -17,15 +25,22 @@ import {
   StudioPill,
   UnavailableNotice,
 } from './StudioUi'
+import RerankDemo, { RerankComparison } from './RerankDemo'
 import RerankComparisonPanel from './RerankComparisonPanel'
+import RerankStrategyExplainer from './RerankStrategyExplainer'
 import { rerankStatus } from './rerankStatus'
 import SaveExperimentForm from './SaveExperimentForm'
 import { scoreExplanation } from './retrievalExplanation'
+import { useStudioResource } from './useStudioResource'
 
 interface RetrievalLabProps {
   document?: StudioUploadDocument
   configuredAvailable: boolean
   onResultChange?: (hasResult: boolean) => void
+  defaultRetrievalTopK?: number
+  defaultRerankTopN?: number
+  defaultRerankStrategy?: string
+  initialEnableReranking?: boolean
 }
 
 interface RetrievalSnapshot {
@@ -33,6 +48,11 @@ interface RetrievalSnapshot {
   k: string
   scope: 'document' | 'corpus'
   technique: string
+  view?: 'search' | 'rerank'
+  enableReranking?: boolean
+  rerankStrategy?: string
+  retrievalTopK?: string
+  rerankTopN?: string
   result: StudioRetrievalResponse | null
   selectedHit: number
 }
@@ -155,6 +175,14 @@ function techniqueRanLabel(result: StudioRetrievalResponse): string {
     return 'Advanced pipeline'
   }
   return `${humanizeKey(technique || 'basic')} search`
+}
+
+function rerankStrategyLabel(value?: string): string {
+  const normalized = String(value || '').toLowerCase()
+  if (normalized === 'lexical') return 'Lexical'
+  if (normalized === 'cross_encoder') return 'Cross-Encoder'
+  if (normalized === 'llm') return 'LLM'
+  return humanizeKey(value || 'Reranking')
 }
 
 function formatHitScore(score?: number | null): string {
@@ -407,7 +435,33 @@ export function RetrievalResults({
 
       <QueryEmbeddingNote result={result} />
 
-      <RerankComparisonPanel rerank={result.rerank} />
+      {result.rerank && result.optional_reranking?.enabled ? (
+        <div className="studio-rerank__comparison">
+          <div className="studio-rerank__comparison-head">
+            <strong>Reranking strategy</strong>
+            <StudioPill tone="info">
+              {rerankStrategyLabel(result.optional_reranking.strategy)}
+            </StudioPill>
+          </div>
+          <RerankComparison
+            result={{
+              available: true,
+              rerank: {
+                strategy: result.rerank.strategy,
+                fallback_used: result.rerank.fallback_used,
+                fallback_reason: result.rerank.fallback_reason,
+                proxy: result.rerank.proxy,
+                before: result.rerank.before ?? [],
+                after: result.rerank.after ?? [],
+              },
+            }}
+            beforeTitle="Initial Retrieval Results"
+            afterTitle="After Reranking"
+          />
+        </div>
+      ) : (
+        <RerankComparisonPanel rerank={result.rerank} />
+      )}
 
       <div className="learn-note learn-note--info">
         <strong>How these scores work</strong>
@@ -550,7 +604,16 @@ export default function RetrievalLab({
   document,
   configuredAvailable,
   onResultChange,
+  defaultRetrievalTopK,
+  defaultRerankTopN,
+  defaultRerankStrategy,
+  initialEnableReranking = false,
 }: RetrievalLabProps) {
+  const strategyResource = useStudioResource<StudioRerankStrategiesResponse>(() =>
+    getStudioRerankStrategies(),
+  )
+  const strategyInfos =
+    strategyResource.data?.strategies ?? DEFAULT_RERANK_STRATEGIES
   const documentId = document?.document_id || ''
   const documentTitle = document?.filename || document?.title || ''
   const hasChunks = Boolean(document && (document.chunk_count ?? 0) > 0)
@@ -573,7 +636,40 @@ export default function RetrievalLab({
   const [scope, setScope] = useState<'document' | 'corpus'>(
     saved?.scope ?? 'document',
   )
-  const [technique, setTechnique] = useState(saved?.technique ?? 'basic')
+  const [view, setView] = useState<'search' | 'rerank'>(
+    saved?.view === 'rerank' || saved?.technique === 'rerank'
+      ? 'rerank'
+      : 'search',
+  )
+  const [technique, setTechnique] = useState(
+    saved?.technique && saved.technique !== 'rerank'
+      ? saved.technique
+      : 'basic',
+  )
+  const defaultTopKValue = Math.max(
+    1,
+    Math.min(20, Number(defaultRetrievalTopK) || 10),
+  )
+  const defaultTopNValue = Math.max(
+    1,
+    Math.min(
+      defaultTopKValue,
+      Number(defaultRerankTopN) || Math.min(4, defaultTopKValue),
+    ),
+  )
+  const [enableReranking, setEnableReranking] = useState(
+    saved?.enableReranking ?? initialEnableReranking,
+  )
+  const [rerankStrategy, setRerankStrategy] = useState(
+    saved?.rerankStrategy ?? defaultRerankStrategy ?? 'lexical',
+  )
+  const [retrievalTopK, setRetrievalTopK] = useState(
+    saved?.retrievalTopK ?? String(defaultTopKValue),
+  )
+  const [rerankTopN, setRerankTopN] = useState(
+    saved?.rerankTopN ?? String(defaultTopNValue),
+  )
+  const selectedStrategy = findRerankStrategy(strategyInfos, rerankStrategy)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<StudioRetrievalResponse | null>(
@@ -595,10 +691,28 @@ export default function RetrievalLab({
       k,
       scope,
       technique,
+      view,
+      enableReranking,
+      rerankStrategy,
+      retrievalTopK,
+      rerankTopN,
       result,
       selectedHit,
     })
-  }, [snapshotKey, query, k, scope, technique, result, selectedHit])
+  }, [
+    snapshotKey,
+    query,
+    k,
+    scope,
+    technique,
+    view,
+    enableReranking,
+    rerankStrategy,
+    retrievalTopK,
+    rerankTopN,
+    result,
+    selectedHit,
+  ])
 
   useEffect(() => {
     if (restoredRef.current || !snapshotKey) return
@@ -632,7 +746,35 @@ export default function RetrievalLab({
 
   function changeTechnique(value: string): void {
     invalidate()
+    if (value === 'rerank') {
+      setTechnique('basic')
+      setView('rerank')
+      return
+    }
     setTechnique(value)
+  }
+
+  function changeEnableReranking(value: boolean): void {
+    invalidate()
+    setEnableReranking(value)
+  }
+
+  function changeRerankStrategy(value: string): void {
+    invalidate()
+    setRerankStrategy(value)
+  }
+
+  function changeRetrievalTopK(value: string): void {
+    invalidate()
+    setRetrievalTopK(value)
+    const parsed = Math.max(1, Math.min(20, Number(value) || 10))
+    const currentTopN = Number(rerankTopN) || 1
+    if (currentTopN > parsed) setRerankTopN(String(parsed))
+  }
+
+  function changeRerankTopN(value: string): void {
+    invalidate()
+    setRerankTopN(value)
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -652,6 +794,24 @@ export default function RetrievalLab({
       return
     }
     const topK = Math.max(1, Math.min(20, Number(k) || 4))
+    const candidateTopK = Math.max(
+      1,
+      Math.min(20, Number(retrievalTopK) || defaultTopKValue),
+    )
+    const finalTopN = Math.max(
+      1,
+      Math.min(candidateTopK, Number(rerankTopN) || defaultTopNValue),
+    )
+    if (enableReranking && !selectedStrategy.available) {
+      const details = [
+        ...selectedStrategy.missing,
+        ...selectedStrategy.setup_instructions,
+      ].join(' ')
+      setError(
+        `${selectedStrategy.label} is not configured.${details ? ` ${details}` : ''}`,
+      )
+      return
+    }
     const requestId = requestRef.current + 1
     requestRef.current = requestId
     setBusy(true)
@@ -659,19 +819,26 @@ export default function RetrievalLab({
     setSelectedHit(0)
     onResultChangeRef.current?.(false)
     try {
-      const response = await queryStudioRetrieval(
+      const scopeFields =
         scope === 'document'
+          ? { source: 'uploads' as const, document_id: documentId }
+          : { source: 'configured' as const }
+      const response = await queryStudioRetrieval(
+        enableReranking
           ? {
               query: cleaned,
-              k: topK,
-              source: 'uploads',
+              k: finalTopN,
+              ...scopeFields,
               technique,
-              document_id: documentId,
+              enable_reranking: true,
+              rerank_strategy: rerankStrategy,
+              retrieval_top_k: candidateTopK,
+              rerank_top_n: finalTopN,
             }
           : {
               query: cleaned,
               k: topK,
-              source: 'configured',
+              ...scopeFields,
               technique,
             },
       )
@@ -717,6 +884,43 @@ export default function RetrievalLab({
 
   return (
     <div className="learn-lab">
+      <div
+        className="rerank-demo-tabs"
+        role="tablist"
+        aria-label="Retrieval views"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'search'}
+          className={
+            view === 'search'
+              ? 'rerank-demo-tabs__tab rerank-demo-tabs__tab--active'
+              : 'rerank-demo-tabs__tab'
+          }
+          onClick={() => setView('search')}
+        >
+          Search
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'rerank'}
+          className={
+            view === 'rerank'
+              ? 'rerank-demo-tabs__tab rerank-demo-tabs__tab--active'
+              : 'rerank-demo-tabs__tab'
+          }
+          onClick={() => setView('rerank')}
+        >
+          Reranking Demo
+        </button>
+      </div>
+
+      {view === 'rerank' ? (
+        <RerankDemo document={document} onResultChange={onResultChange} />
+      ) : (
+        <>
       <section className="learn-panel">
         <header className="learn-panel__head">
           <span className="learn-step-badge">1</span>
@@ -757,17 +961,93 @@ export default function RetrievalLab({
                 </option>
               </select>
             </label>
-            <label className="studio__field studio__field--narrow">
-              <span>Top results</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={k}
-                onChange={(event) => changeK(event.target.value)}
-              />
-            </label>
+            {!enableReranking ? (
+              <label className="studio__field studio__field--narrow">
+                <span>Top results</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={k}
+                  onChange={(event) => changeK(event.target.value)}
+                />
+              </label>
+            ) : null}
           </div>
+          <label className="studio-rerank__toggle" htmlFor="studio-enable-reranking">
+            <input
+              id="studio-enable-reranking"
+              type="checkbox"
+              checked={enableReranking}
+              onChange={(event) =>
+                changeEnableReranking(event.target.checked)
+              }
+            />
+            <span>
+              <strong>Enable Reranking</strong>
+              <small>
+                Optional: reorder retrieved candidates with the selected strategy
+                before final results.
+              </small>
+            </span>
+          </label>
+          {enableReranking ? (
+            <div className="studio-rerank__controls">
+              <label className="studio__field" htmlFor="studio-rerank-strategy">
+                <span>Reranking strategy</span>
+                <select
+                  id="studio-rerank-strategy"
+                  value={rerankStrategy}
+                  onChange={(event) => changeRerankStrategy(event.target.value)}
+                >
+                  {strategyInfos.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label
+                className="studio__field studio__field--narrow"
+                htmlFor="studio-rerank-top-k"
+              >
+                <span>Initial candidates (Top-K)</span>
+                <input
+                  id="studio-rerank-top-k"
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={retrievalTopK}
+                  onChange={(event) => changeRetrievalTopK(event.target.value)}
+                />
+              </label>
+              <label
+                className="studio__field studio__field--narrow"
+                htmlFor="studio-rerank-top-n"
+              >
+                <span>Final results (Top-N)</span>
+                <input
+                  id="studio-rerank-top-n"
+                  type="number"
+                  min={1}
+                  max={Math.max(1, Math.min(20, Number(retrievalTopK) || defaultTopKValue))}
+                  value={rerankTopN}
+                  onChange={(event) => changeRerankTopN(event.target.value)}
+                />
+              </label>
+            </div>
+          ) : null}
+          {enableReranking ? (
+            <>
+              <RerankStrategyExplainer
+                strategy={selectedStrategy}
+                loading={strategyResource.busy}
+              />
+              {strategyResource.error ? (
+                <InlineError message={strategyResource.error} />
+              ) : null}
+            </>
+          ) : null}
           <p className="studio__muted">
             {scope === 'document'
               ? hasSemanticEmbeddings
@@ -808,10 +1088,16 @@ export default function RetrievalLab({
                 ? `Scoped to ${documentTitle || 'this document'}`
                 : 'Shared knowledge base'}
             </span>
-            <span>Top {Math.max(1, Math.min(20, Number(k) || 4))}</span>
             <span>
-              {TECHNIQUES.find((item) => item.value === technique)?.label ||
-                technique}
+              {enableReranking
+                ? `Top ${Math.max(1, Math.min(20, Number(retrievalTopK) || defaultTopKValue))} candidates → Top ${Math.max(1, Math.min(20, Number(rerankTopN) || defaultTopNValue))}`
+                : `Top ${Math.max(1, Math.min(20, Number(k) || 4))}`}
+            </span>
+            <span>
+              {enableReranking
+                ? `${rerankStrategyLabel(rerankStrategy)} Reranking`
+                : TECHNIQUES.find((item) => item.value === technique)
+                    ?.label || technique}
             </span>
           </div>
           <div className="studio__form-actions">
@@ -859,6 +1145,8 @@ export default function RetrievalLab({
           />
         )}
       </section>
+        </>
+      )}
     </div>
   )
 }

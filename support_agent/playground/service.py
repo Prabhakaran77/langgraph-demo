@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..db import PROJECT_ROOT, get_db_path
 from ..rag.access import RetrievalAccess, ensure_retrieval_access
+from ..rag.reranking import strategy_availability
 from . import common
 from .common import (
     PROGRESS_STEPS,
@@ -28,9 +29,32 @@ from .errors import (
     PlaygroundValidationError,
 )
 from .labs import LAB_ORDER, get_lab_module
+from .labs.rag_engineering import RetrievalSessionStore
+from .labs.rag_engineering import rerank_candidates as run_rerank_candidates
+from .labs.rag_engineering import retrieve_candidates as run_retrieve_candidates
 from .store import RUN_STATUSES, PlaygroundStore
 
 JOB_KIND = "playground.execute"
+MODULE_NAV_ORDER = (
+    "rag",
+    "rag-engineering",
+    "dashboard",
+    "llm-internals",
+    "agent-engineering",
+    "evaluation-optimization",
+    "memory-knowledge",
+    "infrastructure-performance",
+    "workflow",
+    "tools",
+    "llm",
+    "memory",
+    "security",
+    "evaluation",
+    "tracing",
+    "infrastructure",
+    "analytics",
+    "query-transformation",
+)
 MAX_COMPARE_ITEMS = 4
 MIN_COMPARE_ITEMS = 2
 
@@ -453,8 +477,54 @@ class PlaygroundService:
         document_db = getattr(self.store, "db_path", None) or resolved_db
         self.documents = DocumentService(DocumentStore(document_db))
         self.documents.run_store = self.store
+        self.retrieval_sessions = RetrievalSessionStore()
         if self.jobs is not None:
             self.register_jobs()
+
+
+    # -- two-action reranking demo ----------------------------------------
+    def rerank_strategy_availability(self) -> Dict[str, Any]:
+        return strategy_availability(self.platform)
+
+    def retrieve_rerank_candidates(
+        self,
+        access: RetrievalAccess,
+        *,
+        config: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        if config is not None and not isinstance(config, Mapping):
+            raise PlaygroundValidationError("config must be an object.")
+        payload, hits = run_retrieve_candidates(
+            config or {}, access=access, documents=self.documents
+        )
+        token = self.retrieval_sessions.save(access, payload, hits)
+        payload["retrieval_id"] = token
+        return {"available": True, "action": "retrieve", "retrieval": payload}
+
+    def rerank_retrieved_candidates(
+        self,
+        access: RetrievalAccess,
+        *,
+        retrieval_id: str,
+        rerank_strategy: Any = "lexical",
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        session = self.retrieval_sessions.get(access, retrieval_id)
+        payload = run_rerank_candidates(
+            session,
+            rerank_strategy=rerank_strategy,
+            access=access,
+            platform=self.platform,
+        )
+        return {"available": True, "action": "rerank", "rerank": payload}
+
+    def delete_retrieval_session(
+        self, access: RetrievalAccess, retrieval_id: str
+    ) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        deleted = self.retrieval_sessions.delete(access, retrieval_id)
+        return {"deleted": bool(deleted), "retrieval_id": str(retrieval_id)}
 
     # -- documents and datasets ------------------------------------------
     def list_documents(self, access: RetrievalAccess) -> Dict[str, Any]:
@@ -638,10 +708,10 @@ class PlaygroundService:
 
 
     def list_modules(self) -> Dict[str, Any]:
-        """Return the 17 NEXUS Studio navigation entries in order."""
+        """Return the 17 NEXUS Studio navigation entries in fixed sidebar order."""
 
-        modules: List[Dict[str, Any]] = [
-            {
+        entries: Dict[str, Dict[str, Any]] = {
+            "dashboard": {
                 "id": "dashboard",
                 "label": "AI Engineering Dashboard",
                 "description": "Experiments, runs, progress, and benchmarks",
@@ -650,21 +720,29 @@ class PlaygroundService:
                 "executable": False,
                 "endpoint": "/api/playground/dashboard",
             }
-        ]
+        }
         for lab_id in LAB_ORDER:
             meta = self._meta(lab_id)
-            modules.append(
-                {
-                    "id": lab_id,
-                    "label": meta.get("label", lab_id),
-                    "description": meta.get("tagline", ""),
-                    "tagline": meta.get("tagline", ""),
-                    "icon": meta.get("icon", ""),
-                    "category": meta.get("category", "core"),
-                    "executable": True,
-                    "endpoint": f"/api/playground/labs/{lab_id}/execute",
-                }
-            )
+            entries[lab_id] = {
+                "id": lab_id,
+                "label": meta.get("label", lab_id),
+                "description": meta.get("tagline", ""),
+                "tagline": meta.get("tagline", ""),
+                "icon": meta.get("icon", ""),
+                "category": meta.get("category", "core"),
+                "executable": True,
+                "endpoint": f"/api/playground/labs/{lab_id}/execute",
+            }
+        entries["rag"].update(
+            {
+                "label": "RAG Studio",
+                "description": "Upload, chunk, embed, retrieve",
+                "endpoint": "/api/studio/rag",
+                "category": "studio_tool",
+                "executable": True,
+            }
+        )
+        modules = [entries[module_id] for module_id in MODULE_NAV_ORDER]
         return {"modules": modules, "count": len(modules)}
 
     def lab_detail(self, access: RetrievalAccess, lab_id: str) -> Dict[str, Any]:

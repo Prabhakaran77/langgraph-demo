@@ -1,6 +1,6 @@
 {
   "benchmark_version": "playground-local-baseline-v1",
-  "generated_at": "2026-12-29T21:17:03Z",
+  "generated_at": "2026-12-30T18:28:38Z",
   "environment": "offline-local-cpu",
   "environment_details": {
     "python_version": "3.12.15",
@@ -63,13 +63,13 @@
         "first_step_entropy_bits": 3.478,
         "kv_bytes_per_token": 131072,
         "kv_cache_mb": 8.375,
-        "latency_ms": 57.629,
+        "latency_ms": 58.756,
         "output_tokens": 48,
         "prompt_characters": 85,
         "prompt_tokens": 19,
         "provider_actual": false,
         "simulated_steps": 48,
-        "tokenize_ms": 54.897,
+        "tokenize_ms": 56.022,
         "total_tokens": 67
       },
       "evaluation": {
@@ -139,18 +139,20 @@
         "KV-cache and FLOP figures are estimates from reference architecture assumptions.",
         "The probability distribution visualization is a toy n-gram simulator, even when another backend is selected."
       ],
-      "duration_ms": 57.629,
+      "duration_ms": 58.756,
       "note": "The local simulator is not a neural LLM and does not use the selected model's logits."
     },
     {
       "lab_id": "rag-engineering",
-      "label": "RAG Engineering",
-      "tagline": "Compare retrieval architectures on your documents",
+      "label": "Reranking",
+      "tagline": "Compare reranking strategies on your documents",
       "config": {
         "query": "How do I change billing settings?",
         "document_ids": [],
         "dataset_id": "",
         "strategy": "hybrid",
+        "rerank_strategy": "lexical",
+        "simulate_poor_initial_ranking": false,
         "compare_strategy": "bm25_baseline",
         "top_k": 5,
         "chunk_strategy": "recursive",
@@ -159,7 +161,7 @@
         "compare_chunking": true,
         "evaluate_gold": true
       },
-      "summary": "hybrid returned 3 hit(s) in 0.282 ms; evaluation Recall@k 1.0; compared with bm25_baseline.",
+      "summary": "hybrid returned 3 hit(s) in 0.223 ms; evaluation Recall@k 1.0; lexical reranking kept the order; compared with bm25_baseline.",
       "primary_metric": {
         "evidence": "actual",
         "key": "recall_at_5",
@@ -174,7 +176,7 @@
         "chunks": 3,
         "compare_hit_rate": 1.0,
         "compare_mrr": 1.0,
-        "compare_query_latency_ms": 0.218,
+        "compare_query_latency_ms": 0.212,
         "compare_recall_at_5": 1.0,
         "denied_count": 0,
         "documents": 2,
@@ -183,13 +185,19 @@
         "hit_count": 3,
         "hit_rate": 1.0,
         "hits": 4,
-        "latency_ms": 2.87,
+        "latency_ms": 3.116,
         "leakage_cases": 0,
-        "load_ms": 2.869,
+        "load_ms": 3.116,
         "mrr": 1.0,
-        "query_latency_ms": 0.282,
+        "query_latency_ms": 0.223,
         "recall_at_5": 1.0,
         "recall_at_k": 1.0,
+        "rerank_candidates": 3,
+        "rerank_fallback": false,
+        "rerank_latency_ms": 0.073,
+        "rerank_outputs": 3,
+        "rerank_rank_changes": 0,
+        "rerank_reordered": false,
         "zero_hit_rate": 0.0
       },
       "evaluation": {
@@ -232,7 +240,7 @@
         {
           "kind": "actual",
           "label": "Local hybrid retrieval execution",
-          "detail": "Query latency 0.282 ms over 3 chunk(s) from 2 document(s).",
+          "detail": "Query latency 0.223 ms over 3 chunk(s) from 2 document(s).",
           "source": "playground.documents"
         },
         {
@@ -240,6 +248,12 @@
           "label": "Offline deterministic dense/hash representations",
           "detail": "Dense and hybrid variants use deterministic hash embeddings; they exercise real retrieval code but do not measure semantic embedding quality.",
           "source": "FakeEmbeddingProvider"
+        },
+        {
+          "kind": "actual",
+          "label": "Reranking strategy: lexical",
+          "detail": "Reordered 3 retrieved candidate(s) into 3 result(s); 0 rank change(s).",
+          "source": "support_agent.rag.reranking"
         },
         {
           "kind": "actual",
@@ -262,7 +276,7 @@
         "Uploaded documents are scoped to your access context; other callers cannot read or query them.",
         "When no documents or dataset are selected, a clearly labelled synthetic sample is used."
       ],
-      "duration_ms": 2.889,
+      "duration_ms": 3.137,
       "note": "Dense and hybrid variants use deterministic offline hash embeddings and are not semantic-quality evidence."
     },
     {
@@ -293,10 +307,10 @@
         "critique_issues_initial": 1,
         "denied_candidates": 0,
         "draft_words": 112,
-        "graph_ms": 4.952,
+        "graph_ms": 5.803,
         "guardrail_risk_reasons": 0,
         "knowledge_hits": 3,
-        "latency_ms": 5.6,
+        "latency_ms": 6.442,
         "max_steps": 4,
         "nodes_visited": 5,
         "observations": 63,
@@ -375,7 +389,7 @@
         "Knowledge search runs over documents you upload (scoped to your access context) or the clearly labelled built-in synthetic sample.",
         "A live provider is optional and only called when configured and the toggle is enabled."
       ],
-      "duration_ms": 5.604,
+      "duration_ms": 6.446,
       "note": "Planning, tool selection, drafting, and critique are deterministic local rules unless a live provider succeeds; they are not a neural agent."
     },
     {
@@ -426,7 +440,7 @@
         "candidate_relevance": 0.8542,
         "candidate_zero_hit_rate": 0.0,
         "gate_passed": true,
-        "latency_ms": 4.213,
+        "latency_ms": 4.321,
         "retrieval_failures": 0,
         "retrieval_recall_delta": 0.0,
         "test_cases": 4
@@ -491,7 +505,7 @@
         "The built-in sample dataset and sample documents are synthetic and clearly labelled.",
         "Dense/hybrid retrieval uses deterministic offline hash embeddings and is not semantic-quality evidence."
       ],
-      "duration_ms": 4.222,
+      "duration_ms": 4.331,
       "note": "Answer strategies are deterministic teaching transforms over expected answers, not generations from a live model."
     },
     {
@@ -528,7 +542,7 @@
         "items_selected": 4,
         "knowledge_documents": 0,
         "knowledge_hits": 0,
-        "latency_ms": 5.274,
+        "latency_ms": 5.271,
         "strategies_compared": 5,
         "token_budget": 120
       },
@@ -595,7 +609,7 @@
         "Summary and graph extraction are deterministic rule-based teaching approximations, not LLM summarization or extraction.",
         "MemoryStore runs in an ephemeral temporary SQLite database for this experiment; no durable user memory is modified."
       ],
-      "duration_ms": 5.279,
+      "duration_ms": 5.277,
       "note": "Vector ranking uses FakeEmbeddingProvider hashed vectors (fake-hash-v1), not a neural embedding model."
     },
     {
@@ -612,39 +626,39 @@
         "chunk_strategy": "recursive",
         "cache_items": 24
       },
-      "summary": "retrieval 0.2527x speedup (21060.3534 req/s); chunking 53619.3029 chunks/s (3 chunks); embedding cache 47.4857x (0.4986 ms -> 0.0105 ms); response cache 4.5609x (3.854 us -> 0.845 us).",
+      "summary": "retrieval 0.2369x speedup (19489.7579 req/s); chunking 50847.4576 chunks/s (3 chunks); embedding cache 45.5794x (0.4877 ms -> 0.0107 ms); response cache 4.8378x (4.325 us -> 0.894 us).",
       "primary_metric": {
         "evidence": "actual",
         "key": "retrieval_qps",
         "label": "Concurrent retrieval throughput",
         "unit": "req/s",
-        "value": 21060.3534
+        "value": 19489.7579
       },
       "metrics": {
         "chunk_count": 3,
-        "chunk_fastest_strategy_chunks_per_s": 546448.0874,
-        "chunk_throughput_chunks_per_s": 53619.3029,
-        "chunking_duration_ms": 0.1119,
+        "chunk_fastest_strategy_chunks_per_s": 500000.0,
+        "chunk_throughput_chunks_per_s": 50847.4576,
+        "chunking_duration_ms": 0.118,
         "documents_chunked": 2,
-        "duration_ms": 13.842,
-        "embedding_cache_speedup": 47.4857,
-        "embedding_cold_ms": 0.4986,
+        "duration_ms": 14.361,
+        "embedding_cache_speedup": 45.5794,
+        "embedding_cold_ms": 0.4877,
         "embedding_dims": 1536,
         "embedding_text_count": 3,
-        "embedding_warm_ms": 0.0105,
-        "estimated_ceiling_qps": 347826.087,
-        "response_cache_cold_us": 3.854,
+        "embedding_warm_ms": 0.0107,
+        "estimated_ceiling_qps": 341880.3419,
+        "response_cache_cold_us": 4.325,
         "response_cache_hits": 120,
         "response_cache_items": 24,
         "response_cache_misses": 24,
-        "response_cache_speedup": 4.5609,
-        "response_cache_warm_us": 0.845,
+        "response_cache_speedup": 4.8378,
+        "response_cache_warm_us": 0.894,
         "retrieval_correctness": 1.0,
-        "retrieval_p95_ms": 0.0308,
-        "retrieval_qps": 21060.3534,
-        "retrieval_sequential_p95_ms": 0.0181,
-        "retrieval_sequential_qps": 83333.3388,
-        "retrieval_speedup": 0.2527,
+        "retrieval_p95_ms": 0.0337,
+        "retrieval_qps": 19489.7579,
+        "retrieval_sequential_p95_ms": 0.0175,
+        "retrieval_sequential_qps": 82262.2245,
+        "retrieval_speedup": 0.2369,
         "retrieval_total_requests": 12,
         "workload_sections": 4
       },
@@ -736,7 +750,7 @@
         "Response cache miss latency uses DeterministicProvider, not a network LLM, so speedup reflects local cache overhead only.",
         "GPU and vLLM serving capacity are not measured in this environment and are never claimed."
       ],
-      "duration_ms": 13.863,
+      "duration_ms": 14.388,
       "note": "All measurements run in-process on local CPU; thread-pool concurrency may be limited by the Python GIL for CPU-bound scoring."
     },
     {
@@ -753,7 +767,7 @@
         "top_k": 5,
         "show_chunks": true
       },
-      "summary": "3 chunk(s) from 2 document(s); hybrid returned 3 hit(s) in 0.257 ms.",
+      "summary": "3 chunk(s) from 2 document(s); hybrid returned 3 hit(s) in 0.249 ms.",
       "primary_metric": {
         "evidence": "actual",
         "key": "hit_count",
@@ -764,11 +778,11 @@
       "metrics": {
         "avg_chunk_chars": 536.3333,
         "chunk_count": 3,
-        "chunking_ms": 0.002,
+        "chunking_ms": 0.003,
         "documents": 2,
         "hit_count": 3,
-        "latency_ms": 0.906,
-        "query_latency_ms": 0.257,
+        "latency_ms": 0.961,
+        "query_latency_ms": 0.249,
         "top_score": 1.0
       },
       "evaluation": {
@@ -801,7 +815,7 @@
         {
           "kind": "actual",
           "label": "Local document chunking and retrieval",
-          "detail": "3 chunk(s) from 2 document(s); 3 hit(s) returned in 0.257 ms.",
+          "detail": "3 chunk(s) from 2 document(s); 3 hit(s) returned in 0.249 ms.",
           "source": "playground.documents"
         },
         {
@@ -825,7 +839,7 @@
         "The built-in sample documents are synthetic and clearly labelled.",
         "Other callers cannot read, query, or delete your documents."
       ],
-      "duration_ms": 0.916,
+      "duration_ms": 0.972,
       "note": "Dense/hybrid retrieval uses deterministic offline hash embeddings and is not semantic-quality evidence."
     },
     {
@@ -851,7 +865,7 @@
       "metrics": {
         "draft_words": 63,
         "knowledge_hits": 0,
-        "latency_ms": 0.089,
+        "latency_ms": 0.098,
         "max_steps": 8,
         "nodes_executed": 6,
         "review_score": 1.0,
@@ -908,7 +922,7 @@
         "Attached documents are scoped to your access context.",
         "The guardrail is the generic platform GuardrailPipeline."
       ],
-      "duration_ms": 0.097,
+      "duration_ms": 0.108,
       "note": "Routing and drafting are deterministic local rules; no neural model is called."
     },
     {
@@ -921,7 +935,7 @@
         "query": "retrieval",
         "top_n": 5
       },
-      "summary": "text_stats executed locally in 0.07 ms.",
+      "summary": "text_stats executed locally in 0.081 ms.",
       "primary_metric": {
         "evidence": "actual",
         "key": "tool_executed",
@@ -930,9 +944,9 @@
         "value": true
       },
       "metrics": {
-        "execution_ms": 0.07,
+        "execution_ms": 0.081,
         "input_characters": 187,
-        "latency_ms": 0.079,
+        "latency_ms": 0.09,
         "tool_executed": true,
         "tools_in_catalog": 6
       },
@@ -960,7 +974,7 @@
         {
           "kind": "actual",
           "label": "Local tool execution: text_stats",
-          "detail": "Executed in 0.07 ms over 187 character(s).",
+          "detail": "Executed in 0.081 ms over 187 character(s).",
           "source": "playground.tools.tool_explorer"
         }
       ],
@@ -970,7 +984,7 @@
         "Input is processed in-process and is not persisted as a durable document.",
         "Select a tool and edit the input text to see immediate local results."
       ],
-      "duration_ms": 0.082,
+      "duration_ms": 0.094,
       "note": "Tools are intentionally small deterministic functions for exploration."
     },
     {
@@ -985,7 +999,7 @@
         "max_tokens": 160,
         "temperature": 0.2
       },
-      "summary": "deterministic-local returned 97 character(s) for 14 prompt token(s) in 0.084 ms.",
+      "summary": "deterministic-local returned 97 character(s) for 14 prompt token(s) in 0.095 ms.",
       "primary_metric": {
         "evidence": "actual",
         "key": "output_tokens",
@@ -997,7 +1011,7 @@
         "context_tokens": 0,
         "cost_usd": 0.0,
         "input_tokens": 16,
-        "latency_ms": 0.079,
+        "latency_ms": 0.089,
         "output_tokens": 24,
         "prompt_tokens": 14,
         "provider_actual": true,
@@ -1055,7 +1069,7 @@
         "Live provider calls require configuration and ALLOW_LIVE_PROVIDER_CALLS=1.",
         "Token counts use tiktoken when available, otherwise a labelled whitespace fallback."
       ],
-      "duration_ms": 0.086,
+      "duration_ms": 0.096,
       "note": "The deterministic local provider is not a neural language model."
     },
     {
@@ -1084,7 +1098,7 @@
         "context_tokens": 55,
         "dropped_turns": 0,
         "isolation_passed": true,
-        "latency_ms": 2.817,
+        "latency_ms": 3.039,
         "selected_turns": 4,
         "stored_turns": 5,
         "token_budget": 160
@@ -1134,7 +1148,7 @@
         "The vector strategy uses deterministic hash embeddings.",
         "Session state persists in the Studio SQLite database under your access fingerprint."
       ],
-      "duration_ms": 2.822,
+      "duration_ms": 3.044,
       "note": "MemoryStore rows are isolated by tenant_id and principal_id."
     },
     {
@@ -1158,7 +1172,7 @@
         "allowed": false,
         "injection_findings": 2,
         "input_characters": 138,
-        "latency_ms": 0.085,
+        "latency_ms": 0.094,
         "pii_findings": 1,
         "reason_count": 3,
         "risk_score": 1.0,
@@ -1205,7 +1219,7 @@
         "The inspected text is processed in-process and is not stored by this module.",
         "Removed pattern names are reported; raw redacted secrets are never echoed."
       ],
-      "duration_ms": 0.088,
+      "duration_ms": 0.098,
       "note": "Guardrails are deterministic pattern checks and are not a substitute for a trained moderation model."
     },
     {
@@ -1234,7 +1248,7 @@
         "answer_faithfulness": 0.9393,
         "answer_relevance": 0.3333,
         "cases": 4,
-        "latency_ms": 2.764,
+        "latency_ms": 2.952,
         "retrieval_cases": 4,
         "retrieval_failures": 0,
         "retrieval_hit_rate": 1.0,
@@ -1301,7 +1315,7 @@
         "Context is retrieved from selected documents when a case has no context.",
         "The built-in sample dataset is clearly labelled synthetic."
       ],
-      "duration_ms": 2.774,
+      "duration_ms": 2.963,
       "note": "Metrics are deterministic lexical proxies, not an LLM judge."
     },
     {
@@ -1313,7 +1327,7 @@
         "include_full_config": true,
         "max_steps": 50
       },
-      "summary": "Replayed 4 step(s) from pg_run_e03288c99aa340919861e74046e902c6 (evaluation); status succeeded.",
+      "summary": "Replayed 4 step(s) from pg_run_bac380cf773c4df88bd1e9ed95ede0c4 (evaluation); status succeeded.",
       "primary_metric": {
         "evidence": "actual",
         "key": "step_count",
@@ -1323,16 +1337,16 @@
       },
       "metrics": {
         "error_steps": 0,
-        "latency_ms": 0.581,
+        "latency_ms": 0.718,
         "lineage_documents": 0,
         "step_count": 4,
-        "total_step_duration_ms": 1.881,
+        "total_step_duration_ms": 2.062,
         "warning_steps": 0
       },
       "evaluation": {
         "score": 1.0,
         "passed": true,
-        "summary": "Replayed 4 step(s) in 1.881 ms for pg_run_e03288c99aa340919861e74046e902c6.",
+        "summary": "Replayed 4 step(s) in 2.062 ms for pg_run_bac380cf773c4df88bd1e9ed95ede0c4.",
         "checks": [
           {
             "name": "run_source_resolved",
@@ -1358,7 +1372,7 @@
         {
           "kind": "actual",
           "label": "Trace source: stored_run",
-          "detail": "Replayed run pg_run_e03288c99aa340919861e74046e902c6 (evaluation) with 4 step(s).",
+          "detail": "Replayed run pg_run_bac380cf773c4df88bd1e9ed95ede0c4 (evaluation) with 4 step(s).",
           "source": "playground.store.playground_runs"
         }
       ],
@@ -1368,7 +1382,7 @@
         "Trace durations come from the original execution and are not recomputed.",
         "If you have no runs yet, a clearly labelled synthetic example trace is shown."
       ],
-      "duration_ms": 0.583,
+      "duration_ms": 0.721,
       "note": "Runs from other principals or tenants are never visible here."
     },
     {
@@ -1381,22 +1395,22 @@
         "probe_text": "Measure tokenization throughput and latency on this text to compare local CPU behavior across machines.",
         "probe_iterations": 20
       },
-      "summary": "Runtime Python 3.12.15, 10 CPU(s); storage available=True; probe 0.188 ms.",
+      "summary": "Runtime Python 3.12.15, 10 CPU(s); storage available=True; probe 0.216 ms.",
       "primary_metric": {
         "evidence": "actual",
         "key": "probe_iterations_per_second",
         "label": "Local probe throughput",
         "unit": "iter/s",
-        "value": 106382.9787
+        "value": 92592.5926
       },
       "metrics": {
         "cpu_count": 10,
         "datasets": 0,
         "documents": 0,
-        "latency_ms": 3.244,
+        "latency_ms": 3.758,
         "probe_iterations": 20,
-        "probe_iterations_per_second": 106382.9787,
-        "probe_latency_ms": 0.188,
+        "probe_iterations_per_second": 92592.5926,
+        "probe_latency_ms": 0.216,
         "probe_tokens": 340,
         "runs": 15,
         "storage_available": true
@@ -1404,7 +1418,7 @@
       "evaluation": {
         "score": 1.0,
         "passed": true,
-        "summary": "Probed 20 local iteration(s) in 0.188 ms; storage available=True.",
+        "summary": "Probed 20 local iteration(s) in 0.216 ms; storage available=True.",
         "checks": [
           {
             "name": "runtime_environment_available",
@@ -1436,7 +1450,7 @@
         {
           "kind": "actual",
           "label": "Local workload probe",
-          "detail": "20 tokenization iteration(s) measured in 0.188 ms.",
+          "detail": "20 tokenization iteration(s) measured in 0.216 ms.",
           "source": "support_agent.playground.common"
         }
       ],
@@ -1446,7 +1460,7 @@
         "GPU and external serving infrastructure are not measured.",
         "Storage counts are scoped to your access identity."
       ],
-      "duration_ms": 3.251,
+      "duration_ms": 3.767,
       "note": "All measurements are local to this Python process and machine."
     },
     {
@@ -1475,7 +1489,7 @@
         "input_tokens": 5100,
         "latency_budget_ms": 500.0,
         "latency_compliance": 0.8889,
-        "latency_ms": 0.051,
+        "latency_ms": 0.062,
         "models": 2,
         "output_tokens": 1900,
         "over_budget_rows": 1,
@@ -1515,7 +1529,7 @@
         {
           "kind": "actual",
           "label": "Local usage aggregation",
-          "detail": "Aggregated 3 row(s) / 18 request(s) in 0.053 ms.",
+          "detail": "Aggregated 3 row(s) / 18 request(s) in 0.064 ms.",
           "source": "playground.tools.analytics"
         },
         {
@@ -1540,8 +1554,129 @@
         "The default usage rows are synthetic example data.",
         "No chat traces or platform usage metrics are read by this module."
       ],
-      "duration_ms": 0.057,
+      "duration_ms": 0.069,
       "note": "Cost figures are estimates from token counts and pricing, not invoices."
+    },
+    {
+      "lab_id": "query-transformation",
+      "label": "Query Transformation Playground",
+      "tagline": "Trace rewriting, decomposition, retrieval, and aggregation",
+      "config": {
+        "query": "How do I change billing settings and what should I do if sync stops?",
+        "document_ids": [],
+        "top_k": 4
+      },
+      "summary": "Transformed the query into 2 subquery/subqueries, retrieved 4 hit(s), and selected 2 final result(s).",
+      "primary_metric": {
+        "evidence": "actual",
+        "key": "final_results",
+        "label": "Final results",
+        "unit": "results",
+        "value": 2
+      },
+      "metrics": {
+        "added_terms": 0,
+        "chunks": 5,
+        "documents": 2,
+        "duplicates_removed": 2,
+        "final_results": 2,
+        "latency_ms": 1.143,
+        "llm_calls": 0,
+        "rewritten_terms": 7,
+        "stages": 8,
+        "subqueries": 2,
+        "total_retrieved_hits": 4,
+        "unique_hits": 2
+      },
+      "evaluation": {
+        "score": 1.0,
+        "passed": true,
+        "summary": "Executed 8 stages: 2 subquery/subqueries, 4 retrieved hit(s), 2 final result(s).",
+        "checks": [
+          {
+            "name": "user_query_captured",
+            "passed": true,
+            "weight": 1.0
+          },
+          {
+            "name": "query_rewriting_completed",
+            "passed": true,
+            "weight": 1.0
+          },
+          {
+            "name": "query_decomposition_completed",
+            "passed": true,
+            "weight": 1.0
+          },
+          {
+            "name": "llm_boundary_labeled",
+            "passed": true,
+            "weight": 1.0
+          },
+          {
+            "name": "retrieval_stage_completed",
+            "passed": true,
+            "weight": 1.0
+          },
+          {
+            "name": "aggregation_stage_completed",
+            "passed": true,
+            "weight": 1.0
+          }
+        ]
+      },
+      "evidence_kinds": [
+        "actual",
+        "simulated"
+      ],
+      "evidence": [
+        {
+          "kind": "actual",
+          "label": "Deterministic query rewriting",
+          "detail": "rewrite_query() expanded the query to 'do change billing settings if sync stops'.",
+          "source": "support_agent.rag.advanced.rewrite_query"
+        },
+        {
+          "kind": "actual",
+          "label": "Deterministic query decomposition",
+          "detail": "2 subquery/subqueries produced via support_agent.rag.advanced.decompose_query.",
+          "source": "support_agent.rag.advanced.decompose_query"
+        },
+        {
+          "kind": "actual",
+          "label": "Deterministic agent planning",
+          "detail": "AgenticRagRouter.plan() ran; no LLM call was made.",
+          "source": "support_agent.rag.advanced.AgenticRagRouter"
+        },
+        {
+          "kind": "actual",
+          "label": "Per-subquery BM25 retrieval",
+          "detail": "Retrieved 4 authorized hit(s) from 5 chunk(s) across 2 document(s).",
+          "source": "support_agent.rag.advanced.BM25Index"
+        },
+        {
+          "kind": "actual",
+          "label": "Deterministic aggregation",
+          "detail": "Deduplicated 4 hit(s) to 2, then rerank_hits/compress_hits selected 2.",
+          "source": "support_agent.rag.advanced"
+        },
+        {
+          "kind": "simulated",
+          "label": "Built-in synthetic sample knowledge base",
+          "detail": "No user documents were selected, so the clearly labelled synthetic sample was used.",
+          "source": "support_agent.playground.documents"
+        }
+      ],
+      "warnings": [
+        "No knowledge documents were selected; using the clearly labelled built-in synthetic sample documents."
+      ],
+      "notes": [
+        "The query transformation pipeline is deterministic code; no LLM call is fabricated or hidden.",
+        "Retrieval uses the existing BM25Index over documents resolved under the caller's access context.",
+        "The same logical query can produce zero retrieval hits when no selected document matches its terms."
+      ],
+      "duration_ms": 1.15,
+      "note": "The query transformation pipeline is deterministic code; no LLM call is fabricated or hidden."
     }
   ]
 }

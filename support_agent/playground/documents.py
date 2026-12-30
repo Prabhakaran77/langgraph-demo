@@ -819,6 +819,7 @@ def build_document_payload(
     metadata = dict(extracted.metadata)
     metadata.update(
         {
+            "filename": filename,
             "checksum": checksum,
             "size_bytes": len(raw),
             "source_type": source_type,
@@ -1018,12 +1019,14 @@ def serialize_chunk(hit: Mapping[str, Any]) -> Dict[str, Any]:
 
     content = " ".join(str(hit.get("content") or "").split())
     title = str(hit.get("document_title") or hit.get("title") or "")
+    filename = str(hit.get("document_filename") or hit.get("filename") or "")
     return {
         "rank": int(hit.get("rank") or 0),
         "chunk_id": str(hit.get("chunk_id") or ""),
         "document_id": str(hit.get("document_id") or ""),
         "title": title,
         "document_title": title,
+        "filename": filename,
         "section": str(hit.get("section") or ""),
         "page": hit.get("page"),
         "ordinal": int(hit.get("ordinal") or 0),
@@ -1161,6 +1164,7 @@ def sample_chunks(
                     "chunk_id": f"{document_id}#chunk-{ordinal}",
                     "document_id": document_id,
                     "document_title": document["title"],
+                    "document_filename": str(sample["filename"]),
                 }
             )
             chunks.append(chunk)
@@ -1483,6 +1487,7 @@ def chunks_for_documents(
                     "chunk_id": f"{document_id}#chunk-{ordinal}",
                     "document_id": document_id,
                     "document_title": title,
+                    "document_filename": str(document.get("filename") or ""),
                 }
             )
             chunks.append(chunk)

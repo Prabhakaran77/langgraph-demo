@@ -23,6 +23,7 @@ import {
   SecurityGuardrailsModuleView,
   ToolsExplorerModuleView,
 } from './LabWorkbench'
+import QueryTransformationPlayground from './QueryTransformationPlayground'
 import RagStudioView from './RagStudioView'
 import StudioNav from './StudioNav'
 
@@ -44,6 +45,7 @@ const MODULE_VIEWS: Record<StudioModuleId, ComponentType> = {
   tracing: ExecutionTracingModuleView,
   infrastructure: InfrastructureModuleView,
   analytics: CostPerformanceModuleView,
+  'query-transformation': QueryTransformationPlayground,
 }
 
 export default function StudioShell({

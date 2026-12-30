@@ -950,6 +950,10 @@ describe('RetrievalLab', () => {
       'Searches only the active chunks of this document',
     )
     expect(visible).toContain('Top results')
+    expect(visible).toContain('Enable Reranking')
+    expect(html).toContain('id="studio-enable-reranking"')
+    expect(visible).not.toContain('Initial candidates (Top-K)')
+    expect(visible).not.toContain('Reranking strategy')
     expect(visible).toContain('Search')
     expect(visible).toContain('Inspect matches & scores')
     expect(visible).toContain('No search yet.')
@@ -958,6 +962,34 @@ describe('RetrievalLab', () => {
     expect(visible).not.toContain('Query rewrite')
     expect(html).toContain('Advanced options: retrieval technique')
     expect(html).toContain('Query rewrite')
+  })
+
+  it('shows optional reranking controls and strategy guidance when enabled', () => {
+    const html = renderToStaticMarkup(
+      createElement(RetrievalLab, {
+        document: { ...UPLOAD, chunk_count: 2 },
+        configuredAvailable: false,
+        initialEnableReranking: true,
+        defaultRetrievalTopK: 8,
+        defaultRerankTopN: 3,
+        defaultRerankStrategy: 'llm',
+      }),
+    )
+    const visible = visibleText(html)
+    expect(visible).toContain('Enable Reranking')
+    expect(visible).toContain('Reranking strategy')
+    expect(visible).toContain('LLM Reranking')
+    expect(visible).toContain(
+      'Uses an LLM to assess and reorder retrieved documents.',
+    )
+    expect(visible).toContain('Not configured')
+    expect(visible).toContain('Initial candidates (Top-K)')
+    expect(visible).toContain('Final results (Top-N)')
+    expect(visible).toContain('Top 8 candidates → Top 3')
+    expect(visible).toContain('LLM Reranking')
+    expect(visible).not.toContain('Top results')
+    expect(html).toContain('value="8"')
+    expect(html).toContain('value="3"')
   })
 
   it('asks for an uploaded document first', () => {
@@ -1161,6 +1193,131 @@ describe('RetrievalLab', () => {
     )
     expect(decomposeVisible).toContain('No matches for that query.')
     expect(decomposeVisible).toContain('Try different words, increase the number of results, or search a different source.')
+  })
+
+  it('shows initial and final rankings when optional reranking is enabled', () => {
+    const result = retrievalResponse({
+      source: 'uploads',
+      technique: 'basic',
+      backend: 'reranked',
+      k: 2,
+      sources_used: ['uploads'],
+      hits: [
+        {
+          document_id: 'doc-1',
+          title: 'Product Guide',
+          version: '1.0',
+          chunk_id: 'c2',
+          snippet: 'Final first result.',
+          section: 'Billing',
+          score: 0.9,
+          rank: 1,
+          backend: 'reranked',
+        },
+        {
+          document_id: 'doc-1',
+          title: 'Product Guide',
+          version: '1.0',
+          chunk_id: 'c1',
+          snippet: 'Final second result.',
+          section: 'Overview',
+          score: 0.5,
+          rank: 2,
+          backend: 'reranked',
+        },
+      ],
+      hit_count: 2,
+      optional_reranking: {
+        enabled: true,
+        strategy: 'cross_encoder',
+        retrieval_top_k: 5,
+        rerank_top_n: 2,
+        fallback_used: true,
+        fallback_reason: 'cross-encoder scoring failed (RuntimeError)',
+        proxy: true,
+        initial_count: 2,
+        final_count: 2,
+      },
+      rerank: {
+        enabled: true,
+        strategy: 'cross_encoder',
+        reranker: 'cross_encoder',
+        model: 'fake-cross-encoder',
+        model_name: 'fake-cross-encoder',
+        retrieval_top_k: 5,
+        rerank_top_n: 2,
+        candidate_k: 5,
+        candidate_count: 2,
+        output_count: 2,
+        source_backend: 'memory',
+        fallback_used: true,
+        fallback_reason: 'cross-encoder scoring failed (RuntimeError)',
+        fallback_reranker: 'lexical_fallback',
+        proxy: true,
+        reordered: true,
+        dropped_unauthorized: 0,
+        rejected_outputs: 0,
+        latency_ms: 1.5,
+        before: [
+          {
+            chunk_id: 'c1',
+            document_id: 'doc-1',
+            title: 'Product Guide',
+            filename: 'product-guide.md',
+            section: 'Overview',
+            snippet: 'Initial first result.',
+            rank: 1,
+            score: 0.7,
+            backend: 'memory',
+          },
+          {
+            chunk_id: 'c2',
+            document_id: 'doc-1',
+            title: 'Product Guide',
+            filename: 'product-guide.md',
+            section: 'Billing',
+            snippet: 'Initial second result.',
+            rank: 2,
+            score: 0.4,
+            backend: 'memory',
+          },
+        ],
+        after: [
+          {
+            chunk_id: 'c2',
+            document_id: 'doc-1',
+            title: 'Product Guide',
+            filename: 'product-guide.md',
+            section: 'Billing',
+            snippet: 'Final first result.',
+            rank: 1,
+            score: 0.9,
+            backend: 'reranked',
+          },
+          {
+            chunk_id: 'c1',
+            document_id: 'doc-1',
+            title: 'Product Guide',
+            filename: 'product-guide.md',
+            section: 'Overview',
+            snippet: 'Final second result.',
+            rank: 2,
+            score: 0.5,
+            backend: 'reranked',
+          },
+        ],
+      },
+    })
+    const visible = visibleText(renderResults(result))
+    expect(visible).toContain('Reranking strategy')
+    expect(visible).toContain('Cross-Encoder')
+    expect(visible).toContain('Initial Retrieval Results')
+    expect(visible).toContain('After Reranking')
+    expect(visible).toContain('↑ 1')
+    expect(visible).toContain(
+      'Cross-Encoder scoring failed, so the Lexical fallback was used.',
+    )
+    expect(visible).not.toContain('fallback_used')
   })
 
   it('labels upload-only hybrid fusion as keyword lists only', () => {

@@ -9,14 +9,29 @@ retrieval against user-provided datasets or the synthetic sample dataset.
 from __future__ import annotations
 
 import math
+import threading
 import time
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+import uuid
+from dataclasses import replace
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ...rag.access import (
+    RETRIEVAL_POLICY_VERSION,
+    DocumentAccess,
     RetrievalAccess,
     authorize_document,
     ensure_retrieval_access,
 )
+from ...rag.models import RetrievalHit, RetrievalResult
+from ...rag.reranking import (
+    RERANK_STRATEGIES,
+    RerankingRetriever,
+    RerankStrategyUnavailable,
+    build_configured_reranker,
+    build_reranker,
+    require_strategy_available,
+)
+from ...rag.settings import RagSettings
 from ..common import (
     as_bool,
     as_choice,
@@ -29,6 +44,7 @@ from ..common import (
     evaluation_result,
     evidence,
     field,
+    now_iso,
     options,
     reject_unknown,
     round4,
@@ -43,7 +59,7 @@ from ..documents import (
     retrieve_chunks,
     serialize_chunk,
 )
-from ..errors import PlaygroundValidationError
+from ..errors import PlaygroundNotFoundError, PlaygroundValidationError
 
 LAB_ID = "rag-engineering"
 
@@ -110,6 +126,33 @@ LAB_FIELDS = [
             ]
         ),
         help_text="All variants run locally over your documents.",
+    ),
+    field(
+        "rerank_strategy",
+        "Reranking strategy",
+        "select",
+        "lexical",
+        options=options(
+            [
+                ("lexical", "Lexical"),
+                ("cross_encoder", "Cross-Encoder"),
+                ("llm", "LLM"),
+            ]
+        ),
+        help_text=(
+            "Strategy used to reorder the retrieved candidates. Unavailable "
+            "strategies fall back to lexical reranking with an explicit label."
+        ),
+    ),
+    field(
+        "simulate_poor_initial_ranking",
+        "Simulate Poor Initial Ranking",
+        "toggle",
+        False,
+        help_text=(
+            "Intentionally disrupt the initial result order to demonstrate how "
+            "reranking improves relevance."
+        ),
     ),
     field(
         "compare_strategy",
@@ -185,13 +228,12 @@ LAB_DEFAULTS = {item["key"]: item["default"] for item in LAB_FIELDS}
 
 LAB_META = {
     "id": LAB_ID,
-    "label": "RAG Engineering",
-    "tagline": "Compare retrieval architectures on your documents",
+    "label": "Reranking",
+    "tagline": "Compare reranking strategies on your documents",
     "description": (
-        "Upload your own documents (or explore the labelled synthetic sample), "
-        "compare chunking strategies, run sparse, dense, hybrid, and reranked "
-        "retrieval, inspect ranked chunks with scores, and evaluate against your "
-        "dataset."
+        "Upload your own documents (or use the labelled synthetic sample), run "
+        "initial retrieval, apply Lexical, Cross-Encoder, or LLM reranking, and "
+        "compare the initial and final rankings."
     ),
     "icon": "book",
     "step_labels": [
@@ -286,6 +328,162 @@ LAB_META = {
 }
 
 
+class _ChunkRetriever:
+    """SearchRetriever over caller-resolved Studio chunks.
+
+    It converts the independent document chunks to the shared ``RetrievalHit``
+    contract so the existing ``RerankingRetriever`` can rerank them while
+    applying its normal authorization and fallback handling.
+    """
+
+    def __init__(
+        self,
+        chunks: Sequence[Mapping[str, Any]],
+        strategy: str,
+        *,
+        simulate_poor_initial_ranking: bool = False,
+    ) -> None:
+        self.chunks = [dict(chunk) for chunk in chunks]
+        self.strategy = strategy
+        self.simulate_poor_initial_ranking = bool(simulate_poor_initial_ranking)
+        self.backend = f"studio-{strategy}"
+        self.last_backend = self.backend
+        self.last_original_hits: tuple[RetrievalHit, ...] = ()
+
+    def search(
+        self, query: str, *, access: RetrievalAccess, k: int = 4
+    ) -> RetrievalResult:
+        access = ensure_retrieval_access(access)
+        raw_hits = retrieve_chunks(
+            self.chunks, query, strategy=self.strategy, top_k=max(1, int(k))
+        )
+        document_access = DocumentAccess(
+            tenant_id=access.tenant_id, acl_tags=tuple(access.acl_tags)
+        )
+        hits = []
+        for rank, raw in enumerate(raw_hits, start=1):
+            hits.append(
+                RetrievalHit(
+                    chunk_id=str(raw.get("chunk_id") or f"chunk-{rank}"),
+                    document_id=str(raw.get("document_id") or "document"),
+                    title=str(
+                        raw.get("document_title") or raw.get("title") or "Document"
+                    ),
+                    version="1",
+                    content=str(raw.get("content") or ""),
+                    document_access=document_access,
+                    page=raw.get("page"),
+                    section=str(raw.get("section") or ""),
+                    score=(
+                        float(raw["score"])
+                        if raw.get("score") is not None
+                        else None
+                    ),
+                    rank=rank,
+                    metadata={
+                        "source": str(raw.get("document_title") or ""),
+                        "filename": str(raw.get("document_filename") or ""),
+                    },
+                    backend=self.strategy,
+                )
+            )
+        actual_hits = tuple(hits)
+        self.last_original_hits = actual_hits
+        if self.simulate_poor_initial_ranking and len(actual_hits) > 1:
+            permuted = []
+            for new_rank, hit in enumerate(reversed(actual_hits), start=1):
+                metadata = dict(hit.metadata or {})
+                metadata["original_rank"] = int(hit.rank or 0)
+                metadata["demo_perturbed"] = True
+                permuted.append(replace(hit, rank=new_rank, metadata=metadata))
+            hits = permuted
+        self.last_backend = self.backend
+        return RetrievalResult(
+            hits=tuple(hits),
+            backend=self.backend,
+            requested_k=max(1, int(k)),
+            candidate_count=len(self.chunks),
+            denied_count=0,
+            policy_version=RETRIEVAL_POLICY_VERSION,
+            access_fingerprint=access.fingerprint(),
+        )
+
+
+def _retrieval_order_payload(
+    hits: Sequence[RetrievalHit],
+) -> List[Dict[str, Any]]:
+    return [
+        {
+            "rank": int(hit.rank or index),
+            "chunk_id": str(hit.chunk_id or ""),
+            "document_id": str(hit.document_id or ""),
+            "title": str(hit.title or ""),
+            "filename": str((hit.metadata or {}).get("filename") or ""),
+            "page": hit.page,
+            "section": str(hit.section or ""),
+            "score": (
+                round(float(hit.score), 6) if hit.score is not None else None
+            ),
+            "snippet": " ".join(str(hit.content or "").split())[:240],
+        }
+        for index, hit in enumerate(hits, start=1)
+    ]
+
+
+def _rank_record_key(record: Mapping[str, Any]) -> str:
+    chunk_id = str(record.get("chunk_id") or "").strip()
+    if chunk_id:
+        return chunk_id
+    return "|".join(
+        [
+            str(record.get("document_id") or ""),
+            str(record.get("section") or ""),
+            str(record.get("title") or ""),
+        ]
+    )
+
+
+def _rank_change_summary(
+    before: Sequence[Mapping[str, Any]],
+    after: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    initial = {
+        _rank_record_key(record): int(record.get("rank") or index)
+        for index, record in enumerate(before, start=1)
+    }
+    final = {
+        _rank_record_key(record): int(record.get("rank") or index)
+        for index, record in enumerate(after, start=1)
+    }
+    moved_up: List[str] = []
+    moved_down: List[str] = []
+    unchanged: List[str] = []
+    dropped: List[str] = []
+    for key, initial_rank in initial.items():
+        final_rank = final.get(key)
+        if final_rank is None:
+            dropped.append(key)
+        elif final_rank < initial_rank:
+            moved_up.append(key)
+        elif final_rank > initial_rank:
+            moved_down.append(key)
+        else:
+            unchanged.append(key)
+    added = [key for key in final if key not in initial]
+    return {
+        "before_count": len(before),
+        "after_count": len(after),
+        "moved_up": moved_up,
+        "moved_down": moved_down,
+        "unchanged": unchanged,
+        "dropped": dropped,
+        "added": added,
+        "changed_count": len(moved_up) + len(moved_down) + len(dropped) + len(added),
+        "reordered": bool(moved_up or moved_down),
+        "same_candidate_set": sorted(initial) == sorted(final),
+    }
+
+
 def _normalize_strategy_name(value: Any, name: str) -> str:
     text = str(value or "").strip()
     if text == "nexus_agentic" or text == "nexus_graph" or text == "hybrid_rewrite":
@@ -320,6 +518,13 @@ def normalize_config(config: Mapping[str, Any]) -> Dict[str, Any]:
         "document_ids": as_document_ids(merged.get("document_ids")),
         "dataset_id": as_dataset_id(merged.get("dataset_id")),
         "strategy": _normalize_strategy_name(merged.get("strategy"), "strategy"),
+        "rerank_strategy": as_choice(
+            merged.get("rerank_strategy"), "rerank_strategy", RERANK_STRATEGIES
+        ),
+        "simulate_poor_initial_ranking": as_bool(
+            merged.get("simulate_poor_initial_ranking"),
+            "simulate_poor_initial_ranking",
+        ),
         "compare_strategy": (
             "none"
             if str(merged.get("compare_strategy")) == "none"
@@ -636,6 +841,95 @@ def run(
         )
     )
 
+    rerank_started = time.perf_counter()
+    initial_strategy = _STRATEGY_ALIASES.get(cfg["strategy"], cfg["strategy"])
+    rerank_strategy = cfg["rerank_strategy"]
+    rerank_settings = RagSettings(rerank_strategy=rerank_strategy)
+    base_retriever = _ChunkRetriever(
+        chunks,
+        initial_strategy,
+        simulate_poor_initial_ranking=bool(cfg["simulate_poor_initial_ranking"]),
+    )
+    rerank_retriever = RerankingRetriever(
+        base_retriever,
+        build_reranker(rerank_settings),
+        retrieval_top_k=int(cfg["top_k"]),
+        rerank_top_n=int(cfg["top_k"]),
+        strategy=rerank_strategy,
+    )
+    reranked_result = rerank_retriever.search(
+        cfg["query"], access=access, k=int(cfg["top_k"])
+    )
+    rerank_meta = dict(reranked_result.rerank or {})
+    before_records = list(rerank_meta.get("before") or [])
+    after_records = list(rerank_meta.get("after") or [])
+    original_retrieval_order = _retrieval_order_payload(
+        base_retriever.last_original_hits
+    )
+    rank_changes = _rank_change_summary(before_records, after_records)
+    rerank_fallback = bool(rerank_meta.get("fallback_used"))
+    rerank_proxy = bool(rerank_meta.get("proxy"))
+    rerank_payload: Dict[str, Any] = {
+        "available": True,
+        "enabled": True,
+        "initial_order_simulated": bool(
+            cfg["simulate_poor_initial_ranking"]
+        ),
+        "demo_permutation": (
+            "reverse"
+            if cfg["simulate_poor_initial_ranking"]
+            and len(original_retrieval_order) > 1
+            else "none"
+        ),
+        "original_retrieval_order": original_retrieval_order,
+        "strategy": str(rerank_meta.get("strategy") or rerank_strategy),
+        "reranker": str(rerank_meta.get("reranker") or ""),
+        "model_name": str(
+            rerank_meta.get("model_name") or rerank_meta.get("model") or ""
+        ),
+        "fallback_used": rerank_fallback,
+        "fallback_reason": str(rerank_meta.get("fallback_reason") or ""),
+        "fallback_reranker": str(rerank_meta.get("fallback_reranker") or ""),
+        "proxy": rerank_proxy,
+        "retrieval_top_k": int(rerank_meta.get("retrieval_top_k") or cfg["top_k"]),
+        "rerank_top_n": int(rerank_meta.get("rerank_top_n") or cfg["top_k"]),
+        "candidate_count": int(
+            rerank_meta.get("candidate_count") or len(before_records)
+        ),
+        "output_count": int(rerank_meta.get("output_count") or len(after_records)),
+        "reordered": bool(rerank_meta.get("reordered")),
+        "rank_changes": rank_changes,
+        "before": before_records,
+        "after": after_records,
+        "latency_ms": float(rerank_meta.get("latency_ms") or 0.0),
+        "label": (
+            f"Actual {rerank_strategy} reranking over the retrieved candidate set"
+            + (
+                "; the requested strategy was unavailable and the labelled lexical fallback ran."
+                if rerank_fallback or rerank_proxy
+                else "."
+            )
+        ),
+    }
+    trace.append(
+        trace_step(
+            "rerank_candidates",
+            duration_ms=elapsed_ms(rerank_started),
+            summary=(
+                f"{rerank_strategy} reranking: {len(before_records)} candidate(s) -> "
+                f"{len(after_records)} result(s), "
+                f"{rank_changes['changed_count']} rank change(s)"
+                + (" (fallback used)" if rerank_fallback or rerank_proxy else "")
+            ),
+            evidence_kind="actual",
+        )
+    )
+    if rerank_fallback or rerank_proxy:
+        warnings.append(
+            f"Requested {rerank_strategy} reranker was unavailable; the deterministic "
+            "lexical fallback produced the final ordering."
+        )
+
     chunking_comparison: Dict[str, Any] = {}
     if cfg["compare_chunking"]:
         for strategy in CHUNK_STRATEGIES:
@@ -812,6 +1106,12 @@ def run(
         "documents": len(documents_meta),
         "chunks": len(chunks),
         "chunk_strategy_count": len(chunking_comparison),
+        "rerank_candidates": len(before_records),
+        "rerank_outputs": len(after_records),
+        "rerank_rank_changes": int(rank_changes["changed_count"]),
+        "rerank_reordered": bool(rank_changes["reordered"]),
+        "rerank_fallback": bool(rerank_fallback or rerank_proxy),
+        "rerank_latency_ms": round4(rerank_payload["latency_ms"]),
     }
     if gold_payload:
         metrics.update(gold_payload["metrics"])
@@ -897,6 +1197,23 @@ def run(
             source="FakeEmbeddingProvider",
         ),
     ]
+    evidence_items.append(
+        evidence(
+            "actual",
+            f"Reranking strategy: {rerank_strategy}",
+            (
+                f"Reordered {len(before_records)} retrieved candidate(s) into "
+                f"{len(after_records)} result(s); "
+                f"{rank_changes['changed_count']} rank change(s)."
+                + (
+                    " A labelled lexical fallback was used."
+                    if rerank_fallback or rerank_proxy
+                    else ""
+                )
+            ),
+            source="support_agent.rag.reranking",
+        )
+    )
     if gold_payload:
         evidence_items.append(
             evidence(
@@ -951,7 +1268,9 @@ def run(
             "source": context["source"],
         },
         "chunking_comparison": chunking_comparison,
+        "rerank": rerank_payload,
         "available_strategies": list(STRATEGIES),
+        "available_rerank_strategies": list(RERANK_STRATEGIES),
         "gold_evaluation": (
             {
                 key: value
@@ -977,6 +1296,12 @@ def run(
             "access_scope": "caller_access_fingerprint",
             "document_ids": list(cfg["document_ids"]),
             "dataset_id": cfg["dataset_id"],
+            "rerank_strategy": cfg["rerank_strategy"],
+            "simulate_poor_initial_ranking": bool(
+                cfg["simulate_poor_initial_ranking"]
+            ),
+            "rerank_fallback": bool(rerank_fallback or rerank_proxy),
+            "rank_changes": rank_changes,
             "failures_sample": failures[:5],
         },
     }
@@ -989,6 +1314,12 @@ def run(
                 f"{gold_payload['metrics']['recall_at_5']}"
                 if gold_payload
                 else ""
+            )
+            + (
+                f"; {rerank_strategy} reranking changed "
+                f"{rank_changes['changed_count']} rank(s)"
+                if rank_changes["changed_count"]
+                else f"; {rerank_strategy} reranking kept the order"
             )
             + (f"; compared with {compare_name}" if comparison else "")
             + "."
@@ -1009,3 +1340,290 @@ def run(
         duration_ms=elapsed_ms(total_started),
         note=LAB_META["notes"][0],
     )
+
+
+def _require_strategy_available(
+    strategy: str, platform: Any = None
+) -> Dict[str, Any]:
+    try:
+        return require_strategy_available(strategy, platform)
+    except RerankStrategyUnavailable as exc:
+        raise PlaygroundValidationError(str(exc)) from exc
+
+
+class _StoredCandidateRetriever:
+    """Return the exact candidate hits produced by the Search action.
+
+    This retriever never calls the underlying retrieval pipeline. It exists so
+    the Run Reranking action can pass the same authorized candidate set to the
+    existing ``RerankingRetriever`` without retrieving again.
+    """
+
+    def __init__(
+        self, hits: Sequence[RetrievalHit], *, backend: str = "studio-retained-candidates"
+    ) -> None:
+        self.hits = tuple(hits)
+        self.backend = backend
+        self.last_backend = backend
+
+    def search(
+        self, query: str, *, access: RetrievalAccess, k: int = 4
+    ) -> RetrievalResult:
+        access = ensure_retrieval_access(access)
+        authorized = [
+            hit
+            for hit in self.hits
+            if getattr(hit, "document_access", None) is not None
+            and authorize_document(hit.document_access, access).allowed
+        ]
+        requested = max(1, int(k))
+        return RetrievalResult(
+            hits=tuple(authorized[:requested]),
+            backend=self.backend,
+            requested_k=requested,
+            candidate_count=len(self.hits),
+            denied_count=len(self.hits) - len(authorized),
+            policy_version=RETRIEVAL_POLICY_VERSION,
+            access_fingerprint=access.fingerprint(),
+        )
+
+
+class RetrievalSessionStore:
+    """Bounded, access-scoped in-memory store of Search action candidates."""
+
+    def __init__(self, *, ttl_seconds: int = 3600, max_sessions: int = 200) -> None:
+        self.ttl_seconds = int(ttl_seconds)
+        self.max_sessions = int(max_sessions)
+        self._lock = threading.Lock()
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [
+            key
+            for key, record in self._sessions.items()
+            if float(record.get("expires_at") or 0.0) <= now
+        ]
+        for key in expired:
+            self._sessions.pop(key, None)
+        while len(self._sessions) > self.max_sessions:
+            oldest = min(
+                self._sessions.items(),
+                key=lambda item: float(item[1].get("created_at") or 0.0),
+            )[0]
+            self._sessions.pop(oldest, None)
+
+    def save(
+        self,
+        access: RetrievalAccess,
+        payload: Mapping[str, Any],
+        hits: Sequence[RetrievalHit],
+    ) -> str:
+        access = ensure_retrieval_access(access)
+        token = f"pg_ret_{uuid.uuid4().hex}"
+        now = time.time()
+        record = {
+            "retrieval_id": token,
+            "access_fingerprint": access.fingerprint(),
+            "created_at": now,
+            "expires_at": now + self.ttl_seconds,
+            "payload": dict(payload),
+            "hits": tuple(hits),
+        }
+        with self._lock:
+            self._prune_locked(now)
+            self._sessions[token] = record
+        return token
+
+    def get(self, access: RetrievalAccess, retrieval_id: str) -> Dict[str, Any]:
+        access = ensure_retrieval_access(access)
+        token = str(retrieval_id or "").strip()
+        now = time.time()
+        with self._lock:
+            record = self._sessions.get(token)
+            if (
+                record is None
+                or record.get("access_fingerprint") != access.fingerprint()
+            ):
+                raise PlaygroundNotFoundError("Retrieval session not found.")
+            if float(record.get("expires_at") or 0.0) <= now:
+                self._sessions.pop(token, None)
+                raise PlaygroundNotFoundError("Retrieval session expired.")
+            return record
+
+    def delete(self, access: RetrievalAccess, retrieval_id: str) -> bool:
+        access = ensure_retrieval_access(access)
+        token = str(retrieval_id or "").strip()
+        with self._lock:
+            record = self._sessions.get(token)
+            if (
+                record is None
+                or record.get("access_fingerprint") != access.fingerprint()
+            ):
+                return False
+            self._sessions.pop(token, None)
+            return True
+
+
+def retrieve_candidates(
+    config: Mapping[str, Any],
+    *,
+    access: RetrievalAccess,
+    documents: Any = None,
+) -> Tuple[Dict[str, Any], List[RetrievalHit]]:
+    """Run only the initial retrieval stage for the Reranking Demo."""
+
+    access = ensure_retrieval_access(access)
+    cfg = normalize_config(config)
+    documents = ensure_document_service(documents)
+    context = documents.resolve_context(
+        access,
+        document_ids=cfg["document_ids"],
+        dataset_id=cfg["dataset_id"],
+        chunk_strategy=cfg["chunk_strategy"],
+        chunk_size=cfg["chunk_size"],
+        chunk_overlap=cfg["chunk_overlap"],
+        include_samples_when_empty=True,
+    )
+    chunks = chunks_for_documents(
+        context["documents"],
+        strategy=cfg["chunk_strategy"],
+        chunk_size=cfg["chunk_size"],
+        chunk_overlap=cfg["chunk_overlap"],
+        preferred=context["chunks"],
+    )
+    if not chunks:
+        raise PlaygroundValidationError(
+            "The selected documents produced no usable chunks."
+        )
+    documents_meta = [
+        {
+            "id": doc["id"],
+            "filename": doc["filename"],
+            "title": doc["title"],
+            "version": doc.get("version"),
+            "synthetic": bool(doc.get("synthetic")),
+            "source": context["source"],
+        }
+        for doc in context["documents"]
+    ]
+    initial_strategy = _STRATEGY_ALIASES.get(cfg["strategy"], cfg["strategy"])
+    base_retriever = _ChunkRetriever(
+        chunks,
+        initial_strategy,
+        simulate_poor_initial_ranking=bool(
+            cfg["simulate_poor_initial_ranking"]
+        ),
+    )
+    retrieval_started = time.perf_counter()
+    retrieved = base_retriever.search(
+        cfg["query"], access=access, k=int(cfg["top_k"])
+    )
+    retrieval_ms = elapsed_ms(retrieval_started)
+    original_order = _retrieval_order_payload(base_retriever.last_original_hits)
+    initial_results = _retrieval_order_payload(retrieved.hits)
+    initial_order_simulated = bool(cfg["simulate_poor_initial_ranking"])
+    demo_permutation = (
+        "reverse"
+        if initial_order_simulated and len(original_order) > 1
+        else "none"
+    )
+    payload: Dict[str, Any] = {
+        "available": True,
+        "action": "retrieve",
+        "query": cfg["query"],
+        "strategy": initial_strategy,
+        "input_source": context["source"],
+        "synthetic": context["source"] == "builtin_sample",
+        "documents": documents_meta,
+        "initial_order_simulated": initial_order_simulated,
+        "demo_permutation": demo_permutation,
+        "original_retrieval_order": original_order,
+        "initial_results": initial_results,
+        "result_count": len(initial_results),
+        "chunks_available": len(chunks),
+        "retrieval_latency_ms": retrieval_ms,
+        "retrieved_at": now_iso(),
+    }
+    return payload, list(retrieved.hits)
+
+
+def rerank_candidates(
+    session: Mapping[str, Any],
+    *,
+    rerank_strategy: Any,
+    access: RetrievalAccess,
+    platform: Any = None,
+) -> Dict[str, Any]:
+    """Rerank the exact Search action candidate set without retrieving again."""
+
+    access = ensure_retrieval_access(access)
+    clean_strategy = as_choice(
+        rerank_strategy, "rerank_strategy", RERANK_STRATEGIES
+    )
+    _require_strategy_available(clean_strategy, platform)
+    hits = list(session.get("hits") or [])
+    payload = dict(session.get("payload") or {})
+    query = str(payload.get("query") or "")
+    initial_order_simulated = bool(payload.get("initial_order_simulated"))
+    demo_permutation = str(payload.get("demo_permutation") or "none")
+    original_order = list(payload.get("original_retrieval_order") or [])
+    rerank_started = time.perf_counter()
+    reranker = build_configured_reranker(clean_strategy, platform)
+    stored_retriever = _StoredCandidateRetriever(hits)
+    candidate_count = max(1, len(hits))
+    rerank_retriever = RerankingRetriever(
+        stored_retriever,
+        reranker,
+        retrieval_top_k=candidate_count,
+        rerank_top_n=candidate_count,
+        strategy=clean_strategy,
+    )
+    reranked_result = rerank_retriever.search(
+        query, access=access, k=candidate_count
+    )
+    rerank_meta = dict(reranked_result.rerank or {})
+    before_records = list(rerank_meta.get("before") or [])
+    after_records = list(rerank_meta.get("after") or [])
+    rank_changes = _rank_change_summary(before_records, after_records)
+    rerank_fallback = bool(rerank_meta.get("fallback_used"))
+    rerank_proxy = bool(rerank_meta.get("proxy"))
+    latency_ms = elapsed_ms(rerank_started)
+    return {
+        "available": True,
+        "action": "rerank",
+        "retrieval_id": str(session.get("retrieval_id") or ""),
+        "query": query,
+        "strategy": str(rerank_meta.get("strategy") or clean_strategy),
+        "reranker": str(rerank_meta.get("reranker") or ""),
+        "model_name": str(
+            rerank_meta.get("model_name") or rerank_meta.get("model") or ""
+        ),
+        "fallback_used": rerank_fallback,
+        "fallback_reason": str(rerank_meta.get("fallback_reason") or ""),
+        "fallback_reranker": str(rerank_meta.get("fallback_reranker") or ""),
+        "proxy": rerank_proxy,
+        "retrieval_top_k": int(
+            rerank_meta.get("retrieval_top_k") or candidate_count
+        ),
+        "rerank_top_n": int(rerank_meta.get("rerank_top_n") or candidate_count),
+        "candidate_count": int(
+            rerank_meta.get("candidate_count") or len(before_records)
+        ),
+        "output_count": int(rerank_meta.get("output_count") or len(after_records)),
+        "reordered": bool(rerank_meta.get("reordered")),
+        "initial_order_simulated": initial_order_simulated,
+        "demo_permutation": demo_permutation,
+        "original_retrieval_order": original_order,
+        "before": before_records,
+        "after": after_records,
+        "rank_changes": rank_changes,
+        "latency_ms": latency_ms,
+        "label": (
+            f"Actual {clean_strategy} reranking over the exact retrieved candidate set"
+            + (
+                "; the requested strategy was unavailable and the labelled lexical fallback ran."
+                if rerank_fallback or rerank_proxy
+                else "."
+            )
+        ),
+    }

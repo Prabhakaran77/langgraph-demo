@@ -247,8 +247,8 @@ def test_studio_works_without_vpn_runtime_and_never_loads_vpn_data(
 
 def test_all_sixteen_executable_modules_and_seventeen_nav_entries() -> None:
     assert len(CORE_LAB_ORDER) == 6
-    assert len(TOOL_ORDER) == 10
-    assert len(LAB_ORDER) == 16
+    assert len(TOOL_ORDER) == 11
+    assert len(LAB_ORDER) == 17
     frontend = (
         Path(__file__).resolve().parents[1]
         / "frontend"
@@ -257,7 +257,8 @@ def test_all_sixteen_executable_modules_and_seventeen_nav_entries() -> None:
         / "studio.ts"
     ).read_text(encoding="utf-8")
     for module_id in ("dashboard", *CORE_LAB_ORDER, *TOOL_ORDER):
-        assert f"id: '{module_id}'" in frontend, module_id
+        assert f"'{module_id}'" in frontend, module_id
+    assert "STUDIO_MODULE_ORDER" in frontend
     assert "STUDIO_MODULES" in frontend
 
 
@@ -621,8 +622,8 @@ def test_dashboard_aggregates_module_metadata_without_runtime_dependency(
 ) -> None:
     service = _service(tmp_path)
     dashboard = service.dashboard(ALICE)
-    assert len(dashboard["labs"]) == 16
-    assert dashboard["capabilities"]["labs"] == 16
+    assert len(dashboard["labs"]) == 17
+    assert dashboard["capabilities"]["labs"] == 17
     assert dashboard["totals"]["documents"] == 0
     assert dashboard["totals"]["datasets"] == 0
     # A failure in one module does not stop the dashboard from assembling.
@@ -645,11 +646,40 @@ def test_http_modules_catalog_and_document_dataset_lifecycle(temp_db) -> None:
     modules = client.get("/api/playground/modules")
     assert modules.status_code == 200
     body = modules.json()
-    assert body["count"] == 17
-    assert body["modules"][0]["id"] == "dashboard"
-    assert body["modules"][0]["executable"] is False
-    assert [item["id"] for item in body["modules"][1:]] == list(LAB_ORDER)
-    assert all(item["executable"] for item in body["modules"][1:])
+    assert body["count"] == 18
+    expected_order = [
+        "rag",
+        "rag-engineering",
+        "dashboard",
+        "llm-internals",
+        "agent-engineering",
+        "evaluation-optimization",
+        "memory-knowledge",
+        "infrastructure-performance",
+        "workflow",
+        "tools",
+        "llm",
+        "memory",
+        "security",
+        "evaluation",
+        "tracing",
+        "infrastructure",
+        "analytics",
+        "query-transformation",
+    ]
+    assert [item["id"] for item in body["modules"]] == expected_order
+    dashboard_entry = next(
+        item for item in body["modules"] if item["id"] == "dashboard"
+    )
+    assert dashboard_entry["executable"] is False
+    assert all(
+        item["executable"]
+        for item in body["modules"]
+        if item["id"] != "dashboard"
+    )
+    assert body["modules"][0]["label"] == "RAG Studio"
+    assert body["modules"][1]["label"] == "Reranking"
+    assert body["modules"][-1]["label"] == "Query Transformation Playground"
 
     uploaded = client.post(
         "/api/playground/documents",
@@ -763,4 +793,4 @@ def test_committed_studio_baseline_is_independent_and_complete() -> None:
     assert payload["not_quality_evidence"] is True
     assert "vpn" not in json.dumps(payload).casefold()
     assert [row["lab_id"] for row in payload["labs"]] == list(LAB_ORDER)
-    assert len(payload["labs"]) == 16
+    assert len(payload["labs"]) == 17

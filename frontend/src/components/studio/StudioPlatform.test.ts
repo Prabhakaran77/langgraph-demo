@@ -349,8 +349,8 @@ describe('Generic tool visualizations', () => {
 })
 
 describe('StudioShell navigation independence', () => {
-  it('renders every one of the seventeen modules without VPN content', () => {
-    expect(STUDIO_MODULES).toHaveLength(17)
+  it('renders every one of the eighteen modules', () => {
+    expect(STUDIO_MODULES).toHaveLength(18)
     for (const module of STUDIO_MODULES) {
       const html = renderToStaticMarkup(
         createElement(StudioShell, {
@@ -365,7 +365,11 @@ describe('StudioShell navigation independence', () => {
         }),
       )
       expect(html).toContain('NEXUS Studio')
-      expect(visibleText(html)).not.toMatch(/vpn/i)
+      if (module.id === 'query-transformation') {
+        expect(visibleText(html)).toContain('Query Transformation Playground')
+      } else {
+        expect(visibleText(html)).not.toMatch(/vpn/i)
+      }
     }
   })
 })

@@ -14,6 +14,7 @@ import {
   getPlaygroundLabs,
   getPlaygroundProgress,
   getPlaygroundRun,
+  getRagEngineeringRerankStrategies,
   createPlaygroundDataset,
   deletePlaygroundDataset,
   deletePlaygroundDocument,
@@ -23,6 +24,9 @@ import {
   listPlaygroundRuns,
   queryPlaygroundDocument,
   recordPlaygroundProgress,
+  deleteRagEngineeringRetrieval,
+  rerankRagEngineeringCandidates,
+  retrieveRagEngineeringCandidates,
   reprocessPlaygroundDocument,
   updatePlaygroundExperiment,
   uploadPlaygroundDocument,
@@ -383,5 +387,52 @@ describe('playground client: documents and datasets', () => {
     await deletePlaygroundDataset('ds_1')
     expect(lastCall().url).toBe('/api/playground/datasets/ds_1')
     expect(methodOf(lastCall())).toBe('DELETE')
+  })
+})
+
+
+describe('playground client: two-action reranking demo', () => {
+  it('posts Search and Run Reranking separately and deletes retrieval sessions', async () => {
+    mockFetch({ available: true, action: 'retrieve', retrieval: { retrieval_id: 'pg_ret_1' } })
+    await retrieveRagEngineeringCandidates({
+      config: { query: 'billing settings', document_ids: ['pg_doc_1'] },
+    })
+    expect(lastCall().url).toBe('/api/playground/labs/rag-engineering/retrieve')
+    expect(methodOf(lastCall())).toBe('POST')
+    expect(bodyOf(lastCall())).toEqual({
+      config: { query: 'billing settings', document_ids: ['pg_doc_1'] },
+    })
+
+    mockFetch({ available: true, action: 'rerank', rerank: { after: [] } })
+    await rerankRagEngineeringCandidates({
+      retrieval_id: 'pg_ret_1',
+      rerank_strategy: 'cross_encoder',
+    })
+    expect(lastCall().url).toBe('/api/playground/labs/rag-engineering/rerank')
+    expect(methodOf(lastCall())).toBe('POST')
+    expect(bodyOf(lastCall())).toEqual({
+      retrieval_id: 'pg_ret_1',
+      rerank_strategy: 'cross_encoder',
+    })
+
+    mockFetch({ deleted: true, retrieval_id: 'pg_ret_1' })
+    await deleteRagEngineeringRetrieval('pg_ret_1')
+    expect(lastCall().url).toBe(
+      '/api/playground/labs/rag-engineering/retrievals/pg_ret_1',
+    )
+    expect(methodOf(lastCall())).toBe('DELETE')
+  })
+})
+
+
+describe('playground client: reranking strategy availability', () => {
+  it('loads strategy availability and educational metadata', async () => {
+    mockFetch({ strategies: [{ id: 'lexical', available: true }] })
+    const response = await getRagEngineeringRerankStrategies()
+    expect(response.strategies).toHaveLength(1)
+    expect(lastCall().url).toBe(
+      '/api/playground/labs/rag-engineering/rerank-strategies',
+    )
+    expect(methodOf(lastCall())).toBe('GET')
   })
 })

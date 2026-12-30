@@ -23,6 +23,7 @@ import {
   getStudioMemoryRecords,
   getStudioOverview,
   getStudioRag,
+  getStudioRerankStrategies,
   getStudioSecurity,
   getStudioSession,
   getStudioSessionCheckpoints,
@@ -101,6 +102,10 @@ describe('studio client: read endpoints', () => {
     mockFetch({ available: true })
     await getStudioVectorStore()
     expect(lastCall().url).toBe('/api/studio/rag/vector-store')
+
+    mockFetch({ available: true })
+    await getStudioRerankStrategies()
+    expect(lastCall().url).toBe('/api/studio/rag/rerank-strategies')
 
     mockFetch({ available: true })
     await getStudioWorkflow()
@@ -236,6 +241,42 @@ describe('studio client: mutation endpoints', () => {
       query: 'reset vpn',
       source: 'uploads',
       document_id: 'doc-1',
+    })
+
+    mockFetch({ available: true })
+    await queryStudioRetrieval({
+      query: 'billing settings',
+      source: 'uploads',
+      document_id: 'doc-1',
+      enable_reranking: true,
+      rerank_strategy: 'cross_encoder',
+      retrieval_top_k: 10,
+      rerank_top_n: 4,
+    })
+    expect(bodyOf(lastCall())).toEqual({
+      query: 'billing settings',
+      source: 'uploads',
+      document_id: 'doc-1',
+      enable_reranking: true,
+      rerank_strategy: 'cross_encoder',
+      retrieval_top_k: 10,
+      rerank_top_n: 4,
+    })
+
+    mockFetch({ available: true })
+    await queryStudioRetrieval({
+      query: 'billing settings',
+      source: 'uploads',
+      document_id: 'doc-1',
+      technique: 'rerank',
+      rerank_strategy: 'cross_encoder',
+    })
+    expect(bodyOf(lastCall())).toEqual({
+      query: 'billing settings',
+      source: 'uploads',
+      document_id: 'doc-1',
+      technique: 'rerank',
+      rerank_strategy: 'cross_encoder',
     })
 
     mockFetch({ available: true })

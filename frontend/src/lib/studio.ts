@@ -18,6 +18,7 @@ export type StudioModuleId =
   | 'tracing'
   | 'infrastructure'
   | 'analytics'
+  | 'query-transformation'
 
 export interface StudioModuleDefinition {
   id: StudioModuleId
@@ -26,110 +27,133 @@ export interface StudioModuleDefinition {
   icon: IconName
 }
 
-export const STUDIO_MODULES: readonly StudioModuleDefinition[] = [
-  {
-    id: 'dashboard',
+/**
+ * Fixed sidebar order. This is the single source of truth for module
+ * navigation; do not sort or derive it from dynamic registration.
+ */
+export const STUDIO_MODULE_ORDER: readonly StudioModuleId[] = [
+  'rag',
+  'rag-engineering',
+  'dashboard',
+  'llm-internals',
+  'agent-engineering',
+  'evaluation-optimization',
+  'memory-knowledge',
+  'infrastructure-performance',
+  'workflow',
+  'tools',
+  'llm',
+  'memory',
+  'security',
+  'evaluation',
+  'tracing',
+  'infrastructure',
+  'analytics',
+  'query-transformation',
+]
+
+const STUDIO_MODULE_DEFINITIONS: Record<
+  StudioModuleId,
+  Omit<StudioModuleDefinition, 'id'>
+> = {
+  dashboard: {
     label: 'AI Engineering Dashboard',
     description: 'Experiments, runs, progress, and benchmarks',
     icon: 'grid',
   },
-  {
-    id: 'llm-internals',
+  'llm-internals': {
     label: 'LLM Internals & Inference',
     description: 'Tokenize, sample, and estimate inference cost',
     icon: 'spark',
   },
-  {
-    id: 'rag-engineering',
-    label: 'RAG Engineering',
-    description: 'Compare retrieval architectures on your documents',
+  'rag-engineering': {
+    label: 'Reranking',
+    description: 'Compare reranking strategies on your documents',
     icon: 'book',
   },
-  {
-    id: 'agent-engineering',
+  'agent-engineering': {
     label: 'Agent Engineering',
     description: 'Build and inspect LangGraph agent topologies',
     icon: 'wrench',
   },
-  {
-    id: 'evaluation-optimization',
+  'evaluation-optimization': {
     label: 'LLM Evaluation & Optimization',
     description: 'Measure quality, gate releases, and target fixes',
     icon: 'check',
   },
-  {
-    id: 'memory-knowledge',
+  'memory-knowledge': {
     label: 'Memory & Knowledge Systems',
     description: 'Compare memory strategies and context assembly',
     icon: 'clock',
   },
-  {
-    id: 'infrastructure-performance',
+  'infrastructure-performance': {
     label: 'AI Infrastructure & Performance',
     description: 'Measure concurrency, throughput, and cache behavior',
     icon: 'cpu',
   },
-  {
-    id: 'rag',
+  rag: {
     label: 'RAG Studio',
     description: 'Upload, chunk, embed, retrieve',
     icon: 'book',
   },
-  {
-    id: 'workflow',
+  workflow: {
     label: 'Agent Workflow',
     description: 'See how a request is routed',
     icon: 'spark',
   },
-  {
-    id: 'tools',
+  tools: {
     label: 'Tools Explorer',
     description: 'Explore and execute local tools',
     icon: 'wrench',
   },
-  {
-    id: 'llm',
+  llm: {
     label: 'LLM Explorer',
     description: 'Prompts, models, and generation',
     icon: 'spark',
   },
-  {
-    id: 'memory',
+  memory: {
     label: 'Memory & State',
     description: 'Conversations and saved state',
     icon: 'clock',
   },
-  {
-    id: 'security',
+  security: {
     label: 'Security & Guardrails',
     description: 'Guardrails and safe text checks',
     icon: 'shield',
   },
-  {
-    id: 'evaluation',
+  evaluation: {
     label: 'Evaluation Lab',
     description: 'Measure answer and retrieval quality',
     icon: 'check',
   },
-  {
-    id: 'tracing',
+  tracing: {
     label: 'Execution Tracing',
     description: 'Replay what happened in a run',
     icon: 'search',
   },
-  {
-    id: 'infrastructure',
+  infrastructure: {
     label: 'Infrastructure',
     description: 'Runtime and deployment status',
     icon: 'ticket',
   },
-  {
-    id: 'analytics',
+  analytics: {
     label: 'Cost & Performance',
     description: 'Latency, usage, and cost',
     icon: 'info',
   },
-]
+  'query-transformation': {
+    label: 'Query Transformation Playground',
+    description: 'Trace rewriting, decomposition, retrieval, and aggregation',
+    icon: 'search',
+  },
+}
+
+export const STUDIO_MODULES: readonly StudioModuleDefinition[] =
+  STUDIO_MODULE_ORDER.map((id) => ({
+    id,
+    ...STUDIO_MODULE_DEFINITIONS[id],
+  }))
+
 
 // ---------------------------------------------------------------------------
 // Formatting helpers

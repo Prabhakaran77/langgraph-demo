@@ -442,7 +442,10 @@ class DocumentStore:
             if document is None:
                 raise PlaygroundNotFoundError("Selected document was not found.")
             for chunk in self._chunks_for(access, document_id):
-                chunk["document_title"] = document["title"] or document["filename"]
+                chunk["document_title"] = (
+                    document["title"] or document["filename"] or "Unnamed document"
+                )
+                chunk["document_filename"] = document["filename"] or ""
                 chunks.append(chunk)
         return chunks
 

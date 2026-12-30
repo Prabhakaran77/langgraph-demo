@@ -144,6 +144,8 @@ class RetrievalQueryRequest(BaseModel):
     document_id: Optional[str] = None
     retrieval_top_k: Optional[int] = Field(default=None, ge=1, le=20)
     rerank_top_n: Optional[int] = Field(default=None, ge=1, le=20)
+    rerank_strategy: Optional[str] = Field(default=None, max_length=40)
+    enable_reranking: bool = False
 
 
 class VectorSearchRequest(BaseModel):
@@ -250,6 +252,11 @@ class StudioService:
         self.experiments = experiments or ExperimentStore()
         if rag is not None:
             self.rag = rag
+            if getattr(self.rag, "platform", None) is None:
+                try:
+                    self.rag.platform = self.platform
+                except Exception:  # noqa: BLE001 - injected test doubles may be read-only
+                    pass
         else:
             retriever = (
                 getattr(self.platform, "retriever", None)
@@ -262,6 +269,7 @@ class StudioService:
                 project_root=self.project_root,
                 settings=settings,
                 manifest_path=manifest_path,
+                platform=self.platform,
             )
         # The Agent Inspector manages the VPN Support Agent's own document
         # scope. It never reads RAG Studio's upload store or pgvector table.
@@ -503,6 +511,11 @@ def register_studio_routes(
         access = context(http_request)
         return service.rag.overview(access)
 
+    @app.get("/api/studio/rag/rerank-strategies")
+    def studio_rag_rerank_strategies(http_request: Request) -> Dict[str, Any]:
+        context(http_request)
+        return service.rag.rerank_strategy_availability()
+
     @app.post("/api/studio/rag/documents")
     def studio_rag_upload(
         payload: UploadRequest, http_request: Request
@@ -718,6 +731,8 @@ def register_studio_routes(
             document_id=payload.document_id,
             retrieval_top_k=payload.retrieval_top_k,
             rerank_top_n=payload.rerank_top_n,
+            rerank_strategy=payload.rerank_strategy,
+            enable_reranking=payload.enable_reranking,
         )
 
     # -- Vector database playground --------------------------------------

@@ -21,7 +21,7 @@ import {
   InfrastructurePerformanceLabView,
   LlmInternalsLabView,
   MemoryKnowledgeLabView,
-  RagEngineeringLabView,
+  RagEngineeringFullLabView,
 } from './LabWorkbench'
 import { ComparisonPanel } from './PlaygroundCompare'
 
@@ -1005,7 +1005,7 @@ function labDetailFixture(): PlaygroundLabDetail {
 describe('LabWorkbench', () => {
   const wrappers: Array<[string, () => ReturnType<typeof createElement>]> = [
     ['llm-internals', () => createElement(LlmInternalsLabView)],
-    ['rag-engineering', () => createElement(RagEngineeringLabView)],
+    ['rag-engineering', () => createElement(RagEngineeringFullLabView)],
     ['agent-engineering', () => createElement(AgentEngineeringLabView)],
     [
       'evaluation-optimization',

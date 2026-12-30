@@ -8,6 +8,7 @@
  */
 
 import { readError as readSharedError } from './errors'
+import type { StudioRerankRecord } from './studio'
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 
@@ -968,4 +969,196 @@ export async function deletePlaygroundDataset(
       method: 'DELETE',
     }),
   )
+}
+
+// ---------------------------------------------------------------------------
+// RAG Engineering two-action reranking demo
+// ---------------------------------------------------------------------------
+
+export interface PlaygroundRerankRetrievalPayload {
+  available: boolean
+  action: 'retrieve'
+  retrieval_id: string
+  query: string
+  strategy: string
+  input_source: string
+  synthetic: boolean
+  documents: Array<Record<string, unknown>>
+  initial_order_simulated: boolean
+  demo_permutation: string
+  original_retrieval_order: StudioRerankRecord[]
+  initial_results: StudioRerankRecord[]
+  result_count: number
+  chunks_available: number
+  retrieval_latency_ms: number
+  retrieved_at: string
+}
+
+export interface PlaygroundRerankRetrieveResponse {
+  available: boolean
+  action: 'retrieve'
+  retrieval: PlaygroundRerankRetrievalPayload
+}
+
+export interface PlaygroundRerankResultPayload {
+  available: boolean
+  action: 'rerank'
+  retrieval_id: string
+  query: string
+  strategy: string
+  reranker: string
+  model_name: string
+  fallback_used: boolean
+  fallback_reason: string
+  fallback_reranker: string
+  proxy: boolean
+  retrieval_top_k: number
+  rerank_top_n: number
+  candidate_count: number
+  output_count: number
+  reordered: boolean
+  initial_order_simulated: boolean
+  demo_permutation: string
+  original_retrieval_order: StudioRerankRecord[]
+  before: StudioRerankRecord[]
+  after: StudioRerankRecord[]
+  rank_changes: Record<string, unknown>
+  latency_ms: number
+  label: string
+}
+
+export interface PlaygroundRerankActionResponse {
+  available: boolean
+  action: 'rerank'
+  rerank: PlaygroundRerankResultPayload
+}
+
+export async function retrieveRagEngineeringCandidates(input: {
+  config: Record<string, unknown>
+}): Promise<PlaygroundRerankRetrieveResponse> {
+  return readJson(
+    await fetch('/api/playground/labs/rag-engineering/retrieve', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    }),
+  )
+}
+
+export async function rerankRagEngineeringCandidates(input: {
+  retrieval_id: string
+  rerank_strategy: string
+}): Promise<PlaygroundRerankActionResponse> {
+  return readJson(
+    await fetch('/api/playground/labs/rag-engineering/rerank', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    }),
+  )
+}
+
+export async function deleteRagEngineeringRetrieval(
+  retrievalId: string,
+): Promise<{ deleted: boolean; retrieval_id: string }> {
+  return readJson(
+    await fetch(
+      `/api/playground/labs/rag-engineering/retrievals/${encode(retrievalId)}`,
+      { method: 'DELETE' },
+    ),
+  )
+}
+
+export interface PlaygroundRerankStrategyInfo {
+  id: string
+  label: string
+  description: string
+  how_it_works: string
+  requirement: string
+  best_for: string
+  available: boolean
+  status: string
+  model: string
+  missing: string[]
+  setup_instructions: string[]
+}
+
+export interface PlaygroundRerankStrategiesResponse {
+  strategies: PlaygroundRerankStrategyInfo[]
+  llm_provider: string
+  llm_model: string
+  cross_encoder_model: string
+}
+
+export async function getRagEngineeringRerankStrategies(): Promise<PlaygroundRerankStrategiesResponse> {
+  return readJson(
+    await fetch('/api/playground/labs/rag-engineering/rerank-strategies'),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Query Transformation Playground
+// ---------------------------------------------------------------------------
+
+export interface QueryTransformationStage {
+  id: string
+  name: string
+  purpose: string
+  status: string
+  duration_ms: number
+  input: unknown
+  processing: unknown
+  output: unknown
+}
+
+export interface QueryTransformationSubquery {
+  index: number
+  subquery: string
+  search_query: string
+  why_generated: string
+  information_goal: string
+  transformation_status: string
+  retrieval_status: string
+  hit_count: number
+  hits: Array<Record<string, unknown>>
+  retrieval_duration_ms?: number
+  retrieval_error?: string
+}
+
+export interface QueryTransformationResult {
+  query: string
+  pipeline: {
+    stage_order: string[]
+    stages: QueryTransformationStage[]
+  }
+  rewriting: Record<string, unknown>
+  decomposition: Record<string, unknown>
+  llm_agent: Record<string, unknown>
+  retrieval: Record<string, unknown>
+  aggregation: Record<string, unknown>
+  final_output: Record<string, unknown>
+  architecture: {
+    nodes: Array<{
+      id: string
+      label: string
+      kind: string
+      active: boolean
+      detail: string
+    }>
+    edges: Array<{ source: string; target: string; label: string }>
+    mermaid: string
+  }
+  execution: Record<string, unknown>
+  label: string
+}
+
+export async function runQueryTransformation(config: {
+  query: string
+  document_ids?: string[]
+  top_k?: number
+}): Promise<PlaygroundExecuteResponse> {
+  return executePlaygroundLab('query-transformation', {
+    config,
+    async: false,
+  })
 }

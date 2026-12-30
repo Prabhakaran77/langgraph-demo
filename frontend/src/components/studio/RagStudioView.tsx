@@ -782,6 +782,17 @@ function RagWorkspace({
             document={activeDocument}
             configuredAvailable={overview.retrieval.configured}
             onResultChange={setRetrievalHasResult}
+            defaultRetrievalTopK={
+              Number(overview.settings.retrieval_top_k) || undefined
+            }
+            defaultRerankTopN={
+              Number(overview.settings.rerank_top_n) || undefined
+            }
+            defaultRerankStrategy={
+              typeof overview.settings.rerank_strategy === 'string'
+                ? overview.settings.rerank_strategy
+                : undefined
+            }
           />
         ) : null}
 

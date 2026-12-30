@@ -48,6 +48,7 @@ import {
   StudioPill,
 } from './StudioUi'
 import SaveExperimentForm from './SaveExperimentForm'
+import { ProviderAvailabilityList } from './EmbeddingProviderStatus'
 import EmbeddingConcept from './learning/EmbeddingConcept'
 import { preferredModelId } from './embeddingModelSelection'
 import { restoredEmbeddings } from './ragStageRestore'
@@ -836,7 +837,9 @@ export default function EmbeddingLab({
       setModelsData(data)
       setSelectedModelId((current) => {
         const selectable = data.models.filter(
-          (item) => OFFLINE_HASHING_ENABLED || item.provider !== 'fake',
+          (item) =>
+            item.available &&
+            (OFFLINE_HASHING_ENABLED || item.provider !== 'fake'),
         )
         if (current && selectable.some((item) => item.id === current)) {
           return current
@@ -1419,8 +1422,13 @@ export default function EmbeddingLab({
   const compareCandidates = models.filter(
     (item) => compareIds.includes(item.id) && item.available,
   )
-  const realModels = models.filter((item) => item.provider !== 'fake')
+  const realModels = models.filter(
+    (item) => item.provider !== 'fake' && item.available,
+  )
   const offlineModels = models.filter((item) => item.provider === 'fake')
+  const unavailableProviders = (modelsData?.providers ?? []).filter(
+    (provider) => !provider.available,
+  )
 
   return (
     <div className="learn-lab embed-lab">
@@ -1588,11 +1596,15 @@ export default function EmbeddingLab({
             </div>
 
             {!realModels.length && !OFFLINE_HASHING_ENABLED ? (
-              <EmptyState title="No real embedding model is available.">
-                Start local Ollama with an embedding model such as
-                nomic-embed-text, or connect Gemini, to embed text. Offline
-                hashing is disabled by configuration.
-              </EmptyState>
+              <>
+                <EmptyState title="No real embedding model is available.">
+                  Review the provider status and setup instructions below,
+                  then choose Refresh models.
+Offline hashing is disabled by
+                  configuration.
+                </EmptyState>
+                <ProviderAvailabilityList providers={unavailableProviders} />
+              </>
             ) : null}
 
             {OFFLINE_HASHING_ENABLED && offlineModels.length ? (

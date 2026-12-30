@@ -1,4 +1,4 @@
-"""Registry of the ten individual NEXUS Studio tool modules."""
+"""Registry of the individual NEXUS Studio tool modules."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from . import (
     infrastructure,
     llm,
     memory,
+    query_transformation,
     rag,
     security,
     tool_explorer,
@@ -28,6 +29,7 @@ TOOL_MODULES: Dict[str, Any] = {
     tracing.LAB_ID: tracing,
     infrastructure.LAB_ID: infrastructure,
     analytics.LAB_ID: analytics,
+    query_transformation.LAB_ID: query_transformation,
 }
 
 TOOL_ORDER = tuple(TOOL_MODULES.keys())

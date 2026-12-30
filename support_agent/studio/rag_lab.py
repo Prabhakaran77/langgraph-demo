@@ -77,7 +77,14 @@ from ..rag.models import (
     RetrievalResult,
     TextBlock,
 )
-from ..rag.reranking import RerankingRetriever, build_reranker
+from ..rag.reranking import (
+    RerankingRetriever,
+    RerankStrategyUnavailable,
+    build_configured_reranker,
+    build_reranker,
+    require_strategy_available,
+    strategy_availability,
+)
 from ..rag.retrieval import SearchRetriever, timed_search
 from ..rag.settings import (
     SUPPORTED_STRATEGIES,
@@ -650,6 +657,37 @@ class UploadStore:
                 pass
 
 
+class _StoredHitsRetriever:
+    """Replay already-retrieved, authorized Studio hits without re-querying."""
+
+    backend = "studio-retained-candidates"
+
+    def __init__(self, hits: Sequence[RetrievalHit]) -> None:
+        self.hits = list(hits)
+        self.last_backend = self.backend
+
+    def search(
+        self, query: str, *, access: RetrievalAccess, k: int = 4
+    ) -> RetrievalResult:
+        access = ensure_retrieval_access(access)
+        authorized = [
+            hit
+            for hit in self.hits
+            if getattr(hit, "document_access", None) is not None
+            and authorize_document(hit.document_access, access).allowed
+        ]
+        requested = max(1, int(k))
+        return RetrievalResult(
+            hits=tuple(authorized[:requested]),
+            backend=self.backend,
+            requested_k=requested,
+            candidate_count=len(self.hits),
+            denied_count=len(self.hits) - len(authorized),
+            policy_version=RETRIEVAL_POLICY_VERSION,
+            access_fingerprint=access.fingerprint(),
+        )
+
+
 class _UploadRetriever:
     """BM25 lexical retriever over the caller's own uploaded chunks."""
 
@@ -1001,12 +1039,14 @@ class StudioRagLab:
         project_root: Path = PROJECT_ROOT,
         settings: Optional[RagSettings] = None,
         manifest_path: Optional[Path] = None,
+        platform: Any = None,
     ) -> None:
         self.retriever = retriever
         self.uploads = uploads or UploadStore()
         self.project_root = Path(project_root)
         self._settings = settings
         self.manifest_path = Path(manifest_path or MANIFEST_PATH)
+        self.platform = platform
         self.ollama_pulls = OllamaPullRegistry()
         self._pgvector: Any = None
         self._pgvector_checked = False
@@ -1020,6 +1060,9 @@ class StudioRagLab:
             return RagSettings.from_env()
         except (ConfigurationError, ValueError):
             return RagSettings()
+
+    def rerank_strategy_availability(self) -> Dict[str, Any]:
+        return strategy_availability(self.platform)
 
     def _pgvector_store(self) -> Tuple[Optional[Any], str]:
         """Return the persistent upload-vector store, or an honest reason."""
@@ -4243,9 +4286,24 @@ class StudioRagLab:
         document_id: Optional[str] = None,
         retrieval_top_k: Optional[int] = None,
         rerank_top_n: Optional[int] = None,
+        rerank_strategy: Optional[str] = None,
+        enable_reranking: bool = False,
     ) -> Dict[str, Any]:
         access = ensure_retrieval_access(access)
         settings = self._settings_or_default()
+        enable_reranking = bool(enable_reranking)
+        if rerank_strategy is not None:
+            strategy_name = str(rerank_strategy).strip().lower()
+            if strategy_name not in {"lexical", "cross_encoder", "llm"}:
+                raise StudioRequestError(
+                    "rerank_strategy must be one of: lexical, cross_encoder, llm."
+                )
+            settings = settings.with_overrides(rerank_strategy=strategy_name)
+        if enable_reranking:
+            try:
+                require_strategy_available(settings.rerank_strategy, self.platform)
+            except RerankStrategyUnavailable as exc:
+                raise StudioRequestError(str(exc)) from exc
         if technique not in {
             "basic",
             "rewrite",
@@ -4724,19 +4782,32 @@ class StudioRagLab:
                         "authorized docstore/metadata corpus was available."
                     )
 
+        final_n = (
+            int(rerank_top_n) if rerank_top_n is not None else int(settings.rerank_top_n)
+        )
+        configured_top_k = (
+            int(retrieval_top_k)
+            if retrieval_top_k is not None
+            else int(settings.retrieval_top_k)
+        )
+        if enable_reranking:
+            final_n = max(1, min(20, final_n))
+            configured_top_k = max(final_n, min(20, configured_top_k))
+        initial_limit = configured_top_k if enable_reranking else k
+
         started = time.perf_counter()
         rewritten_query: Optional[str] = None
         subqueries: Optional[List[str]] = None
         try:
             if technique == "basic":
                 result, latency_ms = timed_search(
-                    base, query, access=access, k=k
+                    base, query, access=access, k=initial_limit
                 )
                 backend = getattr(base, "last_backend", base.backend)
             elif technique == "rewrite":
                 rewritten_query = rewrite_query(query)
                 result, latency_ms = timed_search(
-                    base, rewritten_query, access=access, k=k
+                    base, rewritten_query, access=access, k=initial_limit
                 )
                 backend = getattr(base, "last_backend", base.backend)
             elif technique == "decompose":
@@ -4749,7 +4820,7 @@ class StudioRagLab:
                 primary_error = ""
                 for subquery in subqueries:
                     sub_result, _sub_latency = timed_search(
-                        base, subquery, access=access, k=k
+                        base, subquery, access=access, k=initial_limit
                     )
                     candidates += sub_result.candidate_count
                     denied += sub_result.denied_count
@@ -4785,24 +4856,23 @@ class StudioRagLab:
                 index = BM25Index(corpus or [])
                 hybrid = HybridRetriever(base, index, candidate_multiplier=3)
                 result, latency_ms = timed_search(
-                    hybrid, query, access=access, k=k
+                    hybrid, query, access=access, k=initial_limit
                 )
                 backend = "hybrid"
             elif technique == "rerank":
-                final_n = (
-                    int(rerank_top_n) if rerank_top_n is not None else k
-                )
-                configured_top_k = (
-                    int(retrieval_top_k)
-                    if retrieval_top_k is not None
-                    else settings.retrieval_top_k
-                )
                 candidate_k = max(
                     1, min(20, max(configured_top_k, final_n))
                 )
+                reranker = (
+                    build_configured_reranker(
+                        settings.rerank_strategy, self.platform
+                    )
+                    if enable_reranking
+                    else build_reranker(settings)
+                )
                 rerank_retriever = RerankingRetriever(
                     base,
-                    build_reranker(settings),
+                    reranker,
                     retrieval_top_k=candidate_k,
                     rerank_top_n=max(1, min(20, final_n)),
                     strategy=settings.rerank_strategy,
@@ -4832,13 +4902,36 @@ class StudioRagLab:
                     base, corpus=corpus or [], config=config
                 )
                 result, latency_ms = timed_search(
-                    pipeline, query, access=access, k=k
+                    pipeline, query, access=access, k=initial_limit
                 )
                 backend = "advanced"
         except RetrievalError as exc:
             raise StudioBackendError(
                 f"Retrieval failed: {str(exc) or exc.code}"
             ) from exc
+
+        if enable_reranking and technique != "rerank":
+            candidates = list(result.hits)[:configured_top_k]
+            reranker = build_configured_reranker(
+                settings.rerank_strategy, self.platform
+            )
+            stored_retriever = _StoredHitsRetriever(candidates)
+            stored_k = max(1, len(candidates))
+            rerank_retriever = RerankingRetriever(
+                stored_retriever,
+                reranker,
+                retrieval_top_k=stored_k,
+                rerank_top_n=max(1, min(final_n, stored_k)),
+                strategy=settings.rerank_strategy,
+            )
+            result, rerank_latency = timed_search(
+                rerank_retriever,
+                query,
+                access=access,
+                k=max(1, min(final_n, stored_k)),
+            )
+            latency_ms += rerank_latency
+            backend = result.backend or "reranked"
 
         result_hits = list(result.hits)
         if scope_id:
@@ -4856,7 +4949,10 @@ class StudioRagLab:
         scores = [
             float(hit.score) for hit in result_hits if hit.score is not None
         ]
-        return {
+        rerank_meta = (
+            dict(rerank) if (rerank := getattr(result, "rerank", None)) else None
+        )
+        response_payload: Dict[str, Any] = {
             "available": True,
             "source": source,
             "sources_used": sources_used,
@@ -4880,11 +4976,7 @@ class StudioRagLab:
             "denied_count": result.denied_count,
             "fallback_used": result.fallback_used,
             "primary_error_category": result.primary_error_category,
-            "rerank": (
-                dict(rerank)
-                if (rerank := getattr(result, "rerank", None))
-                else None
-            ),
+            "rerank": rerank_meta,
             "policy_version": result.policy_version,
             "query_processing": {
                 "original": query,
@@ -4916,6 +5008,20 @@ class StudioRagLab:
             "notes": notes,
             "process_local": True,
         }
+        if enable_reranking:
+            meta = rerank_meta or {}
+            response_payload["optional_reranking"] = {
+                "enabled": True,
+                "strategy": settings.rerank_strategy,
+                "retrieval_top_k": configured_top_k,
+                "rerank_top_n": final_n,
+                "fallback_used": bool(meta.get("fallback_used")),
+                "fallback_reason": str(meta.get("fallback_reason") or ""),
+                "proxy": bool(meta.get("proxy")),
+                "initial_count": len(meta.get("before") or []),
+                "final_count": len(meta.get("after") or []),
+            }
+        return response_payload
 
     # -- session clearing --------------------------------------------------
     def clear_session(self, access: RetrievalAccess) -> Dict[str, Any]:

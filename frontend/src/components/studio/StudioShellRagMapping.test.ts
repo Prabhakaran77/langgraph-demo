@@ -28,10 +28,16 @@ describe('StudioShell RAG module mapping', () => {
     expect(html).not.toContain('Loading lab configuration and recent runs')
   })
 
-  it('keeps Playground RAG Engineering mapped to the LabWorkbench separately', () => {
+  it('keeps RAG Engineering mapped to the focused Reranking Demo separately', () => {
     const html = renderShell('rag-engineering')
-    expect(html).toContain('AI Engineering Lab')
-    expect(html).toContain('Loading lab configuration and recent runs')
+    expect(html).toContain('Reranking Demo')
+    expect(html).toContain(
+      'Reranking reorders retrieved documents based on their relevance to your query.',
+    )
+    expect(html).toContain('Simulate Poor Initial Ranking')
+    expect(html).toContain('Search')
+    expect(html).not.toContain('After Reranking')
     expect(html).not.toContain('Loading RAG configuration')
+    expect(html).not.toContain('Loading lab configuration and recent runs')
   })
 })

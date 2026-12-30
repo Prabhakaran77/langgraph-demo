@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  STUDIO_MODULE_ORDER,
   STUDIO_MODULES,
   WORKFLOW_COLUMN_GAP,
   WORKFLOW_NODE_HEIGHT,
@@ -25,18 +26,18 @@ import {
 } from './studio'
 
 describe('STUDIO_MODULES', () => {
-  it('defines the dashboard, six playground labs, and ten legacy modules exactly once', () => {
+  it('keeps the fixed sidebar order with RAG Studio first and Reranking second', () => {
     const ids = STUDIO_MODULES.map((module) => module.id)
 
     expect(ids).toEqual([
+      'rag',
+      'rag-engineering',
       'dashboard',
       'llm-internals',
-      'rag-engineering',
       'agent-engineering',
       'evaluation-optimization',
       'memory-knowledge',
       'infrastructure-performance',
-      'rag',
       'workflow',
       'tools',
       'llm',
@@ -46,8 +47,14 @@ describe('STUDIO_MODULES', () => {
       'tracing',
       'infrastructure',
       'analytics',
+      'query-transformation',
     ])
-    expect(new Set(ids).size).toBe(17)
+    expect(STUDIO_MODULE_ORDER).toEqual(ids)
+    expect(new Set(ids).size).toBe(18)
+    expect(ids[0]).toBe('rag')
+    expect(ids[1]).toBe('rag-engineering')
+    expect(STUDIO_MODULES[0].label).toBe('RAG Studio')
+    expect(STUDIO_MODULES[1].label).toBe('Reranking')
     for (const module of STUDIO_MODULES) {
       expect(module.label.length).toBeGreaterThan(0)
       expect(module.description.length).toBeGreaterThan(0)
